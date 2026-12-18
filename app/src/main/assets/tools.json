@@ -1,0 +1,2080 @@
+{
+  "$schema": "softseed-tools-v1",
+  "version": 1,
+  "app": "softseed",
+  "notes": "Generated from web/src/tools/registry.ts by scripts/gen-spec.ts. Shared by /web and /android. Edit there, regenerate here; never hand-edit this file except via the generator.",
+  "tools": [
+    {
+      "id": "tuneImage",
+      "name": "Tune Image",
+      "tab": "refine",
+      "category": "REFINE",
+      "icon": "sliders-horizontal",
+      "description": "Brightness, contrast, saturation, ambiance, highlights, shadows, warmth",
+      "experimental": false,
+      "milestone": 1,
+      "params": [
+        {
+          "id": "brightness",
+          "label": "Brightness",
+          "min": -100,
+          "max": 100,
+          "step": 1,
+          "default": 0
+        },
+        {
+          "id": "contrast",
+          "label": "Contrast",
+          "min": -100,
+          "max": 100,
+          "step": 1,
+          "default": 0
+        },
+        {
+          "id": "saturation",
+          "label": "Saturation",
+          "min": -100,
+          "max": 100,
+          "step": 1,
+          "default": 0
+        },
+        {
+          "id": "ambiance",
+          "label": "Ambiance",
+          "min": -100,
+          "max": 100,
+          "step": 1,
+          "default": 0
+        },
+        {
+          "id": "highlights",
+          "label": "Highlights",
+          "min": -100,
+          "max": 100,
+          "step": 1,
+          "default": 0
+        },
+        {
+          "id": "shadows",
+          "label": "Shadows",
+          "min": -100,
+          "max": 100,
+          "step": 1,
+          "default": 0
+        },
+        {
+          "id": "warmth",
+          "label": "Warmth",
+          "min": -100,
+          "max": 100,
+          "step": 1,
+          "default": 0
+        }
+      ],
+      "defaultParams": {
+        "brightness": 0,
+        "contrast": 0,
+        "saturation": 0,
+        "ambiance": 0,
+        "highlights": 0,
+        "shadows": 0,
+        "warmth": 0
+      },
+      "mask": {
+        "layerMask": true,
+        "nativeMask": null
+      },
+      "videoCompatible": true,
+      "pipeline": [
+        {
+          "shader": "gaussBlur",
+          "role": "blur"
+        },
+        {
+          "shader": "tuneImage",
+          "role": "main"
+        }
+      ]
+    },
+    {
+      "id": "details",
+      "name": "Details",
+      "tab": "refine",
+      "category": "REFINE",
+      "icon": "focus",
+      "description": "Local structure clarity and luminance unsharp-mask sharpening",
+      "experimental": false,
+      "milestone": 1,
+      "params": [
+        {
+          "id": "structure",
+          "label": "Structure",
+          "min": -100,
+          "max": 100,
+          "step": 1,
+          "default": 0
+        },
+        {
+          "id": "sharpening",
+          "label": "Sharpening",
+          "min": 0,
+          "max": 100,
+          "step": 1,
+          "default": 0
+        }
+      ],
+      "defaultParams": {
+        "structure": 0,
+        "sharpening": 0
+      },
+      "mask": {
+        "layerMask": true,
+        "nativeMask": null
+      },
+      "videoCompatible": true,
+      "pipeline": [
+        {
+          "shader": "gaussBlur",
+          "role": "blur"
+        },
+        {
+          "shader": "details",
+          "role": "main"
+        }
+      ]
+    },
+    {
+      "id": "dehaze",
+      "name": "Dehaze",
+      "tab": "refine",
+      "category": "REFINE",
+      "icon": "cloud-fog",
+      "description": "Remove atmospheric haze or add soft atmospheric depth",
+      "experimental": false,
+      "milestone": 2,
+      "params": [
+        {
+          "id": "amount",
+          "label": "Amount",
+          "min": -100,
+          "max": 100,
+          "step": 1,
+          "default": 0
+        }
+      ],
+      "defaultParams": {
+        "amount": 0
+      },
+      "mask": {
+        "layerMask": true,
+        "nativeMask": null
+      },
+      "videoCompatible": true,
+      "pipeline": [
+        {
+          "shader": "dehazeDark",
+          "role": "darkChannel"
+        },
+        {
+          "shader": "gaussBlur",
+          "role": "blur"
+        },
+        {
+          "shader": "dehaze",
+          "role": "main"
+        }
+      ]
+    },
+    {
+      "id": "tonalContrast",
+      "name": "Tonal Contrast",
+      "tab": "refine",
+      "category": "REFINE",
+      "icon": "contrast",
+      "description": "Separate local contrast for shadows, midtones, and highlights",
+      "experimental": false,
+      "milestone": 2,
+      "params": [
+        {
+          "id": "lowTones",
+          "label": "Low Tones",
+          "min": 0,
+          "max": 100,
+          "step": 1,
+          "default": 0
+        },
+        {
+          "id": "midTones",
+          "label": "Mid Tones",
+          "min": 0,
+          "max": 100,
+          "step": 1,
+          "default": 0
+        },
+        {
+          "id": "highTones",
+          "label": "High Tones",
+          "min": 0,
+          "max": 100,
+          "step": 1,
+          "default": 0
+        },
+        {
+          "id": "protectSkin",
+          "label": "Protect Skin",
+          "min": 0,
+          "max": 100,
+          "step": 1,
+          "default": 50
+        }
+      ],
+      "defaultParams": {
+        "lowTones": 0,
+        "midTones": 0,
+        "highTones": 0,
+        "protectSkin": 50
+      },
+      "mask": {
+        "layerMask": true,
+        "nativeMask": null
+      },
+      "videoCompatible": true,
+      "pipeline": [
+        {
+          "shader": "gaussBlur",
+          "role": "blurFine"
+        },
+        {
+          "shader": "gaussBlur",
+          "role": "blurCoarse"
+        },
+        {
+          "shader": "tonalContrast",
+          "role": "main"
+        }
+      ]
+    },
+    {
+      "id": "curves",
+      "name": "Curves",
+      "tab": "refine",
+      "category": "REFINE",
+      "icon": "spline",
+      "description": "RGB and per-channel monotone cubic spline tone curves",
+      "experimental": false,
+      "milestone": 2,
+      "params": [
+        {
+          "id": "preset",
+          "label": "Preset",
+          "min": 0,
+          "max": 6,
+          "step": 1,
+          "default": 0
+        }
+      ],
+      "defaultParams": {
+        "channel": "rgb",
+        "preset": 0,
+        "rgbPoints": [
+          {
+            "x": 0,
+            "y": 0
+          },
+          {
+            "x": 1,
+            "y": 1
+          }
+        ],
+        "rPoints": [
+          {
+            "x": 0,
+            "y": 0
+          },
+          {
+            "x": 1,
+            "y": 1
+          }
+        ],
+        "gPoints": [
+          {
+            "x": 0,
+            "y": 0
+          },
+          {
+            "x": 1,
+            "y": 1
+          }
+        ],
+        "bPoints": [
+          {
+            "x": 0,
+            "y": 0
+          },
+          {
+            "x": 1,
+            "y": 1
+          }
+        ]
+      },
+      "mask": {
+        "layerMask": true,
+        "nativeMask": null
+      },
+      "videoCompatible": true,
+      "pipeline": [
+        {
+          "shader": "curves",
+          "role": "main",
+          "inputs": [
+            "lutTexture"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "whiteBalance",
+      "name": "White Balance",
+      "tab": "refine",
+      "category": "REFINE",
+      "icon": "thermometer",
+      "description": "Color temperature, tint, neutral eyedropper, and auto balance",
+      "experimental": false,
+      "milestone": 1,
+      "params": [
+        {
+          "id": "temperature",
+          "label": "Temperature",
+          "min": -100,
+          "max": 100,
+          "step": 1,
+          "default": 0
+        },
+        {
+          "id": "tint",
+          "label": "Tint",
+          "min": -100,
+          "max": 100,
+          "step": 1,
+          "default": 0
+        }
+      ],
+      "defaultParams": {
+        "temperature": 0,
+        "tint": 0
+      },
+      "mask": {
+        "layerMask": true,
+        "nativeMask": null
+      },
+      "videoCompatible": true,
+      "pipeline": [
+        {
+          "shader": "whiteBalance",
+          "role": "main"
+        }
+      ]
+    },
+    {
+      "id": "color",
+      "name": "Color",
+      "tab": "refine",
+      "category": "REFINE",
+      "icon": "palette",
+      "description": "8-band HSL mixer for hue, saturation, and luminance per color range",
+      "experimental": false,
+      "milestone": 2,
+      "params": [
+        {
+          "id": "hue",
+          "label": "Hue Shift",
+          "min": -100,
+          "max": 100,
+          "step": 1,
+          "default": 0
+        },
+        {
+          "id": "sat",
+          "label": "Saturation",
+          "min": -100,
+          "max": 100,
+          "step": 1,
+          "default": 0
+        },
+        {
+          "id": "lum",
+          "label": "Luminance",
+          "min": -100,
+          "max": 100,
+          "step": 1,
+          "default": 0
+        }
+      ],
+      "defaultParams": {
+        "activeBand": 0,
+        "hues": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "sats": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "lums": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      "mask": {
+        "layerMask": true,
+        "nativeMask": null
+      },
+      "videoCompatible": true,
+      "pipeline": [
+        {
+          "shader": "color",
+          "role": "main"
+        }
+      ]
+    },
+    {
+      "id": "colorGrade",
+      "name": "Color Grade",
+      "tab": "refine",
+      "category": "REFINE",
+      "icon": "pipette",
+      "description": "Shadow, midtone, and highlight color wheels with balance & blending",
+      "experimental": false,
+      "milestone": 2,
+      "params": [
+        {
+          "id": "balance",
+          "label": "Balance",
+          "min": -100,
+          "max": 100,
+          "step": 1,
+          "default": 0
+        },
+        {
+          "id": "blending",
+          "label": "Blending",
+          "min": 0,
+          "max": 100,
+          "step": 1,
+          "default": 50
+        },
+        {
+          "id": "intensity",
+          "label": "Intensity",
+          "min": 0,
+          "max": 100,
+          "step": 1,
+          "default": 100
+        }
+      ],
+      "defaultParams": {
+        "shadowsHue": 0,
+        "shadowsSat": 0,
+        "shadowsLum": 0,
+        "midtonesHue": 0,
+        "midtonesSat": 0,
+        "midtonesLum": 0,
+        "highlightsHue": 0,
+        "highlightsSat": 0,
+        "highlightsLum": 0,
+        "balance": 0,
+        "blending": 50,
+        "intensity": 100
+      },
+      "mask": {
+        "layerMask": true,
+        "nativeMask": null
+      },
+      "videoCompatible": true,
+      "pipeline": [
+        {
+          "shader": "colorGrade",
+          "role": "main"
+        }
+      ]
+    },
+    {
+      "id": "lensBlur",
+      "name": "Lens Blur",
+      "tab": "fix",
+      "category": "FIX",
+      "icon": "aperture",
+      "description": "Radial and linear shallow depth-of-field bokeh with vignette",
+      "experimental": false,
+      "milestone": 3,
+      "params": [
+        {
+          "id": "blurStrength",
+          "label": "Blur Strength",
+          "min": 0,
+          "max": 100,
+          "step": 1,
+          "default": 35
+        },
+        {
+          "id": "transition",
+          "label": "Transition",
+          "min": 0,
+          "max": 100,
+          "step": 1,
+          "default": 40
+        },
+        {
+          "id": "vignette",
+          "label": "Vignette Strength",
+          "min": 0,
+          "max": 100,
+          "step": 1,
+          "default": 0
+        },
+        {
+          "id": "radius",
+          "label": "Focus Radius",
+          "min": 5,
+          "max": 80,
+          "step": 1,
+          "default": 28
+        },
+        {
+          "id": "angle",
+          "label": "Linear Angle",
+          "min": -90,
+          "max": 90,
+          "step": 1,
+          "default": 0,
+          "unit": "°"
+        }
+      ],
+      "defaultParams": {
+        "mode": "radial",
+        "blurStrength": 35,
+        "transition": 40,
+        "vignette": 0,
+        "centerX": 0.5,
+        "centerY": 0.5,
+        "radius": 28,
+        "angle": 0
+      },
+      "mask": {
+        "layerMask": true,
+        "nativeMask": null
+      },
+      "videoCompatible": false,
+      "pipeline": [
+        {
+          "shader": "gaussBlur",
+          "role": "blurNear"
+        },
+        {
+          "shader": "gaussBlur",
+          "role": "blurFar"
+        },
+        {
+          "shader": "lensBlur",
+          "role": "main"
+        }
+      ]
+    },
+    {
+      "id": "vignette",
+      "name": "Vignette",
+      "tab": "fix",
+      "category": "FIX",
+      "icon": "circle-dot",
+      "description": "Outer and inner brightness falloff with draggable center & roundness",
+      "experimental": false,
+      "milestone": 1,
+      "params": [
+        {
+          "id": "outerBrightness",
+          "label": "Outer Brightness",
+          "min": -100,
+          "max": 100,
+          "step": 1,
+          "default": -35
+        },
+        {
+          "id": "innerBrightness",
+          "label": "Inner Brightness",
+          "min": -100,
+          "max": 100,
+          "step": 1,
+          "default": 0
+        },
+        {
+          "id": "roundness",
+          "label": "Roundness",
+          "min": 0,
+          "max": 100,
+          "step": 1,
+          "default": 50
+        },
+        {
+          "id": "feather",
+          "label": "Feather",
+          "min": 0,
+          "max": 100,
+          "step": 1,
+          "default": 60
+        }
+      ],
+      "defaultParams": {
+        "outerBrightness": -35,
+        "innerBrightness": 0,
+        "roundness": 50,
+        "feather": 60,
+        "centerX": 0.5,
+        "centerY": 0.5
+      },
+      "mask": {
+        "layerMask": true,
+        "nativeMask": null
+      },
+      "videoCompatible": true,
+      "pipeline": [
+        {
+          "shader": "vignette",
+          "role": "main"
+        }
+      ]
+    },
+    {
+      "id": "selective",
+      "name": "Selective",
+      "tab": "fix",
+      "category": "FIX",
+      "icon": "crosshair",
+      "description": "Up to 8 smart color/luminance-gated local control points",
+      "experimental": false,
+      "milestone": 5,
+      "params": [
+        {
+          "id": "brightness",
+          "label": "Brightness",
+          "min": -100,
+          "max": 100,
+          "step": 1,
+          "default": 0
+        },
+        {
+          "id": "contrast",
+          "label": "Contrast",
+          "min": -100,
+          "max": 100,
+          "step": 1,
+          "default": 0
+        },
+        {
+          "id": "saturation",
+          "label": "Saturation",
+          "min": -100,
+          "max": 100,
+          "step": 1,
+          "default": 0
+        },
+        {
+          "id": "structure",
+          "label": "Structure",
+          "min": -100,
+          "max": 100,
+          "step": 1,
+          "default": 0
+        },
+        {
+          "id": "radius",
+          "label": "Radius",
+          "min": 5,
+          "max": 80,
+          "step": 1,
+          "default": 28
+        }
+      ],
+      "defaultParams": {
+        "activePoint": 0,
+        "addMode": true,
+        "showMask": false,
+        "points": []
+      },
+      "mask": {
+        "layerMask": true,
+        "nativeMask": "controlPoints"
+      },
+      "videoCompatible": false,
+      "pipeline": [
+        {
+          "shader": "gaussBlur",
+          "role": "blur"
+        },
+        {
+          "shader": "selective",
+          "role": "main"
+        }
+      ]
+    },
+    {
+      "id": "brush",
+      "name": "Brush",
+      "tab": "fix",
+      "category": "FIX",
+      "icon": "brush",
+      "description": "Paint dodge/burn, exposure, temperature, and saturation masks",
+      "experimental": false,
+      "milestone": 5,
+      "params": [
+        {
+          "id": "strength",
+          "label": "Strength",
+          "min": -100,
+          "max": 100,
+          "step": 1,
+          "default": 30
+        },
+        {
+          "id": "size",
+          "label": "Brush Size",
+          "min": 1,
+          "max": 100,
+          "step": 1,
+          "default": 28
+        },
+        {
+          "id": "flow",
+          "label": "Flow",
+          "min": 10,
+          "max": 100,
+          "step": 1,
+          "default": 65
+        },
+        {
+          "id": "hardness",
+          "label": "Hardness",
+          "min": 0,
+          "max": 100,
+          "step": 1,
+          "default": 35
+        }
+      ],
+      "defaultParams": {
+        "mode": "exposure",
+        "strength": 30,
+        "size": 28,
+        "flow": 65,
+        "hardness": 35,
+        "eraser": false,
+        "showMask": false,
+        "strokes": []
+      },
+      "mask": {
+        "layerMask": true,
+        "nativeMask": "strokes"
+      },
+      "videoCompatible": false,
+      "pipeline": [
+        {
+          "shader": "brush",
+          "role": "main",
+          "inputs": [
+            "maskTexture"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "healing",
+      "name": "Healing",
+      "tab": "fix",
+      "category": "FIX",
+      "icon": "bandage",
+      "description": "Remove blemishes and small objects with background worker inpainting",
+      "experimental": false,
+      "milestone": 5,
+      "params": [
+        {
+          "id": "size",
+          "label": "Brush Size",
+          "min": 4,
+          "max": 80,
+          "step": 1,
+          "default": 22
+        }
+      ],
+      "defaultParams": {
+        "size": 22,
+        "strokes": [],
+        "patchDataUrl": null,
+        "patchBounds": null
+      },
+      "mask": {
+        "layerMask": true,
+        "nativeMask": "patch"
+      },
+      "videoCompatible": false,
+      "pipeline": [
+        {
+          "shader": "overlayAlpha",
+          "role": "main",
+          "inputs": [
+            "patchTexture"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "portrait",
+      "name": "Portrait",
+      "tab": "fix",
+      "category": "FIX",
+      "icon": "scan-face",
+      "description": "On-device face landmark skin smoothing, face brightening, and eye clarity",
+      "experimental": false,
+      "milestone": 6,
+      "params": [
+        {
+          "id": "faceSpotlight",
+          "label": "Face Spotlight",
+          "min": -50,
+          "max": 100,
+          "step": 1,
+          "default": 20
+        },
+        {
+          "id": "skinSmoothing",
+          "label": "Skin Smoothing",
+          "min": 0,
+          "max": 100,
+          "step": 1,
+          "default": 35
+        },
+        {
+          "id": "eyeClarity",
+          "label": "Eye Clarity",
+          "min": 0,
+          "max": 100,
+          "step": 1,
+          "default": 25
+        }
+      ],
+      "defaultParams": {
+        "preset": 1,
+        "faceSpotlight": 20,
+        "skinSmoothing": 35,
+        "eyeClarity": 25
+      },
+      "mask": {
+        "layerMask": true,
+        "nativeMask": "faceMask"
+      },
+      "videoCompatible": false,
+      "pipeline": [
+        {
+          "shader": "gaussBlur",
+          "role": "blurFine"
+        },
+        {
+          "shader": "gaussBlur",
+          "role": "blurWide"
+        },
+        {
+          "shader": "portrait",
+          "role": "main",
+          "inputs": [
+            "faceMaskTexture"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "crop",
+      "name": "Crop",
+      "tab": "fix",
+      "category": "FIX",
+      "icon": "crop",
+      "description": "Free & fixed aspect ratios, rotate 90°, straighten, and flip",
+      "experimental": false,
+      "milestone": 1,
+      "params": [
+        {
+          "id": "straighten",
+          "label": "Straighten",
+          "min": -45,
+          "max": 45,
+          "step": 0.5,
+          "default": 0,
+          "unit": "°"
+        }
+      ],
+      "defaultParams": {
+        "left": 0,
+        "top": 0,
+        "right": 1,
+        "bottom": 1,
+        "aspect": "free",
+        "rotate90": 0,
+        "straighten": 0,
+        "flipH": false,
+        "flipV": false
+      },
+      "mask": {
+        "layerMask": false,
+        "nativeMask": null
+      },
+      "videoCompatible": false,
+      "pipeline": [
+        {
+          "shader": "crop",
+          "role": "main"
+        }
+      ]
+    },
+    {
+      "id": "perspective",
+      "name": "Perspective",
+      "tab": "fix",
+      "category": "FIX",
+      "icon": "move-3d",
+      "description": "4-corner homography with tilt, rotate, scale, free mode, and corner fill",
+      "experimental": false,
+      "milestone": 5,
+      "params": [
+        {
+          "id": "tiltX",
+          "label": "Tilt Horizontal",
+          "min": -45,
+          "max": 45,
+          "step": 1,
+          "default": 0,
+          "unit": "°"
+        },
+        {
+          "id": "tiltY",
+          "label": "Tilt Vertical",
+          "min": -45,
+          "max": 45,
+          "step": 1,
+          "default": 0,
+          "unit": "°"
+        },
+        {
+          "id": "rotate",
+          "label": "Rotate",
+          "min": -45,
+          "max": 45,
+          "step": 1,
+          "default": 0,
+          "unit": "°"
+        },
+        {
+          "id": "scale",
+          "label": "Scale",
+          "min": -50,
+          "max": 50,
+          "step": 1,
+          "default": 0
+        }
+      ],
+      "defaultParams": {
+        "mode": "tilt",
+        "tiltX": 0,
+        "tiltY": 0,
+        "rotate": 0,
+        "scale": 0,
+        "fillMode": "smart",
+        "corners": [
+          {
+            "x": 0,
+            "y": 0
+          },
+          {
+            "x": 1,
+            "y": 0
+          },
+          {
+            "x": 1,
+            "y": 1
+          },
+          {
+            "x": 0,
+            "y": 1
+          }
+        ]
+      },
+      "mask": {
+        "layerMask": false,
+        "nativeMask": null
+      },
+      "videoCompatible": false,
+      "pipeline": [
+        {
+          "shader": "gaussBlur",
+          "role": "blur"
+        },
+        {
+          "shader": "perspective",
+          "role": "main"
+        }
+      ]
+    },
+    {
+      "id": "expand",
+      "name": "Expand",
+      "tab": "fix",
+      "category": "FIX",
+      "icon": "expand",
+      "description": "Enlarge canvas edges with smart patch fill, mirror, or solid color",
+      "experimental": false,
+      "milestone": 5,
+      "params": [
+        {
+          "id": "top",
+          "label": "Top",
+          "min": 0,
+          "max": 50,
+          "step": 1,
+          "default": 0,
+          "unit": "%"
+        },
+        {
+          "id": "right",
+          "label": "Right",
+          "min": 0,
+          "max": 50,
+          "step": 1,
+          "default": 0,
+          "unit": "%"
+        },
+        {
+          "id": "bottom",
+          "label": "Bottom",
+          "min": 0,
+          "max": 50,
+          "step": 1,
+          "default": 0,
+          "unit": "%"
+        },
+        {
+          "id": "left",
+          "label": "Left",
+          "min": 0,
+          "max": 50,
+          "step": 1,
+          "default": 0,
+          "unit": "%"
+        }
+      ],
+      "defaultParams": {
+        "top": 0,
+        "right": 0,
+        "bottom": 0,
+        "left": 0,
+        "fillMode": "smart",
+        "solidColor": "#ffffff",
+        "smartFillDataUrl": null
+      },
+      "mask": {
+        "layerMask": false,
+        "nativeMask": null
+      },
+      "videoCompatible": false,
+      "pipeline": [
+        {
+          "shader": "expand",
+          "role": "main",
+          "inputs": [
+            "smartFillTexture"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "headPose",
+      "name": "Head Pose",
+      "tab": "fix",
+      "category": "FIX",
+      "icon": "rotate-3d",
+      "description": "Experimental landmark-driven mesh warp to turn, tilt, or nod a face",
+      "experimental": true,
+      "milestone": 6,
+      "params": [
+        {
+          "id": "yaw",
+          "label": "Turn (Yaw)",
+          "min": -25,
+          "max": 25,
+          "step": 1,
+          "default": 0,
+          "unit": "°"
+        },
+        {
+          "id": "pitch",
+          "label": "Nod (Pitch)",
+          "min": -25,
+          "max": 25,
+          "step": 1,
+          "default": 0,
+          "unit": "°"
+        },
+        {
+          "id": "roll",
+          "label": "Tilt (Roll)",
+          "min": -25,
+          "max": 25,
+          "step": 1,
+          "default": 0,
+          "unit": "°"
+        },
+        {
+          "id": "focalLength",
+          "label": "Focal Depth",
+          "min": 20,
+          "max": 100,
+          "step": 1,
+          "default": 60
+        }
+      ],
+      "defaultParams": {
+        "yaw": 0,
+        "pitch": 0,
+        "roll": 0,
+        "focalLength": 60
+      },
+      "mask": {
+        "layerMask": false,
+        "nativeMask": "facePose"
+      },
+      "videoCompatible": false,
+      "pipeline": [
+        {
+          "shader": "headPose",
+          "role": "meshWarp"
+        }
+      ]
+    },
+    {
+      "id": "grainyFilm",
+      "name": "Grainy Film",
+      "tab": "style",
+      "category": "STYLE",
+      "icon": "sparkles",
+      "description": "Procedural luminance-weighted film grain and classic film tone styles",
+      "experimental": false,
+      "milestone": 3,
+      "params": [
+        {
+          "id": "grain",
+          "label": "Grain",
+          "min": 0,
+          "max": 100,
+          "step": 1,
+          "default": 30
+        },
+        {
+          "id": "size",
+          "label": "Grain Size",
+          "min": 10,
+          "max": 100,
+          "step": 1,
+          "default": 35
+        },
+        {
+          "id": "styleStrength",
+          "label": "Style Strength",
+          "min": 0,
+          "max": 100,
+          "step": 1,
+          "default": 65
+        }
+      ],
+      "defaultParams": {
+        "style": 0,
+        "grain": 30,
+        "size": 35,
+        "styleStrength": 65
+      },
+      "mask": {
+        "layerMask": true,
+        "nativeMask": null
+      },
+      "videoCompatible": true,
+      "pipeline": [
+        {
+          "shader": "grainyFilm",
+          "role": "main"
+        }
+      ]
+    },
+    {
+      "id": "bloom",
+      "name": "Bloom",
+      "tab": "style",
+      "category": "STYLE",
+      "icon": "sun",
+      "description": "Bright-pass multi-scale glow with adjustable threshold and warm tint",
+      "experimental": false,
+      "milestone": 3,
+      "params": [
+        {
+          "id": "threshold",
+          "label": "Threshold",
+          "min": 0,
+          "max": 100,
+          "step": 1,
+          "default": 65
+        },
+        {
+          "id": "intensity",
+          "label": "Intensity",
+          "min": 0,
+          "max": 100,
+          "step": 1,
+          "default": 45
+        },
+        {
+          "id": "radius",
+          "label": "Radius",
+          "min": 10,
+          "max": 100,
+          "step": 1,
+          "default": 55
+        },
+        {
+          "id": "warmth",
+          "label": "Warm Tint",
+          "min": 0,
+          "max": 100,
+          "step": 1,
+          "default": 25
+        }
+      ],
+      "defaultParams": {
+        "threshold": 65,
+        "intensity": 45,
+        "radius": 55,
+        "warmth": 25
+      },
+      "mask": {
+        "layerMask": true,
+        "nativeMask": null
+      },
+      "videoCompatible": true,
+      "pipeline": [
+        {
+          "shader": "brightPass",
+          "role": "brightPass"
+        },
+        {
+          "shader": "pyramidBlur",
+          "role": "pyramid",
+          "levels": 4
+        },
+        {
+          "shader": "bloom",
+          "role": "main"
+        }
+      ]
+    },
+    {
+      "id": "halation",
+      "name": "Halation",
+      "tab": "style",
+      "category": "STYLE",
+      "icon": "sunrise",
+      "description": "Authentic film red-orange highlight bleed around specular areas",
+      "experimental": false,
+      "milestone": 3,
+      "params": [
+        {
+          "id": "threshold",
+          "label": "Threshold",
+          "min": 20,
+          "max": 100,
+          "step": 1,
+          "default": 72
+        },
+        {
+          "id": "intensity",
+          "label": "Intensity",
+          "min": 0,
+          "max": 100,
+          "step": 1,
+          "default": 50
+        },
+        {
+          "id": "spread",
+          "label": "Spread",
+          "min": 10,
+          "max": 100,
+          "step": 1,
+          "default": 50
+        },
+        {
+          "id": "hueShift",
+          "label": "Hue Shift",
+          "min": -30,
+          "max": 30,
+          "step": 1,
+          "default": 0
+        }
+      ],
+      "defaultParams": {
+        "threshold": 72,
+        "intensity": 50,
+        "spread": 50,
+        "hueShift": 0
+      },
+      "mask": {
+        "layerMask": true,
+        "nativeMask": null
+      },
+      "videoCompatible": true,
+      "pipeline": [
+        {
+          "shader": "brightPass",
+          "role": "brightPass"
+        },
+        {
+          "shader": "pyramidBlur",
+          "role": "pyramid",
+          "levels": 3
+        },
+        {
+          "shader": "halation",
+          "role": "main"
+        }
+      ]
+    },
+    {
+      "id": "chromaticAberration",
+      "name": "Chromatic Aberration",
+      "tab": "style",
+      "category": "STYLE",
+      "icon": "rainbow",
+      "description": "Radial per-channel RGB dispersion with edge falloff",
+      "experimental": false,
+      "milestone": 3,
+      "params": [
+        {
+          "id": "amount",
+          "label": "Amount",
+          "min": -100,
+          "max": 100,
+          "step": 1,
+          "default": 30
+        },
+        {
+          "id": "falloff",
+          "label": "Falloff",
+          "min": 0,
+          "max": 100,
+          "step": 1,
+          "default": 55
+        }
+      ],
+      "defaultParams": {
+        "amount": 30,
+        "falloff": 55
+      },
+      "mask": {
+        "layerMask": true,
+        "nativeMask": null
+      },
+      "videoCompatible": true,
+      "pipeline": [
+        {
+          "shader": "chromaticAberration",
+          "role": "main"
+        }
+      ]
+    },
+    {
+      "id": "glamourGlow",
+      "name": "Glamour Glow",
+      "tab": "style",
+      "category": "STYLE",
+      "icon": "wand-sparkles",
+      "description": "Soft dreamy full-frame diffusion glow with saturation and warmth",
+      "experimental": false,
+      "milestone": 3,
+      "params": [
+        {
+          "id": "glow",
+          "label": "Glow",
+          "min": 0,
+          "max": 100,
+          "step": 1,
+          "default": 40
+        },
+        {
+          "id": "saturation",
+          "label": "Saturation",
+          "min": -100,
+          "max": 100,
+          "step": 1,
+          "default": 15
+        },
+        {
+          "id": "warmth",
+          "label": "Warmth",
+          "min": -100,
+          "max": 100,
+          "step": 1,
+          "default": 15
+        }
+      ],
+      "defaultParams": {
+        "glow": 40,
+        "saturation": 15,
+        "warmth": 15
+      },
+      "mask": {
+        "layerMask": true,
+        "nativeMask": null
+      },
+      "videoCompatible": true,
+      "pipeline": [
+        {
+          "shader": "gaussBlur",
+          "role": "blur"
+        },
+        {
+          "shader": "glamourGlow",
+          "role": "main"
+        }
+      ]
+    },
+    {
+      "id": "vintage",
+      "name": "Vintage",
+      "tab": "style",
+      "category": "STYLE",
+      "icon": "camera",
+      "description": "Procedural analog color film stocks with fade, vignette, and edge softness",
+      "experimental": false,
+      "milestone": 4,
+      "params": [
+        {
+          "id": "strength",
+          "label": "Style Strength",
+          "min": 0,
+          "max": 100,
+          "step": 1,
+          "default": 70
+        },
+        {
+          "id": "brightness",
+          "label": "Brightness",
+          "min": -100,
+          "max": 100,
+          "step": 1,
+          "default": 0
+        },
+        {
+          "id": "saturation",
+          "label": "Saturation",
+          "min": -100,
+          "max": 100,
+          "step": 1,
+          "default": -10
+        },
+        {
+          "id": "vignette",
+          "label": "Vignette",
+          "min": 0,
+          "max": 100,
+          "step": 1,
+          "default": 35
+        },
+        {
+          "id": "blur",
+          "label": "Edge Blur",
+          "min": 0,
+          "max": 100,
+          "step": 1,
+          "default": 15
+        }
+      ],
+      "defaultParams": {
+        "style": 0,
+        "strength": 70,
+        "brightness": 0,
+        "saturation": -10,
+        "vignette": 35,
+        "blur": 15
+      },
+      "mask": {
+        "layerMask": true,
+        "nativeMask": null
+      },
+      "videoCompatible": true,
+      "pipeline": [
+        {
+          "shader": "gaussBlur",
+          "role": "blur"
+        },
+        {
+          "shader": "vintage",
+          "role": "main"
+        }
+      ]
+    },
+    {
+      "id": "blackAndWhite",
+      "name": "Black & White",
+      "tab": "style",
+      "category": "STYLE",
+      "icon": "moon",
+      "description": "Monochrome conversion with spectral color filters, contrast, and grain",
+      "experimental": false,
+      "milestone": 4,
+      "params": [
+        {
+          "id": "contrast",
+          "label": "Contrast",
+          "min": -100,
+          "max": 100,
+          "step": 1,
+          "default": 15
+        },
+        {
+          "id": "brightness",
+          "label": "Brightness",
+          "min": -100,
+          "max": 100,
+          "step": 1,
+          "default": 0
+        },
+        {
+          "id": "grain",
+          "label": "Grain",
+          "min": 0,
+          "max": 100,
+          "step": 1,
+          "default": 15
+        }
+      ],
+      "defaultParams": {
+        "filter": "neutral",
+        "contrast": 15,
+        "brightness": 0,
+        "grain": 15
+      },
+      "mask": {
+        "layerMask": true,
+        "nativeMask": null
+      },
+      "videoCompatible": true,
+      "pipeline": [
+        {
+          "shader": "blackAndWhite",
+          "role": "main"
+        }
+      ]
+    },
+    {
+      "id": "hdrScape",
+      "name": "HDR Scape",
+      "tab": "style",
+      "category": "STYLE",
+      "icon": "mountain",
+      "description": "Strong multi-scale local tone mapping with halo control",
+      "experimental": false,
+      "milestone": 4,
+      "params": [
+        {
+          "id": "strength",
+          "label": "Filter Strength",
+          "min": 0,
+          "max": 100,
+          "step": 1,
+          "default": 45
+        },
+        {
+          "id": "brightness",
+          "label": "Brightness",
+          "min": -100,
+          "max": 100,
+          "step": 1,
+          "default": 0
+        },
+        {
+          "id": "saturation",
+          "label": "Saturation",
+          "min": -100,
+          "max": 100,
+          "step": 1,
+          "default": 20
+        }
+      ],
+      "defaultParams": {
+        "style": 0,
+        "strength": 45,
+        "brightness": 0,
+        "saturation": 20
+      },
+      "mask": {
+        "layerMask": true,
+        "nativeMask": null
+      },
+      "videoCompatible": true,
+      "pipeline": [
+        {
+          "shader": "gaussBlur",
+          "role": "blurFine"
+        },
+        {
+          "shader": "gaussBlur",
+          "role": "blurCoarse"
+        },
+        {
+          "shader": "hdrScape",
+          "role": "main"
+        }
+      ]
+    },
+    {
+      "id": "doubleExposure",
+      "name": "Double Exposure",
+      "tab": "style",
+      "category": "STYLE",
+      "icon": "layers",
+      "description": "Blend a second photo with blend modes, transform, opacity, and brush mask",
+      "experimental": false,
+      "milestone": 4,
+      "params": [
+        {
+          "id": "opacity",
+          "label": "Opacity",
+          "min": 0,
+          "max": 100,
+          "step": 1,
+          "default": 55
+        },
+        {
+          "id": "scale",
+          "label": "Scale",
+          "min": 25,
+          "max": 300,
+          "step": 1,
+          "default": 100,
+          "unit": "%"
+        },
+        {
+          "id": "rotation",
+          "label": "Rotation",
+          "min": -180,
+          "max": 180,
+          "step": 1,
+          "default": 0,
+          "unit": "°"
+        }
+      ],
+      "defaultParams": {
+        "secondImageDataUrl": null,
+        "blendMode": "screen",
+        "opacity": 55,
+        "tx": 0,
+        "ty": 0,
+        "scale": 100,
+        "rotation": 0
+      },
+      "mask": {
+        "layerMask": true,
+        "nativeMask": "strokes"
+      },
+      "videoCompatible": false,
+      "pipeline": [
+        {
+          "shader": "doubleExposure",
+          "role": "main",
+          "inputs": [
+            "secondTexture",
+            "maskTexture"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "frames",
+      "name": "Frames",
+      "tab": "style",
+      "category": "STYLE",
+      "icon": "frame",
+      "description": "Procedural borders and film frames with adjustable width and tint",
+      "experimental": false,
+      "milestone": 4,
+      "params": [
+        {
+          "id": "width",
+          "label": "Frame Width",
+          "min": 0,
+          "max": 100,
+          "step": 1,
+          "default": 35
+        },
+        {
+          "id": "roundness",
+          "label": "Corner Radius",
+          "min": 0,
+          "max": 100,
+          "step": 1,
+          "default": 0
+        }
+      ],
+      "defaultParams": {
+        "style": 0,
+        "width": 35,
+        "roundness": 0,
+        "color": "#f5f4f0"
+      },
+      "mask": {
+        "layerMask": true,
+        "nativeMask": null
+      },
+      "videoCompatible": true,
+      "pipeline": [
+        {
+          "shader": "frames",
+          "role": "main"
+        }
+      ]
+    },
+    {
+      "id": "text",
+      "name": "Text",
+      "tab": "style",
+      "category": "STYLE",
+      "icon": "type",
+      "description": "Custom typography overlays with open-license fonts, styles, and transforms",
+      "experimental": false,
+      "milestone": 4,
+      "params": [
+        {
+          "id": "opacity",
+          "label": "Opacity",
+          "min": 0,
+          "max": 100,
+          "step": 1,
+          "default": 95
+        },
+        {
+          "id": "scale",
+          "label": "Scale",
+          "min": 20,
+          "max": 300,
+          "step": 1,
+          "default": 100,
+          "unit": "%"
+        },
+        {
+          "id": "rotation",
+          "label": "Rotation",
+          "min": -180,
+          "max": 180,
+          "step": 1,
+          "default": 0,
+          "unit": "°"
+        }
+      ],
+      "defaultParams": {
+        "text": "Softseed",
+        "font": "Inter",
+        "style": 0,
+        "color": "#ffffff",
+        "opacity": 95,
+        "x": 0.5,
+        "y": 0.5,
+        "scale": 100,
+        "rotation": 0
+      },
+      "mask": {
+        "layerMask": true,
+        "nativeMask": null
+      },
+      "videoCompatible": false,
+      "pipeline": [
+        {
+          "shader": "overlayAlpha",
+          "role": "main",
+          "inputs": [
+            "textTexture"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "retrolux",
+      "name": "Retrolux",
+      "tab": "style",
+      "category": "STYLE",
+      "icon": "lightbulb",
+      "description": "Procedural light leaks, film scratches, dust specks, and retro color styles",
+      "experimental": false,
+      "milestone": 4,
+      "params": [
+        {
+          "id": "brightness",
+          "label": "Brightness",
+          "min": -100,
+          "max": 100,
+          "step": 1,
+          "default": 0
+        },
+        {
+          "id": "saturation",
+          "label": "Saturation",
+          "min": -100,
+          "max": 100,
+          "step": 1,
+          "default": -10
+        },
+        {
+          "id": "contrast",
+          "label": "Contrast",
+          "min": -100,
+          "max": 100,
+          "step": 1,
+          "default": 15
+        },
+        {
+          "id": "lightLeaks",
+          "label": "Light Leaks",
+          "min": 0,
+          "max": 100,
+          "step": 1,
+          "default": 45
+        },
+        {
+          "id": "scratches",
+          "label": "Scratches & Dust",
+          "min": 0,
+          "max": 100,
+          "step": 1,
+          "default": 30
+        },
+        {
+          "id": "grain",
+          "label": "Grain",
+          "min": 0,
+          "max": 100,
+          "step": 1,
+          "default": 25
+        }
+      ],
+      "defaultParams": {
+        "style": 0,
+        "brightness": 0,
+        "saturation": -10,
+        "contrast": 15,
+        "lightLeaks": 45,
+        "scratches": 30,
+        "grain": 25
+      },
+      "mask": {
+        "layerMask": true,
+        "nativeMask": null
+      },
+      "videoCompatible": true,
+      "pipeline": [
+        {
+          "shader": "retrolux",
+          "role": "main"
+        }
+      ]
+    },
+    {
+      "id": "drama",
+      "name": "Drama",
+      "tab": "style",
+      "category": "STYLE",
+      "icon": "drama",
+      "description": "Moody high-contrast adaptive tone mapping with style presets",
+      "experimental": false,
+      "milestone": 4,
+      "params": [
+        {
+          "id": "strength",
+          "label": "Filter Strength",
+          "min": 0,
+          "max": 100,
+          "step": 1,
+          "default": 60
+        },
+        {
+          "id": "saturation",
+          "label": "Saturation",
+          "min": -100,
+          "max": 100,
+          "step": 1,
+          "default": -20
+        }
+      ],
+      "defaultParams": {
+        "style": 0,
+        "strength": 60,
+        "saturation": -20
+      },
+      "mask": {
+        "layerMask": true,
+        "nativeMask": null
+      },
+      "videoCompatible": true,
+      "pipeline": [
+        {
+          "shader": "gaussBlur",
+          "role": "blur"
+        },
+        {
+          "shader": "drama",
+          "role": "main"
+        }
+      ]
+    },
+    {
+      "id": "noir",
+      "name": "Noir",
+      "tab": "style",
+      "category": "STYLE",
+      "icon": "moon-star",
+      "description": "Moody silver-gelatin monochrome with shadow wash and film grain",
+      "experimental": false,
+      "milestone": 4,
+      "params": [
+        {
+          "id": "brightness",
+          "label": "Brightness",
+          "min": -100,
+          "max": 100,
+          "step": 1,
+          "default": 0
+        },
+        {
+          "id": "wash",
+          "label": "Wash (Fade)",
+          "min": 0,
+          "max": 100,
+          "step": 1,
+          "default": 25
+        },
+        {
+          "id": "grain",
+          "label": "Grain",
+          "min": 0,
+          "max": 100,
+          "step": 1,
+          "default": 30
+        },
+        {
+          "id": "strength",
+          "label": "Filter Strength",
+          "min": 0,
+          "max": 100,
+          "step": 1,
+          "default": 75
+        }
+      ],
+      "defaultParams": {
+        "style": 0,
+        "brightness": 0,
+        "wash": 25,
+        "grain": 30,
+        "strength": 75
+      },
+      "mask": {
+        "layerMask": true,
+        "nativeMask": null
+      },
+      "videoCompatible": true,
+      "pipeline": [
+        {
+          "shader": "noir",
+          "role": "main"
+        }
+      ]
+    },
+    {
+      "id": "grunge",
+      "name": "Grunge",
+      "tab": "style",
+      "category": "STYLE",
+      "icon": "hammer",
+      "description": "Gritty procedural paper/mineral textures with contrast and color shift",
+      "experimental": false,
+      "milestone": 4,
+      "params": [
+        {
+          "id": "textureStrength",
+          "label": "Texture Strength",
+          "min": 0,
+          "max": 100,
+          "step": 1,
+          "default": 55
+        },
+        {
+          "id": "contrast",
+          "label": "Contrast",
+          "min": -100,
+          "max": 100,
+          "step": 1,
+          "default": 25
+        },
+        {
+          "id": "brightness",
+          "label": "Brightness",
+          "min": -100,
+          "max": 100,
+          "step": 1,
+          "default": -5
+        },
+        {
+          "id": "saturation",
+          "label": "Saturation",
+          "min": -100,
+          "max": 100,
+          "step": 1,
+          "default": -35
+        }
+      ],
+      "defaultParams": {
+        "style": 0,
+        "textureStrength": 55,
+        "contrast": 25,
+        "brightness": -5,
+        "saturation": -35,
+        "seed": 17
+      },
+      "mask": {
+        "layerMask": true,
+        "nativeMask": null
+      },
+      "videoCompatible": true,
+      "pipeline": [
+        {
+          "shader": "grunge",
+          "role": "main"
+        }
+      ]
+    }
+  ]
+}

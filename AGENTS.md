@@ -1,39 +1,57 @@
 # AGENTS.md — SoftseedKotlin
 
-Native Kotlin port of the Softseed photo editor (source of truth: `../softseed/MIGRATION_SPEC.md`).
-Read `MIGRATION_SPEC.md` first; it is the approved spec for tools, maths, palette and behaviour.
+Native Kotlin port of the Softseed photo editor (source of truth: `../softseed/MIGRATION_SPEC.md`,
+canonical maths: `../softseed/shared/shaders/*.glsl`, canonical params: `app/src/main/assets/tools.json`
+vendored from `../softseed/shared/spec/tools.json`).
+
+Read `MIGRATION_SPEC.md` first, then `PROGRESS.md` (last handoff state + 33-tool matrix).
 
 ## Hard rules
 
 - **Pure Kotlin + Jetpack Compose + Material 3.** No NDK, no CMake, no RenderScript, no Kotlin/JS wrappers,
   no heavyweight image-processing SDKs, no Android Studio project files, no emulators/AVDs.
-- `compileSdk = 36`, `targetSdk = 36`, `minSdk = 33`. AGSL `RuntimeShader` is the rendering core.
+- `compileSdk = 36`, `targetSdk = 36`, `minSdk = 33`. AGSL `RuntimeShader` + `RenderEffect` is the rendering core.
 - Keep the Gradle heap at **`-Xmx2048m`** (8 GB machine). Never raise it above 2 GB.
-  Global limits live in `%USERPROFILE%\.gradle\gradle.properties`; do not duplicate or override them here.
+  Global limits live in `%USERPROFILE%\.gradle\gradle.properties`; do not override them above that.
 - If the scaffold uses **AGP 9.x**, Kotlin is built in — do **not** apply `org.jetbrains.kotlin.android`.
 - The Expo app in `../softseed` is **read-only reference**. Never edit, move or delete anything there.
+  Verify `git -C ../softseed status` stays clean.
 - Never reuse the names "Snapseed"/"Google" or their assets. The app is **Softseed**.
+- Zero dead sliders / zero silent passthroughs: every control must visibly change preview and export pixels.
+- Zero storage or `INTERNET` permissions: import via `PickVisualMedia`, export via `MediaStore`.
 
-## Build / run / test
+## Build / test / run
+
+Run from `C:\Users\saron\Documents\Code\antigravity\SoftseedKotlin`. **Never pipe build output**
+(e.g. no `| Select-Object -Last`): Gradle inherits the pipe handle and the shell hangs forever.
+Run commands unpiped in the foreground.
 
 ```powershell
-android build :app                  # debug build (root has no application plugin, so target :app)
-android build :app -- :app:assembleRelease   # release build (R8 + shrinkResources)
-android build :app:testDebugUnitTest
-android run :app                   # install + launch on the connected device
-android layout --pretty            # inspect the current screen
-android screen capture --annotate --output=ui_check.png
+.\gradlew.bat :app:testDebugUnitTest --console=plain
+.\gradlew.bat :app:assembleDebug --console=plain        # or: android build :app@debug
+.\gradlew.bat :app:assembleRelease --console=plain      # or: android build :app@release
 ```
 
-Do not pipe `android build` through `Select-Object`: the Gradle daemon inherits the pipe handle and
-keeps the shell waiting after the build has finished. Let it print directly (or use `cmd /c ... > file`).
+`:\app` targets are required because the root project `Softseed` has no application plugin
+(a bare `android build` fails looking for `:assembleDebug` on root).
 
-Fallback if a CLI flag differs: `.\gradlew.bat assembleDebug`, `.\gradlew.bat testDebugUnitTest`,
-`.\gradlew.bat assembleRelease`.
+## Device (OPPO A74 5G, Android 13 / API 33, wireless ADB)
 
-Device: physical OPPO A74 5G (Android 13 / API 33) over wireless debugging. Use `adb devices` first.
-Installed SDK packages are only platform-tools, `platforms/android-36`, `build-tools/36.0.0` — do not
-require anything else.
+Serial is usually `adb-ba010f09-tqBr2c._adb-tls-connect._tcp` — confirm with `adb devices`.
+`android run :app` has returned silently on the mDNS device before; use adb directly:
+
+```powershell
+adb -s <serial> uninstall app.softseed.editor          # only if signature conflict with old Expo build
+adb -s <serial> install -r app\build\outputs\apk\release\app-release.apk
+adb -s <serial> shell monkey -p app.softseed.editor -c android.intent.category.LAUNCHER 1
+adb -s <serial> logcat -d -s AndroidRuntime:E
+android layout --pretty
+android screen capture --annotate --output=ui_check.png   # delete the PNG afterwards
+```
+
+- Installed SDK packages are only platform-tools, `platforms/android-36`, `build-tools/36.0.0`.
+- Ignore the harmless `:app:stripDebugDebugSymbols` notice for `libandroidx.graphics.path.so` (NDK intentionally omitted).
+- Judge smoothness and image quality on **release** builds on the phone screen, not via scrcpy.
 
 ## End of every session
 
@@ -42,13 +60,14 @@ require anything else.
 ```
 
 Frees the Gradle daemon (~1–2 GB) on this 8 GB machine.
+Update `PROGRESS.md`'s **Current Handoff State** block and commit after each verified milestone.
 
 ## Working style
 
 - Never leave the tree non-building between milestones; commit after each milestone.
 - Verify before claiming: run the build/tests and read the output. Report real numbers, not expectations.
-- Keep the non-destructive model: layers → immutable snapshots → O(1) undo/redo and instant before/after.
+- Keep the non-destructive model: layers → immutable snapshots → O(1) undo/redo (cap 50) and instant before/after.
 - No per-frame allocations in the render path; update uniforms only.
 - No placeholders, no TODO-only functions, no fake sliders. If something is an approximation
-  (healing, expand, portrait, head pose), implement it on-device and document the limitation.
+  (healing, expand smart fill, portrait, head pose), implement it on-device and document the limitation.
 - On-device only: no analytics, no network, no INTERNET permission.

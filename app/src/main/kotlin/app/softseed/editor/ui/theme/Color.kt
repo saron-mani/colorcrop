@@ -4,6 +4,7 @@ import androidx.compose.ui.graphics.Color
 
 // Softseed palette — exact tokens from MIGRATION_SPEC.md §3.
 val SsAccent = Color(0xFFF5B800)
+val SsAccentSoft = Color(0xD9F5B800) // rgba(245,184,0,0.85)
 val SsAccentDim = Color(0xFF252113)
 val SsBg = Color(0xFF000000)
 val SsBgCanvas = Color(0xFF0A0A0A)
@@ -26,6 +27,7 @@ val SsBorderStrong = Color(0xFF303030)
 val SsBorderChip = Color(0xFF333333)
 val SsBorderClose = Color(0xFF484848)
 val SsBorderActive = Color(0xFF1C1C1C)
+val SsBorderHud = Color(0xFF2E2E2E)
 
 val SsTextPrimary = Color(0xFFFFFFFF)
 val SsTextLabel = Color(0xFFE5E5E5)
@@ -44,6 +46,7 @@ val SsInfo = Color(0xFF38BDF8)
 val SsSelectPoint = Color(0xFF2563EB)
 val SsDanger = Color(0xFFF87171)
 val SsLoupeCross = Color(0xFFEF4444)
+val SsLoupeBorder = Color(0xFFF5B800)
 
 val SsTintTickMinor = Color(0xFF3F3F3F)
 val SsTintTickMajor = Color(0xFF6D6D6D)

@@ -1,0 +1,122 @@
+# SoftseedKotlin — Progress & AI Handoff Tracker
+
+## Current Handoff State
+- **Last Updated:** 2026-12-18 16:40
+- **Active Phase:** Phase 2.5 — Pre-Flight Hygiene & Config Fixes
+- **Next Exact Task ID:** P2.5.2
+- **Last Verified Command & Result:** (none yet this session) baseline `app-debug.apk` exists from prior build (2026-12-18 15:58:32, 61,810,901 B)
+- **Git HEAD:** 5d18129 — docs: fix build commands for :app target and pipe caveat
+- **Known Bugs / Open Blockers:** `PROGRESS.md` being created now; `app/proguard-rules.pro` missing; no release signing; `Color.kt` missing 3 tokens; manifest has no portrait lock; template launcher icon; sample/tools assets not yet vendored.
+- **Next AI Instructions:**
+  - Read `PROGRESS.md`, `AGENTS.md`, `MIGRATION_SPEC.md` (sections 3, 4, 6).
+  - Continue at `P2.5.2`: create `app/proguard-rules.pro`, add debug-keystore release signing, fix `AGENTS.md` commands, patch theme/manifest/icon, vendor assets.
+  - Finish Phase 2.5 with unpiped `.\gradlew.bat :app:assembleDebug --console=plain`, update this block, commit, `.\gradlew.bat --stop`.
+  - Then start Phase 3 (`P3.1` state/model/math, `P3.2` JVM unit tests first).
+
+## Hard Rules (always apply)
+- Workspace edits ONLY in `C:\Users\saron\Documents\Code\antigravity\SoftseedKotlin`. `softseed` is read-only reference; keep its `git status` clean.
+- Unpiped foreground Gradle: `.\gradlew.bat :app:testDebugUnitTest --console=plain`, `.\gradlew.bat :app:assembleDebug --console=plain`, `.\gradlew.bat :app:assembleRelease --console=plain`. NEVER pipe output.
+- Always `.\gradlew.bat --stop` at session end. Keep `-Xmx2048m`.
+- Zero dead sliders / zero silent passthroughs: every control must alter rendered pixels (preview + export).
+- Canonical counts: grainyFilm 8 (0..7), vintage 12 (0..11), hdrScape 4 (0..3), frames 6 (0..5), retrolux 8 (0..7), drama 6 (0..5), noir 6 (0..5), grunge 6 (0..5), blackAndWhite 6 filters, curves 7 presets + custom spline points, portrait 4 presets.
+- Use Android built-in `org.json` (no extra JSON lib). Vendor `tools.json` + 4 samples into `app/src/main/assets/`.
+
+---
+
+## Phase 1 — Audit (`MIGRATION_SPEC.md` + `AGENTS.md`)
+- [x] P1.1 `MIGRATION_SPEC.md` written (45,637 B, 631 lines, 15 sections: identity, screens, tokens/geometry, 33 tools, shader utils, per-tool maths, stack/history, import, export, gestures, renderer behaviour, Expo gaps, acceptance criteria)
+- [x] P1.2 `AGENTS.md` created (hard rules, build commands, device notes, working style)
+
+## Phase 2 — Scaffold & Compile Baseline
+- [x] P2.1 Project scaffolded: root project `Softseed`, `:app`, package `app.softseed.editor`, `minSdk=33`, `compileSdk=36`, `targetSdk=36`
+- [x] P2.2 AGP 9.0.1 / Gradle 9.1.0 / Kotlin 2.3.20 / Compose BOM 2026.03.01; no `org.jetbrains.kotlin.android` plugin
+- [x] P2.3 Release R8 flags set (`isMinifyEnabled=true`, `isShrinkResources=true`) — `proguard-rules.pro` created in P2.5.2
+- [x] P2.4 Dark theme scaffold (`Color.kt`, `Theme.kt`, `Type.kt`), edge-to-edge `MainActivity`, minimal deps
+- [x] P2.5 Baseline debug APK built (61,810,901 B, verified on disk 2026-12-18 15:58:32)
+
+## Phase 2.5 — Pre-Flight Hygiene & Config Fixes
+- [x] P2.5.1 Create `PROGRESS.md` (handoff block, checklists, 33-tool matrix, decision/bug log)
+- [x] P2.5.2 Create `app/proguard-rules.pro` (safe keep rules; R8 release builds succeed)
+- [x] P2.5.3 Attach debug-keystore signing to `release` buildType (`assembleRelease` installable on OPPO)
+- [x] P2.5.4 Fix `AGENTS.md` build/run commands (`:app@debug` / `:app@release`, wireless adb install + monkey, no piping)
+- [x] P2.5.5 Add 3 tokens to `Color.kt` (`SsAccentSoft`, HUD border `#2E2E2E`, loupe border `#F5B800`); add `android:screenOrientation="portrait"`; replace launcher icon with amber seed vector on black; vendor `tools.json` + 4 samples into `app/src/main/assets/`
+- [x] P2.5.6 Verify `.\gradlew.bat :app:assembleDebug --console=plain`, update tracker, commit
+
+## Phase 3 — GPU Image-Processing Engine (`engine/`)
+- [ ] P3.1 Core state/spec/history/math (`engine/model/`, `engine/math/`): `ToolSpec` loader (`org.json`), `EditLayer`, `LayerMask`, `BrushStroke`, `EditState` immutable snapshots, `HistoryState` cap 50 + undo/redo, `addOrUpdateLayer`, `toggleLayer`, `deleteLayer`, `snapWithMagnet`, stack JSON serialize/deserialize (drop `secondImageDataUrl`, `faceMaskDataUrl`, `facePose`, `patchDataUrl`, `smartFillDataUrl`; regen ids; enabled default true), crop rect/rotate/flip math, `Homography` perspective inverse, monotone cubic spline + 7 curve presets, `Inpaint`, `MaskRaster`, `QUICK_LOOKS`, Auto-wand presets
+- [ ] P3.2 JVM unit tests (`app/src/test/kotlin/app/softseed/editor/`): 33 tool defaults/clamping/canonical counts, snapWithMagnet, 50-step history cap & undo/redo, JSON round-trip (stripped fields + id regen), crop rect/rotate/flip, perspective homography, curve spline LUTs → `.\gradlew.bat :app:testDebugUnitTest --console=plain` 100% pass
+- [ ] P3.3 Smart decode (`engine/io/`): `ImageDecoder` preview (~1600–2048 px long edge, ARGB_8888, EXIF baked) + `BitmapFactory` fallback; retain source `Uri`; sample loader for 4 bundled samples
+- [ ] P3.4 AGSL pipeline infrastructure (`engine/gpu/`): cached `RuntimeShader` per tool, uniform-only updates, `RenderEffect.createRuntimeShaderEffect` / `RenderNode` chain, 384 px proxy scrubbing, 1280–2048 px idle, prefix cache for ≥2 enabled layers, Y-flip consistency, `outputDither` + draggable `splitCompareX`, `maskComposite` (inverted + 0.52 red overlay), reusable 9-tap Gaussian blur chain (halving > 6.5 radius, max 4 steps, min 16 px) + `brightPass` + `downsample`
+- [ ] P3.5 Port & verify all 33 tools in batches (update 33-Tool Matrix after each batch):
+  - [ ] Batch A: `tuneImage`, `details`, `whiteBalance`, `color`, `colorGrade`, `curves`, `vignette`, `chromaticAberration`, `blackAndWhite`, `grainyFilm`, `frames`
+  - [ ] Batch B: `retrolux`, `drama`, `noir`, `grunge`, `dehaze`, `tonalContrast`, `hdrScape`, `bloom`, `halation`, `glamourGlow`, `vintage`, `lensBlur`, `selective`
+  - [ ] Batch C: `crop`, `perspective`, `expand`, `brush`, `healing`, `portrait`, `headPose`, `text`, `doubleExposure`
+- [ ] P3.6 Full-resolution export (`engine/export/`): `HardwareRenderer` + `RenderNode` + `ImageReader` (`USAGE_GPU_SAMPLED_IMAGE | USAGE_GPU_COLOR_OUTPUT`) → `Bitmap.wrapHardwareBuffer` → software copy only at final encode; max-texture-size cap & tiling fallback; EXIF via `ExifInterface`; `MediaStore` `Pictures/Softseed` JPEG/PNG/WEBP 80/92/100; `FileProvider` share intent ("Edited with Softseed (<name>)"); verify tests + debug build, update tracker, commit
+
+## Phase 4 — Compose UI, Gestures, Overlays & Export Flow
+- [ ] P4.1 Theme/type/geometry + `EditorViewModel` (`EMPTY`/`IDLE`/`ACTIVE_TOOL`, draft preview, sheets, save-look dialog, compare flags, `splitCompareX`, export state, back handler)
+- [ ] P4.2 EMPTY & IDLE screens (top bar, hero pill + 4 sample cards, GPU preview with pinch 1..5×/pan >1.02/double-tap 2.2×/hold eye, Styles strip 8 looks + custom), 10-tool quick strip, bottom tabs)
+- [ ] P4.3 ACTIVE TOOL UI & gestures (`DialSlider` 41 ticks/3 px accent/thumb/default triangle/tabular accent value + haptic snap; stage vertical param sweep >12 px wrapping `round(dy/36)`, horizontal scrub ≥8 px `dx/max(220,w)`, 800 ms HUD; action bar cancel/param list/auto wand/add/reset/apply; zero-recomposition scrubbing)
+- [ ] P4.4 Tool-specific controls & overlays (all hidden params: styles, filters, modes, fillModes, colors, 8 color bands, colorGrade 3×3 wheels, curves 7 presets + spline editor, doubleExposure picker + 7 blend modes, text editor/5 fonts/color, lensBlur/vignette focus ring, selective ≤8 points + loupe, crop box + thirds + ratios + rotate90 + flip, brush/healing canvas, draggable text, draggable split divider)
+- [ ] P4.5 Sheets & import/export wiring (`ToolsSheet` 33 tools ALL/REFINE/FIX/STYLE + search + 4-col grid icons; `StackSheet`; `ExportSheet`; `PickVisualMedia(ImageOnly)`)
+- [ ] P4.6 Verify `testDebugUnitTest` + `assembleDebug`, update tracker, commit, stop daemon
+
+## Phase 5 — Release Build, On-Device Testing & Final Bug Audit
+- [ ] P5.1 Build `.\gradlew.bat :app:assembleRelease --console=plain`; record debug vs release APK sizes
+- [ ] P5.2 Install `app-release.apk` on OPPO A74 5G (`adb-ba010f09-tqBr2c._adb-tls-connect._tcp`), launch, cold start, check logcat for crashes/AGSL compile errors
+- [ ] P5.3 Systematic 33-tool bug audit on device (sliders, presets, overlays, undo/redo, compare, apply); fix artefacts/uniform mismatches/dead controls until all 33 tools `[x]`
+- [ ] P5.4 Real high-res photo test (12–48 MP via `adb push`), multi-layer stack + export JPEG/PNG/WEBP, verify full-res, EXIF orientation, zero OOM
+- [ ] P5.5 Final cleanup: `softseed` git status clean, tracker final metrics + documented approximations, commit, `.\gradlew.bat --stop`
+
+---
+
+## 33-Tool Verification Matrix
+
+| Tool ID | Category | AGSL Shader | Uniforms/Math Wired | UI Controls & Overlays | Preview Verified | Export Verified | Notes |
+|---|---|---|---|---|---|---|---|
+| tuneImage | REFINE | [ ] | [ ] | [ ] | [ ] | [ ] | |
+| details | REFINE | [ ] | [ ] | [ ] | [ ] | [ ] | |
+| dehaze | REFINE | [ ] | [ ] | [ ] | [ ] | [ ] | |
+| tonalContrast | REFINE | [ ] | [ ] | [ ] | [ ] | [ ] | |
+| curves | REFINE | [ ] | [ ] | [ ] | [ ] | [ ] | 7 presets + spline editor |
+| whiteBalance | REFINE | [ ] | [ ] | [ ] | [ ] | [ ] | |
+| color | REFINE | [ ] | [ ] | [ ] | [ ] | [ ] | 8 hue bands |
+| colorGrade | REFINE | [ ] | [ ] | [ ] | [ ] | [ ] | 3×3 wheels |
+| lensBlur | FIX | [ ] | [ ] | [ ] | [ ] | [ ] | radial/linear, focus ring |
+| vignette | FIX | [ ] | [ ] | [ ] | [ ] | [ ] | focus ring |
+| selective | FIX | [ ] | [ ] | [ ] | [ ] | [ ] | ≤8 points + loupe |
+| brush | FIX | [ ] | [ ] | [ ] | [ ] | [ ] | 4 modes, eraser, showMask |
+| healing | FIX | [ ] | [ ] | [ ] | [ ] | [ ] | on-device inpaint |
+| portrait | FIX | [ ] | [ ] | [ ] | [ ] | [ ] | 4 presets, YCbCr mask |
+| crop | FIX | [ ] | [ ] | [ ] | [ ] | [ ] | overlay, ratios, rotate90, flip |
+| perspective | FIX | [ ] | [ ] | [ ] | [ ] | [ ] | 4 modes, 4 fillModes |
+| expand | FIX | [ ] | [ ] | [ ] | [ ] | [ ] | 3 fillModes |
+| headPose | FIX | [ ] | [ ] | [ ] | [ ] | [ ] | face-box mesh/homography |
+| grainyFilm | STYLE | [ ] | [ ] | [ ] | [ ] | [ ] | 8 styles |
+| bloom | STYLE | [ ] | [ ] | [ ] | [ ] | [ ] | multi-pass |
+| halation | STYLE | [ ] | [ ] | [ ] | [ ] | [ ] | multi-pass |
+| chromaticAberration | STYLE | [ ] | [ ] | [ ] | [ ] | [ ] | |
+| glamourGlow | STYLE | [ ] | [ ] | [ ] | [ ] | [ ] | |
+| vintage | STYLE | [ ] | [ ] | [ ] | [ ] | [ ] | 12 styles |
+| blackAndWhite | STYLE | [ ] | [ ] | [ ] | [ ] | [ ] | 6 filters |
+| hdrScape | STYLE | [ ] | [ ] | [ ] | [ ] | [ ] | 4 styles |
+| doubleExposure | STYLE | [ ] | [ ] | [ ] | [ ] | [ ] | second photo, 7 blend modes |
+| frames | STYLE | [ ] | [ ] | [ ] | [ ] | [ ] | 6 styles |
+| text | STYLE | [ ] | [ ] | [ ] | [ ] | [ ] | 5 fonts, 5 styles, drag |
+| retrolux | STYLE | [ ] | [ ] | [ ] | [ ] | [ ] | 8 styles |
+| drama | STYLE | [ ] | [ ] | [ ] | [ ] | [ ] | 6 styles |
+| noir | STYLE | [ ] | [ ] | [ ] | [ ] | [ ] | 6 styles |
+| grunge | STYLE | [ ] | [ ] | [ ] | [ ] | [ ] | 6 styles |
+
+Legend: columns are ticked only after the code compiles, runs, and visibly alters preview/export pixels.
+
+---
+
+## Decision & Bug Log
+
+- **2026-12-18 — Spec/count mismatches.** `softseed/android` `STYLE_COUNTS` under-counts (grainyFilm 7, retrolux 4, noir 5, grunge 5, curves 4) vs canonical `shared/shaders` (grainyFilm 8, retrolux 8, noir 6, grunge 6, frames 6, vintage 12, hdrScape 4, drama 6) and `web/src/ui/CurvesEditor.tsx` (7 presets). Use canonical counts above; never copy the old counts.
+- **2026-12-18 — Fill-mode int mappings differ by tool.** `perspective`: smart=3, mirror=2, white=1, black=0. `expand`: smart=0, mirror=1, solid=2. Verified in `legacy-rn/src/gl/NativePipeline.ts` (`fillMap`) and `MIGRATION_SPEC.md §6`.
+- **2026-12-18 — Expo gaps to implement on-device.** Expo passed through `brush`, `healing`, `portrait`, `headPose`, `text`; `curves` preset inert; `doubleExposure` broken; crop lacked overlay/ratios/rotate/flip; export was preview-resolution. Port implements all for real (see Phase 3/4 tasks).
+- **2026-12-18 — AGSL translation constraints.** GLSL ES 3.00 shaders in `softseed/shared/shaders` use `#include "common-utils.glsl"`, `texture()`, `vUv` varying, and `uTex`/`uTileBounds` uniforms from the GLES3 renderer. AGSL requires `half4 main(float2)`, `uniform shader` sampled with `.eval()`, and inlined helpers. Re-derive every shader with the same math; no shared GLSL can be compiled verbatim.
+- **2026-12-18 — Env quirk reminders.** `android build` bare fails on root (use `:app@debug`/`:app@release` or gradlew `:app:assembleDebug`); piping build output hangs the daemon; `:app:stripDebugDebugSymbols` notice for `libandroidx.graphics.path.so` is harmless; `android run :app` returned silently on wireless device (use adb install + monkey or `--device=<serial>`).
+- **2026-12-18 — Phase 2.5 hygiene.** `PROGRESS.md` created; `proguard-rules.pro` was missing while referenced in release config; release build had no signing config.

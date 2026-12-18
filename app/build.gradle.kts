@@ -14,8 +14,20 @@ android {
     versionName = "1.0"
   }
 
+  signingConfigs {
+    // Debug keystore so the R8-minified release APK installs directly on the
+    // OPPO A74 5G test device (no Play Store signing needed for local builds).
+    create("release") {
+      storeFile = file(System.getProperty("user.home") + "/.android/debug.keystore")
+      storePassword = "android"
+      keyAlias = "androiddebugkey"
+      keyPassword = "android"
+    }
+  }
+
   buildTypes {
     release {
+      signingConfig = signingConfigs.getByName("release")
       isMinifyEnabled = true
       isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
