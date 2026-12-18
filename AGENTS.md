@@ -17,13 +17,16 @@ Read `MIGRATION_SPEC.md` first; it is the approved spec for tools, maths, palett
 ## Build / run / test
 
 ```powershell
-android build                      # debug build
-android build :app@release         # release build
+android build :app                  # debug build (root has no application plugin, so target :app)
+android build :app -- :app:assembleRelease   # release build (R8 + shrinkResources)
 android build :app:testDebugUnitTest
 android run :app                   # install + launch on the connected device
 android layout --pretty            # inspect the current screen
 android screen capture --annotate --output=ui_check.png
 ```
+
+Do not pipe `android build` through `Select-Object`: the Gradle daemon inherits the pipe handle and
+keeps the shell waiting after the build has finished. Let it print directly (or use `cmd /c ... > file`).
 
 Fallback if a CLI flag differs: `.\gradlew.bat assembleDebug`, `.\gradlew.bat testDebugUnitTest`,
 `.\gradlew.bat assembleRelease`.
