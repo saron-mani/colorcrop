@@ -77,4 +77,7 @@ dependencies {
 
   testImplementation(libs.junit)
   testImplementation(libs.kotlinx.coroutines.test)
+  // Real org.json implementation for local JVM unit tests (android.jar's stubs
+  // throw at runtime); the app itself uses Android's built-in org.json.
+  testImplementation(libs.org.json)
 }

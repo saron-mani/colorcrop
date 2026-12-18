@@ -1,0 +1,76 @@
+package app.softseed.editor.engine.raster
+
+import android.graphics.Bitmap
+import android.graphics.BlendMode
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RadialGradient
+import android.graphics.Shader
+import app.softseed.editor.engine.model.BrushStroke
+import kotlin.math.ceil
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
+
+/**
+ * Rasterizes normalized brush strokes into an RGBA bitmap mask, mirroring the
+ * web `renderBrushMaskCanvas` and `softseed/android` reference: soft radial dabs
+ * along polylines with optional hard core (`hardness`), and CLEAR blending for
+ * eraser strokes.
+ */
+object MaskRaster {
+    fun renderBrushMaskBitmap(width: Int, height: Int, strokes: List<BrushStroke>): Bitmap {
+        val w = max(1, width)
+        val h = max(1, height)
+        val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        if (strokes.isEmpty()) return bitmap
+        val canvas = Canvas(bitmap)
+        val minDim = max(1, min(w, h)).toFloat()
+
+        for (stroke in strokes) {
+            if (stroke.points.isEmpty()) continue
+            val radiusPx = max(2f, (stroke.size * minDim * 0.5).toFloat())
+            val hardness = stroke.hardness.toFloat().coerceIn(0f, 1f)
+            val flow = stroke.flow.toFloat().coerceIn(0.05f, 1f)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+            paint.blendMode = if (stroke.eraser) BlendMode.CLEAR else BlendMode.SRC_OVER
+            val stepDist = max(1.5f, radiusPx * 0.25f)
+
+            fun stampAt(px: Float, py: Float) {
+                val innerR = radiusPx * hardness * 0.85f
+                val alpha = (flow * 255).toInt().coerceIn(0, 255)
+                paint.shader = RadialGradient(
+                    px, py, radiusPx,
+                    intArrayOf(
+                        Color.argb(alpha, 255, 255, 255),
+                        Color.TRANSPARENT,
+                    ),
+                    floatArrayOf((innerR / radiusPx).coerceIn(0f, 1f), 1f),
+                    Shader.TileMode.CLAMP,
+                )
+                canvas.drawCircle(px, py, radiusPx, paint)
+            }
+
+            val first = stroke.points.first()
+            stampAt((first.x * w).toFloat(), (first.y * h).toFloat())
+            for (i in 1 until stroke.points.size) {
+                val a = stroke.points[i - 1]
+                val b = stroke.points[i]
+                val ax = a.x * w
+                val ay = a.y * h
+                val bx = b.x * w
+                val by = b.y * h
+                val dist = hypot(bx - ax, by - ay)
+                val steps = max(1, ceil(dist / stepDist).toInt())
+                for (s in 1..steps) {
+                    val t = s.toFloat() / steps
+                    stampAt((ax + (bx - ax) * t).toFloat(), (ay + (by - ay) * t).toFloat())
+                }
+            }
+            paint.shader = null
+            paint.blendMode = null
+        }
+        return bitmap
+    }
+}

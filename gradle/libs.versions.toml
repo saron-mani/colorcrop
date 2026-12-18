@@ -7,6 +7,7 @@ androidxComposeBom = "2026.03.01"
 androidxExifInterface = "1.4.1"
 coroutines = "1.10.2"
 junit = "4.13.2"
+json = "20240303"
 kotlin = "2.3.20"
 
 [libraries]
@@ -26,6 +27,7 @@ androidx-exifinterface = { module = "androidx.exifinterface:exifinterface", vers
 kotlinx-coroutines-android = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-android", version.ref = "coroutines" }
 kotlinx-coroutines-test = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-test", version.ref = "coroutines" }
 junit = { module = "junit:junit", version.ref = "junit" }
+org-json = { module = "org.json:json", version.ref = "json" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "androidGradlePlugin" }

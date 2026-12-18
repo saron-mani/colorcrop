@@ -1,16 +1,17 @@
 # SoftseedKotlin — Progress & AI Handoff Tracker
 
 ## Current Handoff State
-- **Last Updated:** 2026-12-18 16:55
-- **Active Phase:** Phase 3 — GPU Image-Processing Engine (starting P3.1)
-- **Next Exact Task ID:** P3.1
-- **Last Verified Command & Result:** `.\gradlew.bat :app:assembleDebug --console=plain` -> BUILD SUCCESSFUL in 1m 0s (36 tasks, Phase 2.5)
-- **Git HEAD:** Phase 2.5 commit — PROGRESS tracker, R8 rules, release signing, portrait lock, amber icon, vendored spec+samples
-- **Known Bugs / Open Blockers:** None blocking. Phase 3 not started.
+- **Last Updated:** 2026-12-18 (P3.1/P3.2 milestone)
+- **Active Phase:** Phase 3 — GPU Image-Processing Engine (P3.1/P3.2 done; next P3.3)
+- **Next Exact Task ID:** P3.3
+- **Last Verified Command & Result:** `.\gradlew.bat :app:testDebugUnitTest --console=plain` -> BUILD SUCCESSFUL in 5s (70 tests, 0 failed; Phase 3.1/3.2)
+- **Git HEAD:** P3.1+P3.2 milestone commit — engine model/math core + 70 JVM unit tests (see `git log -1`)
+- **Known Bugs / Open Blockers:** None. `gemini.md` remains untracked by user choice.
 - **Next AI Instructions:**
-  - Read `PROGRESS.md`, `AGENTS.md`, `MIGRATION_SPEC.md` (sections 4, 6, 7).
-  - Start `P3.1`/`P3.2`: build `engine/model/` (`org.json` ToolSpec loader reading `app/src/main/assets/tools.json`; EditLayer/LayerMask/BrushStroke/EditState/HistoryState/snapper/serializer) + `engine/math/` (crop rect math, Homography, Spline + 7 curve presets, QUICK_LOOKS, Auto-wand) and JVM unit tests.
-  - Run `.\gradlew.bat :app:testDebugUnitTest --console=plain` unpiped, update tracker, commit, `.\gradlew.bat --stop`.
+  - Read `PROGRESS.md`, `AGENTS.md`, `MIGRATION_SPEC.md` (sections 8–9, 12).
+  - Start `P3.3` smart decode in `engine/io/`: `ImageDecoder` preview decode (~1600–2048 px long edge, ARGB_8888, EXIF baked) + `BitmapFactory` fallback; retain source `Uri`; asset sample loader for the 4 bundled samples (`landscape`, `lowlight`, `portrait`, `sky`).
+  - Then `P3.4` AGSL pipeline infrastructure (`engine/gpu/`) per tracker.
+  - Run `.\gradlew.bat :app:testDebugUnitTest --console=plain` / `:app:assembleDebug --console=plain` unpiped, update tracker, commit, `.\gradlew.bat --stop`.
 
 ## Hard Rules (always apply)
 - Workspace edits ONLY in `C:\Users\saron\Documents\Code\antigravity\SoftseedKotlin`. `softseed` is read-only reference; keep its `git status` clean.
@@ -42,8 +43,8 @@
 - [x] P2.5.6 Verify `.\gradlew.bat :app:assembleDebug --console=plain`, update tracker, commit
 
 ## Phase 3 — GPU Image-Processing Engine (`engine/`)
-- [ ] P3.1 Core state/spec/history/math (`engine/model/`, `engine/math/`): `ToolSpec` loader (`org.json`), `EditLayer`, `LayerMask`, `BrushStroke`, `EditState` immutable snapshots, `HistoryState` cap 50 + undo/redo, `addOrUpdateLayer`, `toggleLayer`, `deleteLayer`, `snapWithMagnet`, stack JSON serialize/deserialize (drop `secondImageDataUrl`, `faceMaskDataUrl`, `facePose`, `patchDataUrl`, `smartFillDataUrl`; regen ids; enabled default true), crop rect/rotate/flip math, `Homography` perspective inverse, monotone cubic spline + 7 curve presets, `Inpaint`, `MaskRaster`, `QUICK_LOOKS`, Auto-wand presets
-- [ ] P3.2 JVM unit tests (`app/src/test/kotlin/app/softseed/editor/`): 33 tool defaults/clamping/canonical counts, snapWithMagnet, 50-step history cap & undo/redo, JSON round-trip (stripped fields + id regen), crop rect/rotate/flip, perspective homography, curve spline LUTs → `.\gradlew.bat :app:testDebugUnitTest --console=plain` 100% pass
+- [x] P3.1 Core state/spec/history/math (`engine/model/`, `engine/math/`): `ToolSpec` loader (`org.json`) + `ToolCatalog`, `EditLayer`/`LayerMask`/`BrushStroke`/`SelectivePoint`, immutable `EditState` snapshots, `HistoryState` cap 50 + undo/redo, `addOrUpdateLayer`/`toggleLayerAt`/`removeLayerAt`, `snapWithMagnet` (web-exact), `StackSerializer` (drops 5 raster/landmark fields, regen ids, enabled default true), `CropMath` rect/rotate90/flip/straighten UV mapping, `Homography` perspective inverse, `Spline` monotone Hermite + combined RGBA8 LUT, `CurvePresets` (7), `Inpaint` (pure ARGB pixel core + Bitmap wrapper), `MaskRaster` (Bitmap brush strokes), `QuickLooks` (8) + `CanonicalSpecs` + Auto-wand presets. *Note:* `TextRaster` deferred to text tool wiring (P3.5 Batch C/P4.4).
+- [x] P3.2 JVM unit tests (`app/src/test/kotlin/app/softseed/editor/`): 70 tests across `ToolSpecTest`, `ParamSnapTest`, `EditStateTest`, `StackSerializerTest`, `CurvePresetsTest`, `QuickLooksTest`, `SplineTest`, `HomographyTest`, `CropMathTest`, `InpaintTest`; `:app:testDebugUnitTest` 70/70 pass. (`testImplementation(libs.org.json)` added because android.jar stubs throw in local JVM tests.)
 - [ ] P3.3 Smart decode (`engine/io/`): `ImageDecoder` preview (~1600–2048 px long edge, ARGB_8888, EXIF baked) + `BitmapFactory` fallback; retain source `Uri`; sample loader for 4 bundled samples
 - [ ] P3.4 AGSL pipeline infrastructure (`engine/gpu/`): cached `RuntimeShader` per tool, uniform-only updates, `RenderEffect.createRuntimeShaderEffect` / `RenderNode` chain, 384 px proxy scrubbing, 1280–2048 px idle, prefix cache for ≥2 enabled layers, Y-flip consistency, `outputDither` + draggable `splitCompareX`, `maskComposite` (inverted + 0.52 red overlay), reusable 9-tap Gaussian blur chain (halving > 6.5 radius, max 4 steps, min 16 px) + `brightPass` + `downsample`
 - [ ] P3.5 Port & verify all 33 tools in batches (update 33-Tool Matrix after each batch):
@@ -119,3 +120,4 @@ Legend: columns are ticked only after the code compiles, runs, and visibly alter
 - **2026-12-18 — AGSL translation constraints.** GLSL ES 3.00 shaders in `softseed/shared/shaders` use `#include "common-utils.glsl"`, `texture()`, `vUv` varying, and `uTex`/`uTileBounds` uniforms from the GLES3 renderer. AGSL requires `half4 main(float2)`, `uniform shader` sampled with `.eval()`, and inlined helpers. Re-derive every shader with the same math; no shared GLSL can be compiled verbatim.
 - **2026-12-18 — Env quirk reminders.** `android build` bare fails on root (use `:app@debug`/`:app@release` or gradlew `:app:assembleDebug`); piping build output hangs the daemon; `:app:stripDebugDebugSymbols` notice for `libandroidx.graphics.path.so` is harmless; `android run :app` returned silently on wireless device (use adb install + monkey or `--device=<serial>`).
 - **2026-12-18 — Phase 2.5 hygiene.** `PROGRESS.md` created; `proguard-rules.pro` was missing while referenced in release config; release build had no signing config.
+- **2026-12-18 — P3.1/P3.2 engine core decisions.** Params are stored as immutable `JsonMap` trees (normalized Doubles from `org.json`) so deep copies/undo snapshots are cheap; `org.json` only at asset/serialization edges. Test-only `org.json:json:20240303` dependency added for JVM tests (main APK keeps Android's built-in `org.json`). `MaskRaster`/`Inpaint` Bitmap helpers live in main; pixel-level Inpaint has a pure ARGB core for JVM tests. `TextRaster` still pending for the Text tool. Note Kotlin block comments nest, so never write `/*` inside KDoc (e.g. glob paths).
