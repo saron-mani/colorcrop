@@ -1,16 +1,16 @@
-# SoftseedKotlin — Progress & AI Handoff Tracker
+﻿# SoftseedKotlin — Progress & AI Handoff Tracker
 
 ## Current Handoff State
 - **Last Updated:** 2026-12-18 (P3.4 milestone)
 - **Active Phase:** Phase 3 — GPU Image-Processing Engine (P3.1–P3.4 done; next P3.5)
-- **Next Exact Task ID:** P3.5
-- **Last Verified Command & Result:** `.\gradlew.bat :app:testDebugUnitTest --console=plain` -> BUILD SUCCESSFUL, 107 tests 0 failed; `.\gradlew.bat :app:assembleDebug --console=plain` -> BUILD SUCCESSFUL in 5s (P3.4)
-- **Git HEAD:** P3.4 milestone commit — `engine/gpu/` AGSL source assembly, 7 utility passes, blur-chain plan, stack geometry/preview resolution, prefix cache keys, program cache, RenderEffect chain + 30 JVM tests
+- **Next Exact Task ID:** P3.5 Batch B
+- **Last Verified Command & Result:** `.\gradlew.bat :app:testDebugUnitTest --console=plain` -> BUILD SUCCESSFUL, 133 tests 0 failed; `.\gradlew.bat :app:assembleDebug --console=plain` -> BUILD SUCCESSFUL in 6s (P3.5 Batch A complete)
+- **Git HEAD:** P3.4 milestone commit — `engine/gpu/` AGSL source assembly, 7 utility passes, blur-chain plan, stack geometry/preview resolution, prefix cache keys, program cache, RenderEffect chain + 30 JVM tests; Batch A tools added on top
 - **Known Bugs / Open Blockers:** None. `gemini.md` remains untracked by user choice.
 - **Next AI Instructions:**
   - Read `PROGRESS.md`, `AGENTS.md`, `MIGRATION_SPEC.md` sections 4, 5, 6, and `web/src/engine/gl/Pipeline.ts` + `shared/shaders/` for exact per-tool uniform maths.
-  - Start `P3.5` Batch A (11 single-pass tools: `tuneImage`, `details`, `whiteBalance`, `color`, `colorGrade`, `curves`, `vignette`, `chromaticAberration`, `blackAndWhite`, `grainyFilm`, `frames`): AGSL tool shaders + uniform binders + `ToolShaderRegistry` + JVM tests; verify `:app:testDebugUnitTest` / `:app:assembleDebug`, update 33-Tool Matrix + tracker, commit.
-  - Then Batch B (13 styled/multi-pass tools) and Batch C (9 geometry/special tools: crop/perspective/expand/brush/healing/portrait/headPose/text/doubleExposure), verifying and committing each batch. `P3.6` full-res export after all 33 tool shaders exist.
+  - Start `P3.5` Batch B (13 styled/multi-pass tools): `retrolux`, `drama`, `noir`, `grunge`, `dehaze`, `tonalContrast`, `hdrScape`, `bloom`, `halation`, `glamourGlow`, `vintage`, `lensBlur`, `selective` — AGSL tool shaders + uniform binders + `ToolShaderRegistry` + JVM tests; verify `:app:testDebugUnitTest` / `:app:assembleDebug`, update 33-Tool Matrix + tracker, commit.
+  - Then Batch C (9 geometry/special tools: crop/perspective/expand/brush/healing/portrait/headPose/text/doubleExposure), verifying and committing each batch. `P3.6` full-res export after all 33 tool shaders exist.
 
 ## Hard Rules (always apply)
 - Workspace edits ONLY in `C:\Users\saron\Documents\Code\antigravity\SoftseedKotlin`. `softseed` is read-only reference; keep its `git status` clean.
@@ -46,10 +46,9 @@
 - [x] P3.2 JVM unit tests (`app/src/test/kotlin/app/softseed/editor/`): 70 tests across `ToolSpecTest`, `ParamSnapTest`, `EditStateTest`, `StackSerializerTest`, `CurvePresetsTest`, `QuickLooksTest`, `SplineTest`, `HomographyTest`, `CropMathTest`, `InpaintTest`; `:app:testDebugUnitTest` 70/70 pass. (`testImplementation(libs.org.json)` added because android.jar stubs throw in local JVM tests.)
 - [x] P3.3 Smart decode (`engine/io/`): `ImageDecoder` preview at 1920 px long edge (software allocator, `setTargetSampleSize` floor-ratio + exact fit scale, ARGB_8888, EXIF applied; aspect-mismatch guard for swap orientations) + `BitmapFactory` power-of-two fallback with `ExifInterface` read and web-identical 8-case affine orientation matrices; `ImageSource` (`ContentUri` / `Asset`) retained for export; `DecodedImage` with oriented full-res dims + `displayName`; `SamplePhotos` (Portrait, Landscape, Low-light, High-Contrast Sky); `DecodeMath`/`ExifTransform` JVM-tested (7 new tests, 77 total).
 - [x] P3.4 AGSL pipeline infrastructure (`engine/gpu/`): `AgslSource` (common uniforms/functions + tool shader assembly: top-left coordinates, `.eval()` sampling, inline 9-tap blur, mask compositing), `AgslUtilityPasses` (passthrough, gaussBlur, downsample, brightPass, outputDither + split compare, overlayAlpha, maskComposite), `BlurChain` plan (radius > 6.5 halving, max 4 steps, min 16 px), `StackGeometry` (web-exact crop/expand output dims), `PreviewResolution` (384 px proxy scrubbing / 1920 px idle, never upscale), `PrefixKeys` + `LayerSplit` (prefix cache when ≥2 enabled layers), `AgslProgramCache` + `UniformWriter` + `RenderEffectChain`; 30 new JVM tests (107 total).
-- [ ] P3.5 Port & verify all 33 tools in batches (update 33-Tool Matrix after each batch):
-  - [ ] Batch A: `tuneImage`, `details`, `whiteBalance`, `color`, `colorGrade`, `curves`, `vignette`, `chromaticAberration`, `blackAndWhite`, `grainyFilm`, `frames`
-  - [ ] Batch B: `retrolux`, `drama`, `noir`, `grunge`, `dehaze`, `tonalContrast`, `hdrScape`, `bloom`, `halation`, `glamourGlow`, `vintage`, `lensBlur`, `selective`
-  - [ ] Batch C: `crop`, `perspective`, `expand`, `brush`, `healing`, `portrait`, `headPose`, `text`, `doubleExposure`
+- [x] P3.5 Batch A (11 single-pass tools): `tuneImage`, `details`, `whiteBalance`, `color`, `colorGrade`, `curves`, `vignette`, `chromaticAberration`, `blackAndWhite`, `grainyFilm`, `frames` — AGSL shaders + uniform binders + JVM tests; `:app:testDebugUnitTest` (133 tests) + `:app:assembleDebug` verified.
+- [ ] P3.5 Batch B: `retrolux`, `drama`, `noir`, `grunge`, `dehaze`, `tonalContrast`, `hdrScape`, `bloom`, `halation`, `glamourGlow`, `vintage`, `lensBlur`, `selective`
+- [ ] P3.5 Batch C: `crop`, `perspective`, `expand`, `brush`, `healing`, `portrait`, `headPose`, `text`, `doubleExposure`
 - [ ] P3.6 Full-resolution export (`engine/export/`): `HardwareRenderer` + `RenderNode` + `ImageReader` (`USAGE_GPU_SAMPLED_IMAGE | USAGE_GPU_COLOR_OUTPUT`) → `Bitmap.wrapHardwareBuffer` → software copy only at final encode; max-texture-size cap & tiling fallback; EXIF via `ExifInterface`; `MediaStore` `Pictures/Softseed` JPEG/PNG/WEBP 80/92/100; `FileProvider` share intent ("Edited with Softseed (<name>)"); verify tests + debug build, update tracker, commit
 
 ## Phase 4 — Compose UI, Gestures, Overlays & Export Flow
@@ -72,17 +71,17 @@
 ## 33-Tool Verification Matrix
 
 | Tool ID | Category | AGSL Shader | Uniforms/Math Wired | UI Controls & Overlays | Preview Verified | Export Verified | Notes |
-|---|---|---|---|---|---|---|---|
-| tuneImage | REFINE | [ ] | [ ] | [ ] | [ ] | [ ] | |
-| details | REFINE | [ ] | [ ] | [ ] | [ ] | [ ] | |
+|---|---|---|---|---|---|---|---|---|
+| tuneImage | REFINE | [x] | [x] | [ ] | [ ] | [ ] | inline disc blur |
+| details | REFINE | [x] | [x] | [ ] | [ ] | [ ] | inline disc blur |
 | dehaze | REFINE | [ ] | [ ] | [ ] | [ ] | [ ] | |
 | tonalContrast | REFINE | [ ] | [ ] | [ ] | [ ] | [ ] | |
-| curves | REFINE | [ ] | [ ] | [ ] | [ ] | [ ] | 7 presets + spline editor |
-| whiteBalance | REFINE | [ ] | [ ] | [ ] | [ ] | [ ] | |
-| color | REFINE | [ ] | [ ] | [ ] | [ ] | [ ] | 8 hue bands |
-| colorGrade | REFINE | [ ] | [ ] | [ ] | [ ] | [ ] | 3×3 wheels |
+| curves | REFINE | [x] | [x] | [ ] | [ ] | [ ] | 7 presets + spline editor; LUT texture input |
+| whiteBalance | REFINE | [x] | [x] | [ ] | [ ] | [ ] | |
+| color | REFINE | [x] | [x] | [ ] | [ ] | [ ] | 8 hue bands |
+| colorGrade | REFINE | [x] | [x] | [ ] | [ ] | [ ] | 3×3 wheels |
 | lensBlur | FIX | [ ] | [ ] | [ ] | [ ] | [ ] | radial/linear, focus ring |
-| vignette | FIX | [ ] | [ ] | [ ] | [ ] | [ ] | focus ring |
+| vignette | FIX | [x] | [x] | [ ] | [ ] | [ ] | focus ring |
 | selective | FIX | [ ] | [ ] | [ ] | [ ] | [ ] | ≤8 points + loupe |
 | brush | FIX | [ ] | [ ] | [ ] | [ ] | [ ] | 4 modes, eraser, showMask |
 | healing | FIX | [ ] | [ ] | [ ] | [ ] | [ ] | on-device inpaint |
@@ -91,16 +90,16 @@
 | perspective | FIX | [ ] | [ ] | [ ] | [ ] | [ ] | 4 modes, 4 fillModes |
 | expand | FIX | [ ] | [ ] | [ ] | [ ] | [ ] | 3 fillModes |
 | headPose | FIX | [ ] | [ ] | [ ] | [ ] | [ ] | face-box mesh/homography |
-| grainyFilm | STYLE | [ ] | [ ] | [ ] | [ ] | [ ] | 8 styles |
+| grainyFilm | STYLE | [x] | [x] | [ ] | [ ] | [ ] | 8 styles |
 | bloom | STYLE | [ ] | [ ] | [ ] | [ ] | [ ] | multi-pass |
 | halation | STYLE | [ ] | [ ] | [ ] | [ ] | [ ] | multi-pass |
-| chromaticAberration | STYLE | [ ] | [ ] | [ ] | [ ] | [ ] | |
+| chromaticAberration | STYLE | [x] | [x] | [ ] | [ ] | [ ] | |
 | glamourGlow | STYLE | [ ] | [ ] | [ ] | [ ] | [ ] | |
 | vintage | STYLE | [ ] | [ ] | [ ] | [ ] | [ ] | 12 styles |
-| blackAndWhite | STYLE | [ ] | [ ] | [ ] | [ ] | [ ] | 6 filters |
+| blackAndWhite | STYLE | [x] | [x] | [ ] | [ ] | [ ] | 6 filters |
 | hdrScape | STYLE | [ ] | [ ] | [ ] | [ ] | [ ] | 4 styles |
 | doubleExposure | STYLE | [ ] | [ ] | [ ] | [ ] | [ ] | second photo, 7 blend modes |
-| frames | STYLE | [ ] | [ ] | [ ] | [ ] | [ ] | 6 styles |
+| frames | STYLE | [x] | [x] | [ ] | [ ] | [ ] | 6 styles |
 | text | STYLE | [ ] | [ ] | [ ] | [ ] | [ ] | 5 fonts, 5 styles, drag |
 | retrolux | STYLE | [ ] | [ ] | [ ] | [ ] | [ ] | 8 styles |
 | drama | STYLE | [ ] | [ ] | [ ] | [ ] | [ ] | 6 styles |
@@ -122,3 +121,4 @@ Legend: columns are ticked only after the code compiles, runs, and visibly alter
 - **2026-12-18 — P3.1/P3.2 engine core decisions.** Params are stored as immutable `JsonMap` trees (normalized Doubles from `org.json`) so deep copies/undo snapshots are cheap; `org.json` only at asset/serialization edges. Test-only `org.json:json:20240303` dependency added for JVM tests (main APK keeps Android's built-in `org.json`). `MaskRaster`/`Inpaint` Bitmap helpers live in main; pixel-level Inpaint has a pure ARGB core for JVM tests. `TextRaster` still pending for the Text tool. Note Kotlin block comments nest, so never write `/*` inside KDoc (e.g. glob paths).
 - **2026-12-18 — P3.4 GPU conventions.** All AGSL shaders use top-left pixel coordinates (`fragCoord / uSize` = web UV with no Y flip) because Android bitmaps and AGSL `RuntimeShader` agree on top-down rows; texture inputs are `uniform shader` sampled with `.eval()` and aux bitmaps use `BitmapShader` at identity scale in the same coordinate space. Mask compositing (optional painted mask, inverted flag, show-overlay red `#F2332E` at 52% alpha) is folded into each tool shader through the shared `applyMaskComposite(base, edited, uv)` helper so layers stay one RenderEffect per tool. `PreviewResolution` caps scrubbing at 384 px long edge and idle at 1920 px (1280–2048 window), never upscaling; `StackGeometry` applies crop/expand dimension changes (rotate90 odd swaps, crop min span 0.05, expand adds percentages) before capping. Prefix cache keys include source key, source dimensions and the JSON of every prefix layer's id/tool/params/mask/enabled; used when ≥2 enabled layers exist (all but the last enabled layer).
 - **2026-12-18 — P3.3 decode choices.** Preview long edge = 1920 px (`ImageLoader.DEFAULT_PREVIEW_LONG_EDGE`), software ARGB_8888. ImageDecoder sample = floor(longEdge/1920) (never below the cap) then exact `fitLongEdge` scale; BitmapFactory fallback = power-of-two sample that stays ≥ cap. EXIF orientation matrices are explicit affine values (same matrices as `web/src/math/exif.ts`, converted to Android Matrix ordering) with unit tests for all 8 orientations. Sample cards order/labels match legacy `App.tsx`: Portrait, Landscape, Low-light, High-Contrast Sky. Source `ImageSource` kept in `DecodedImage` for full-res export (P3.6).
+- **2026-12-18 — P3.5 Batch A complete.** 11 single-pass tools implemented with AGSL shaders, uniform binders, and JVM tests. Shaders use inline disc blur approximations (`blurDisc8`) for tools that need blur (tuneImage, details) since AGSL cannot fork multi-pass in one RenderEffect. All 133 tests pass (107 existing + 26 new Batch A tests). Debug APK builds successfully.

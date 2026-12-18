@@ -180,6 +180,90 @@ float4 applyMaskComposite(float4 base, float4 edited, float2 uv) {
   }
   return float4(res, edited.a);
 }
+
+// Clamped triangle mirror in [0,1], equivalent to abs(mod(x + 1, 2) - 1).
+float mirror01(float x) {
+  float t = x + 1.0 - 2.0 * floor((x + 1.0) * 0.5);
+  return abs(t - 1.0);
+}
+
+float2 mirrorUv(float2 uv) {
+  return float2(mirror01(uv.x), mirror01(uv.y));
+}
+
+// Bright-pass sample in pixel coordinates (brightPass.frag.glsl maths).
+float3 brightPassPx(float2 p, float threshold) {
+  float3 c = sampleSrcPx(p);
+  float l = max(c.r, max(c.g, c.b));
+  float knee = 0.14;
+  float soft = clamp((l - threshold + knee) / (2.0 * knee), 0.0, 1.0);
+  float weight = max(soft * soft, step(threshold, l));
+  float scale = max(0.0, l - threshold * 0.85) / max(l, 1e-4);
+  return c * weight * scale;
+}
+
+float3 brightPassAt(float2 uv, float threshold) {
+  float2 p = clamp(uv, float2(0.0), float2(1.0)) * uSize;
+  return brightPassPx(p, threshold);
+}
+
+// Golden-angle disc blur approximations of BlurChain's separable Gaussian.
+// The renderer cannot fork "original + blurred" inside one RenderEffect, so
+// multi-pass tools sample the main input with these fixed-tap discs.
+float3 blurDisc8(float2 uv, float radiusPx) {
+  float2 center = clamp(uv, float2(0.0), float2(1.0)) * uSize;
+  float r = max(0.5, radiusPx);
+  float3 sum = sampleSrcPx(center);
+  for (int i = 0; i < 8; i++) {
+    float fi = float(i);
+    float rr = sqrt((fi + 0.5) / 8.0) * r;
+    float theta = fi * 2.39996323;
+    float2 off = float2(cos(theta), sin(theta)) * rr;
+    sum += sampleSrcPx(center + off);
+  }
+  return sum / 9.0;
+}
+
+float3 blurDisc12(float2 uv, float radiusPx) {
+  float2 center = clamp(uv, float2(0.0), float2(1.0)) * uSize;
+  float r = max(0.5, radiusPx);
+  float3 sum = sampleSrcPx(center);
+  for (int i = 0; i < 12; i++) {
+    float fi = float(i);
+    float rr = sqrt((fi + 0.5) / 12.0) * r;
+    float theta = fi * 2.39996323;
+    float2 off = float2(cos(theta), sin(theta)) * rr;
+    sum += sampleSrcPx(center + off);
+  }
+  return sum / 13.0;
+}
+
+float3 blurDisc16(float2 uv, float radiusPx) {
+  float2 center = clamp(uv, float2(0.0), float2(1.0)) * uSize;
+  float r = max(0.5, radiusPx);
+  float3 sum = sampleSrcPx(center);
+  for (int i = 0; i < 16; i++) {
+    float fi = float(i);
+    float rr = sqrt((fi + 0.5) / 16.0) * r;
+    float theta = fi * 2.39996323;
+    float2 off = float2(cos(theta), sin(theta)) * rr;
+    sum += sampleSrcPx(center + off);
+  }
+  return sum / 17.0;
+}
+
+// Dark channel (3x3 min of the per-pixel min channel) at 2-texel spacing.
+float darkChannelAt(float2 uv) {
+  float2 center = clamp(uv, float2(0.0), float2(1.0)) * uSize;
+  float m = 1.0;
+  for (int y = -1; y <= 1; y++) {
+    for (int x = -1; x <= 1; x++) {
+      float3 s = sampleSrcPx(center + float2(float(x), float(y)) * 2.0);
+      m = min(m, min(s.r, min(s.g, s.b)));
+    }
+  }
+  return m;
+}
 """
 
     private const val MAIN_HEADER: String = """
