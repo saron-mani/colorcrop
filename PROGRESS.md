@@ -1,17 +1,16 @@
 # SoftseedKotlin — Progress & AI Handoff Tracker
 
 ## Current Handoff State
-- **Last Updated:** 2026-12-18 16:40
-- **Active Phase:** Phase 2.5 — Pre-Flight Hygiene & Config Fixes
-- **Next Exact Task ID:** P2.5.2
-- **Last Verified Command & Result:** (none yet this session) baseline `app-debug.apk` exists from prior build (2026-12-18 15:58:32, 61,810,901 B)
-- **Git HEAD:** 5d18129 — docs: fix build commands for :app target and pipe caveat
-- **Known Bugs / Open Blockers:** `PROGRESS.md` being created now; `app/proguard-rules.pro` missing; no release signing; `Color.kt` missing 3 tokens; manifest has no portrait lock; template launcher icon; sample/tools assets not yet vendored.
+- **Last Updated:** 2026-12-18 16:55
+- **Active Phase:** Phase 3 — GPU Image-Processing Engine (starting P3.1)
+- **Next Exact Task ID:** P3.1
+- **Last Verified Command & Result:** `.\gradlew.bat :app:assembleDebug --console=plain` -> BUILD SUCCESSFUL in 1m 0s (36 tasks, Phase 2.5)
+- **Git HEAD:** Phase 2.5 commit — PROGRESS tracker, R8 rules, release signing, portrait lock, amber icon, vendored spec+samples
+- **Known Bugs / Open Blockers:** None blocking. Phase 3 not started.
 - **Next AI Instructions:**
-  - Read `PROGRESS.md`, `AGENTS.md`, `MIGRATION_SPEC.md` (sections 3, 4, 6).
-  - Continue at `P2.5.2`: create `app/proguard-rules.pro`, add debug-keystore release signing, fix `AGENTS.md` commands, patch theme/manifest/icon, vendor assets.
-  - Finish Phase 2.5 with unpiped `.\gradlew.bat :app:assembleDebug --console=plain`, update this block, commit, `.\gradlew.bat --stop`.
-  - Then start Phase 3 (`P3.1` state/model/math, `P3.2` JVM unit tests first).
+  - Read `PROGRESS.md`, `AGENTS.md`, `MIGRATION_SPEC.md` (sections 4, 6, 7).
+  - Start `P3.1`/`P3.2`: build `engine/model/` (`org.json` ToolSpec loader reading `app/src/main/assets/tools.json`; EditLayer/LayerMask/BrushStroke/EditState/HistoryState/snapper/serializer) + `engine/math/` (crop rect math, Homography, Spline + 7 curve presets, QUICK_LOOKS, Auto-wand) and JVM unit tests.
+  - Run `.\gradlew.bat :app:testDebugUnitTest --console=plain` unpiped, update tracker, commit, `.\gradlew.bat --stop`.
 
 ## Hard Rules (always apply)
 - Workspace edits ONLY in `C:\Users\saron\Documents\Code\antigravity\SoftseedKotlin`. `softseed` is read-only reference; keep its `git status` clean.
