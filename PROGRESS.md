@@ -1,16 +1,16 @@
 ﻿# SoftseedKotlin — Progress & AI Handoff Tracker
 
 ## Current Handoff State
-- **Last Updated:** 2026-12-18 (P3.4 milestone)
-- **Active Phase:** Phase 3 — GPU Image-Processing Engine (P3.1–P3.4 done; next P3.5)
-- **Next Exact Task ID:** P3.5 Batch B
-- **Last Verified Command & Result:** `.\gradlew.bat :app:testDebugUnitTest --console=plain` -> BUILD SUCCESSFUL, 133 tests 0 failed; `.\gradlew.bat :app:assembleDebug --console=plain` -> BUILD SUCCESSFUL in 6s (P3.5 Batch A complete)
-- **Git HEAD:** P3.4 milestone commit — `engine/gpu/` AGSL source assembly, 7 utility passes, blur-chain plan, stack geometry/preview resolution, prefix cache keys, program cache, RenderEffect chain + 30 JVM tests; Batch A tools added on top
+- **Last Updated:** 2026-12-19 (P3.5 Batch B milestone)
+- **Active Phase:** Phase 3 — GPU Image-Processing Engine (P3.1–P3.4 done; P3.5 Batch A + B done; next Batch C)
+- **Next Exact Task ID:** P3.5 Batch C
+- **Last Verified Command & Result:** `.\gradlew.bat :app:testDebugUnitTest --console=plain` -> BUILD SUCCESSFUL, 150 tests 0 failed; `.\gradlew.bat :app:assembleDebug --console=plain` -> BUILD SUCCESSFUL in 24s (P3.5 Batch B complete)
+- **Git HEAD:** P3.5 Batch A commit `c198bb0` with P3.5 Batch B on top (`engine/gpu/ToolShadersBatchB.kt` + `ToolShadersBatchBTest.kt` + bright/dark disc helpers in `AgslSource.kt`)
 - **Known Bugs / Open Blockers:** None. `gemini.md` remains untracked by user choice.
 - **Next AI Instructions:**
-  - Read `PROGRESS.md`, `AGENTS.md`, `MIGRATION_SPEC.md` sections 4, 5, 6, and `web/src/engine/gl/Pipeline.ts` + `shared/shaders/` for exact per-tool uniform maths.
-  - Start `P3.5` Batch B (13 styled/multi-pass tools): `retrolux`, `drama`, `noir`, `grunge`, `dehaze`, `tonalContrast`, `hdrScape`, `bloom`, `halation`, `glamourGlow`, `vintage`, `lensBlur`, `selective` — AGSL tool shaders + uniform binders + `ToolShaderRegistry` + JVM tests; verify `:app:testDebugUnitTest` / `:app:assembleDebug`, update 33-Tool Matrix + tracker, commit.
-  - Then Batch C (9 geometry/special tools: crop/perspective/expand/brush/healing/portrait/headPose/text/doubleExposure), verifying and committing each batch. `P3.6` full-res export after all 33 tool shaders exist.
+  - Read `PROGRESS.md`, `AGENTS.md`, `MIGRATION_SPEC.md` sections 4, 5, 6, `web/src/engine/gl/Pipeline.ts` (brush/healing/perspective/expand/portrait/headPose/text/doubleExposure/crop cases), `web/src/engine/gl/CropMath.ts`/`MathUtils` and `shared/shaders/` for Batch C exact maths.
+  - Start `P3.5` Batch C (9 geometry/special tools): `crop`, `perspective`, `expand`, `brush`, `healing`, `portrait`, `headPose`, `text`, `doubleExposure` — AGSL shaders / overlays / on-device Kotlin rasterizers + uniform binders + JVM tests; verify `:app:testDebugUnitTest` / `:app:assembleDebug`, update 33-Tool Matrix + tracker, commit.
+  - `P3.6` full-res export after all 33 tool shaders exist (then Phase 4 Compose UI/gestures/overlays/sheets, Phase 5 OPPO audit).
 
 ## Hard Rules (always apply)
 - Workspace edits ONLY in `C:\Users\saron\Documents\Code\antigravity\SoftseedKotlin`. `softseed` is read-only reference; keep its `git status` clean.
@@ -47,7 +47,7 @@
 - [x] P3.3 Smart decode (`engine/io/`): `ImageDecoder` preview at 1920 px long edge (software allocator, `setTargetSampleSize` floor-ratio + exact fit scale, ARGB_8888, EXIF applied; aspect-mismatch guard for swap orientations) + `BitmapFactory` power-of-two fallback with `ExifInterface` read and web-identical 8-case affine orientation matrices; `ImageSource` (`ContentUri` / `Asset`) retained for export; `DecodedImage` with oriented full-res dims + `displayName`; `SamplePhotos` (Portrait, Landscape, Low-light, High-Contrast Sky); `DecodeMath`/`ExifTransform` JVM-tested (7 new tests, 77 total).
 - [x] P3.4 AGSL pipeline infrastructure (`engine/gpu/`): `AgslSource` (common uniforms/functions + tool shader assembly: top-left coordinates, `.eval()` sampling, inline 9-tap blur, mask compositing), `AgslUtilityPasses` (passthrough, gaussBlur, downsample, brightPass, outputDither + split compare, overlayAlpha, maskComposite), `BlurChain` plan (radius > 6.5 halving, max 4 steps, min 16 px), `StackGeometry` (web-exact crop/expand output dims), `PreviewResolution` (384 px proxy scrubbing / 1920 px idle, never upscale), `PrefixKeys` + `LayerSplit` (prefix cache when ≥2 enabled layers), `AgslProgramCache` + `UniformWriter` + `RenderEffectChain`; 30 new JVM tests (107 total).
 - [x] P3.5 Batch A (11 single-pass tools): `tuneImage`, `details`, `whiteBalance`, `color`, `colorGrade`, `curves`, `vignette`, `chromaticAberration`, `blackAndWhite`, `grainyFilm`, `frames` — AGSL shaders + uniform binders + JVM tests; `:app:testDebugUnitTest` (133 tests) + `:app:assembleDebug` verified.
-- [ ] P3.5 Batch B: `retrolux`, `drama`, `noir`, `grunge`, `dehaze`, `tonalContrast`, `hdrScape`, `bloom`, `halation`, `glamourGlow`, `vintage`, `lensBlur`, `selective`
+- [x] P3.5 Batch B (13 styled/multi-pass/point tools): `retrolux`, `drama`, `noir`, `grunge`, `dehaze`, `tonalContrast`, `hdrScape`, `bloom`, `halation`, `glamourGlow`, `vintage`, `lensBlur`, `selective` — AGSL shaders + uniform binders + JVM tests (`ToolShadersBatchB.kt`); inline disc gathers replace web blur/pyramid FBOs (`blurDisc12/16`, `brightBlurDisc8`, `darkBlurDisc8`); `:app:testDebugUnitTest` (150 tests) + `:app:assembleDebug` verified.
 - [ ] P3.5 Batch C: `crop`, `perspective`, `expand`, `brush`, `healing`, `portrait`, `headPose`, `text`, `doubleExposure`
 - [ ] P3.6 Full-resolution export (`engine/export/`): `HardwareRenderer` + `RenderNode` + `ImageReader` (`USAGE_GPU_SAMPLED_IMAGE | USAGE_GPU_COLOR_OUTPUT`) → `Bitmap.wrapHardwareBuffer` → software copy only at final encode; max-texture-size cap & tiling fallback; EXIF via `ExifInterface`; `MediaStore` `Pictures/Softseed` JPEG/PNG/WEBP 80/92/100; `FileProvider` share intent ("Edited with Softseed (<name>)"); verify tests + debug build, update tracker, commit
 
@@ -74,15 +74,15 @@
 |---|---|---|---|---|---|---|---|---|
 | tuneImage | REFINE | [x] | [x] | [ ] | [ ] | [ ] | inline disc blur |
 | details | REFINE | [x] | [x] | [ ] | [ ] | [ ] | inline disc blur |
-| dehaze | REFINE | [ ] | [ ] | [ ] | [ ] | [ ] | |
-| tonalContrast | REFINE | [ ] | [ ] | [ ] | [ ] | [ ] | |
+| dehaze | REFINE | [x] | [x] | [ ] | [ ] | [ ] | inline dark-channel + disc blur |
+| tonalContrast | REFINE | [x] | [x] | [ ] | [ ] | [ ] | inline fine/coarse disc blur, skin protect |
 | curves | REFINE | [x] | [x] | [ ] | [ ] | [ ] | 7 presets + spline editor; LUT texture input |
 | whiteBalance | REFINE | [x] | [x] | [ ] | [ ] | [ ] | |
 | color | REFINE | [x] | [x] | [ ] | [ ] | [ ] | 8 hue bands |
 | colorGrade | REFINE | [x] | [x] | [ ] | [ ] | [ ] | 3×3 wheels |
-| lensBlur | FIX | [ ] | [ ] | [ ] | [ ] | [ ] | radial/linear, focus ring |
+| lensBlur | FIX | [x] | [x] | [ ] | [ ] | [ ] | radial/linear, inline disc blur, focus ring |
 | vignette | FIX | [x] | [x] | [ ] | [ ] | [ ] | focus ring |
-| selective | FIX | [ ] | [ ] | [ ] | [ ] | [ ] | ≤8 points + loupe |
+| selective | FIX | [x] | [x] | [ ] | [ ] | [ ] | ≤8 points + loupe, inline disc blur |
 | brush | FIX | [ ] | [ ] | [ ] | [ ] | [ ] | 4 modes, eraser, showMask |
 | healing | FIX | [ ] | [ ] | [ ] | [ ] | [ ] | on-device inpaint |
 | portrait | FIX | [ ] | [ ] | [ ] | [ ] | [ ] | 4 presets, YCbCr mask |
@@ -91,20 +91,20 @@
 | expand | FIX | [ ] | [ ] | [ ] | [ ] | [ ] | 3 fillModes |
 | headPose | FIX | [ ] | [ ] | [ ] | [ ] | [ ] | face-box mesh/homography |
 | grainyFilm | STYLE | [x] | [x] | [ ] | [ ] | [ ] | 8 styles |
-| bloom | STYLE | [ ] | [ ] | [ ] | [ ] | [ ] | multi-pass |
-| halation | STYLE | [ ] | [ ] | [ ] | [ ] | [ ] | multi-pass |
+| bloom | STYLE | [x] | [x] | [ ] | [ ] | [ ] | 4-level bright-pass disc pyramid |
+| halation | STYLE | [x] | [x] | [ ] | [ ] | [ ] | 3-level bright-pass disc pyramid |
 | chromaticAberration | STYLE | [x] | [x] | [ ] | [ ] | [ ] | |
-| glamourGlow | STYLE | [ ] | [ ] | [ ] | [ ] | [ ] | |
-| vintage | STYLE | [ ] | [ ] | [ ] | [ ] | [ ] | 12 styles |
+| glamourGlow | STYLE | [x] | [x] | [ ] | [ ] | [ ] | inline disc blur |
+| vintage | STYLE | [x] | [x] | [ ] | [ ] | [ ] | 12 styles |
 | blackAndWhite | STYLE | [x] | [x] | [ ] | [ ] | [ ] | 6 filters |
-| hdrScape | STYLE | [ ] | [ ] | [ ] | [ ] | [ ] | 4 styles |
+| hdrScape | STYLE | [x] | [x] | [ ] | [ ] | [ ] | 4 styles, inline fine/coarse blur |
 | doubleExposure | STYLE | [ ] | [ ] | [ ] | [ ] | [ ] | second photo, 7 blend modes |
 | frames | STYLE | [x] | [x] | [ ] | [ ] | [ ] | 6 styles |
 | text | STYLE | [ ] | [ ] | [ ] | [ ] | [ ] | 5 fonts, 5 styles, drag |
-| retrolux | STYLE | [ ] | [ ] | [ ] | [ ] | [ ] | 8 styles |
-| drama | STYLE | [ ] | [ ] | [ ] | [ ] | [ ] | 6 styles |
-| noir | STYLE | [ ] | [ ] | [ ] | [ ] | [ ] | 6 styles |
-| grunge | STYLE | [ ] | [ ] | [ ] | [ ] | [ ] | 6 styles |
+| retrolux | STYLE | [x] | [x] | [ ] | [ ] | [ ] | 8 styles |
+| drama | STYLE | [x] | [x] | [ ] | [ ] | [ ] | 6 styles, inline disc blur |
+| noir | STYLE | [x] | [x] | [ ] | [ ] | [ ] | 6 styles |
+| grunge | STYLE | [x] | [x] | [ ] | [ ] | [ ] | 6 styles |
 
 Legend: columns are ticked only after the code compiles, runs, and visibly alters preview/export pixels.
 
@@ -122,3 +122,4 @@ Legend: columns are ticked only after the code compiles, runs, and visibly alter
 - **2026-12-18 — P3.4 GPU conventions.** All AGSL shaders use top-left pixel coordinates (`fragCoord / uSize` = web UV with no Y flip) because Android bitmaps and AGSL `RuntimeShader` agree on top-down rows; texture inputs are `uniform shader` sampled with `.eval()` and aux bitmaps use `BitmapShader` at identity scale in the same coordinate space. Mask compositing (optional painted mask, inverted flag, show-overlay red `#F2332E` at 52% alpha) is folded into each tool shader through the shared `applyMaskComposite(base, edited, uv)` helper so layers stay one RenderEffect per tool. `PreviewResolution` caps scrubbing at 384 px long edge and idle at 1920 px (1280–2048 window), never upscaling; `StackGeometry` applies crop/expand dimension changes (rotate90 odd swaps, crop min span 0.05, expand adds percentages) before capping. Prefix cache keys include source key, source dimensions and the JSON of every prefix layer's id/tool/params/mask/enabled; used when ≥2 enabled layers exist (all but the last enabled layer).
 - **2026-12-18 — P3.3 decode choices.** Preview long edge = 1920 px (`ImageLoader.DEFAULT_PREVIEW_LONG_EDGE`), software ARGB_8888. ImageDecoder sample = floor(longEdge/1920) (never below the cap) then exact `fitLongEdge` scale; BitmapFactory fallback = power-of-two sample that stays ≥ cap. EXIF orientation matrices are explicit affine values (same matrices as `web/src/math/exif.ts`, converted to Android Matrix ordering) with unit tests for all 8 orientations. Sample cards order/labels match legacy `App.tsx`: Portrait, Landscape, Low-light, High-Contrast Sky. Source `ImageSource` kept in `DecodedImage` for full-res export (P3.6).
 - **2026-12-18 — P3.5 Batch A complete.** 11 single-pass tools implemented with AGSL shaders, uniform binders, and JVM tests. Shaders use inline disc blur approximations (`blurDisc8`) for tools that need blur (tuneImage, details) since AGSL cannot fork multi-pass in one RenderEffect. All 133 tests pass (107 existing + 26 new Batch A tests). Debug APK builds successfully.
+- **2026-12-19 — P3.5 Batch B complete (multi-pass approximations).** 13 tools (`retrolux`, `drama`, `noir`, `grunge`, `dehaze`, `tonalContrast`, `hdrScape`, `bloom`, `halation`, `glamourGlow`, `vintage`, `lensBlur`, `selective`) implemented in `ToolShadersBatchB.kt` with exact web uniform defaults and shader math. Because one RenderEffect pass cannot fork original+blurred textures, web blur FBOs are replaced with golden-angle disc gathers against `uTex`: `blurDisc8/12/16` for Gaussian blurs, `brightBlurDisc8` for bright-pass pyramid levels (bloom 8/16/32/64 px from passRadius 4.0; halation 9/18/36 px from passRadius 4.5), and `darkBlurDisc8` (average per-pixel min channel) for dehaze's 3×3 dark-channel + blur chain. Coordinates stay top-left: `lensBlur.uCenter` = `(centerX, centerY)` (web sends `1 - centerY` to its GL shader) and `selective` points use top-left `y` directly. `halation.uHueShift` keeps web's `/30` divisor (not `/100`). `skinProbability`/`tonalContrast` mid-tone weights square explicitly instead of `pow(x, 2.0)` to avoid undefined negative-base pow. All 150 tests pass (133 + 17 new Batch B tests); debug APK builds.

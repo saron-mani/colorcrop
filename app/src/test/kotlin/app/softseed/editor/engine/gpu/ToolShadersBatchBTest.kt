@@ -1,0 +1,582 @@
+package app.softseed.editor.engine.gpu
+
+import android.graphics.Shader
+import app.softseed.editor.engine.model.JsonMap
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * JVM tests for P3.5 Batch B tool shaders (13 styled / multi-pass / point tools).
+ */
+class ToolShadersBatchBTest {
+
+    private val forbiddenGlslTokens = listOf(
+        "#version",
+        "#include",
+        "precision highp",
+        "out vec4",
+        "in vec2",
+        "uniform sampler2D",
+        "gl_FragColor",
+        "texture(",
+        "vUv",
+    )
+
+    private fun assertBalanced(name: String, source: String) {
+        assertEquals("$name braces", source.count { it == '{' }, source.count { it == '}' })
+        assertEquals("$name parens", source.count { it == '(' }, source.count { it == ')' })
+    }
+
+    private fun assertNoGlslOnly(name: String, source: String) {
+        for (token in forbiddenGlslTokens) {
+            assertFalse("$name must not contain GLSL-only token '$token'", source.contains(token))
+        }
+        assertTrue("$name needs half4 main(float2)", source.contains("half4 main(float2"))
+    }
+
+    private fun assertHasUniforms(source: String, uniforms: List<String>) {
+        for (u in uniforms) {
+            assertTrue("$source missing uniform: $u", source.contains(u))
+        }
+    }
+
+    private fun assertHasHelpers(source: String, helpers: List<String>) {
+        for (h in helpers) {
+            assertTrue("$source missing helper: $h", source.contains(h))
+        }
+    }
+
+    private val commonUniforms = listOf(
+        "uniform shader uTex;",
+        "uniform float2 uSize;",
+        "uniform shader uMask;",
+        "uniform float2 uMaskSize;",
+        "uniform float uMaskEnabled;",
+        "uniform float uMaskInverted;",
+        "uniform float uMaskShowOverlay;",
+    )
+
+    private val commonHelpers = listOf(
+        "float getLuma(",
+        "srgbToLinear(",
+        "linearToSrgb(",
+        "rgb2hsl(",
+        "hsl2rgb(",
+        "hash12(",
+        "valueNoise(",
+        "fbm(",
+        "softHighlightRoll(",
+        "sampleSrc4(",
+        "sampleSrc(",
+        "blur9(",
+        "applyMaskComposite(",
+        "blurDisc8(",
+        "blurDisc12(",
+        "blurDisc16(",
+        "brightBlurDisc8(",
+        "darkBlurDisc8(",
+    )
+
+    private fun spec(id: String): ToolShaders.ToolShaderSpec =
+        ToolShadersBatchB.BATCH_B_BY_ID[id] ?: error("missing spec $id")
+
+    private fun ctx() = ToolRenderContext.full(1024, 768)
+
+    // ---- retrolux ----
+
+    @Test
+    fun retrolux_shaderAndBinder() {
+        val source = spec("retrolux").assemble()
+        assertNoGlslOnly("retrolux", source); assertBalanced("retrolux", source)
+        assertHasUniforms(source, commonUniforms + listOf(
+            "uniform vec2 uFullSize;", "uniform vec4 uTileBounds;", "uniform int uStyle;",
+            "uniform float uBrightness;", "uniform float uSaturation;", "uniform float uContrast;",
+            "uniform float uLightLeaks;", "uniform float uScratches;", "uniform float uGrain;",
+            "uniform float uFrameSeed;",
+        ))
+        assertHasHelpers(source, commonHelpers)
+        assertTrue(source.contains("vec3(0.06, 0.05, 0.04)"))
+        assertTrue(source.contains("hash12(vec2(floor(gUv.x * 260.0), seed))"))
+        assertTrue(source.contains("uFrameSeed * 31.17"))
+
+        val w = RecordingUniformSink()
+        spec("retrolux").bindUniforms(w, mapOf(), ctx(), 3f)
+        assertEquals(1024f, w.vec2s["uFullSize"]!![0], 1e-6f)
+        assertEquals(768f, w.vec2s["uFullSize"]!![1], 1e-6f)
+        assertEquals(0, w.ints["uStyle"]!!)
+        assertEquals(0f, w.floats["uBrightness"]!!, 1e-6f)
+        assertEquals(-0.1f, w.floats["uSaturation"]!!, 1e-6f)
+        assertEquals(0.15f, w.floats["uContrast"]!!, 1e-6f)
+        assertEquals(0.45f, w.floats["uLightLeaks"]!!, 1e-6f)
+        assertEquals(0.3f, w.floats["uScratches"]!!, 1e-6f)
+        assertEquals(0.25f, w.floats["uGrain"]!!, 1e-6f)
+        assertEquals(3f, w.floats["uFrameSeed"]!!, 1e-6f)
+
+        val w2 = RecordingUniformSink()
+        spec("retrolux").bindUniforms(w2, mapOf(
+            "style" to 5.0, "brightness" to 10.0, "saturation" to 20.0,
+            "contrast" to -30.0, "lightLeaks" to 80.0, "scratches" to 0.0, "grain" to 60.0,
+        ), ctx(), 1f)
+        assertEquals(5, w2.ints["uStyle"]!!)
+        assertEquals(0.1f, w2.floats["uBrightness"]!!, 1e-6f)
+        assertEquals(0.2f, w2.floats["uSaturation"]!!, 1e-6f)
+        assertEquals(-0.3f, w2.floats["uContrast"]!!, 1e-6f)
+        assertEquals(0.8f, w2.floats["uLightLeaks"]!!, 1e-6f)
+        assertEquals(0f, w2.floats["uScratches"]!!, 1e-6f)
+        assertEquals(0.6f, w2.floats["uGrain"]!!, 1e-6f)
+    }
+
+    // ---- drama ----
+
+    @Test
+    fun drama_shaderAndBinder() {
+        val source = spec("drama").assemble()
+        assertNoGlslOnly("drama", source); assertBalanced("drama", source)
+        assertHasUniforms(source, commonUniforms + listOf(
+            "uniform int uStyle;", "uniform float uStrength;", "uniform float uSaturation;",
+        ))
+        assertHasHelpers(source, commonHelpers)
+        assertTrue(source.contains("max(8.0, min(uSize.x, uSize.y) * 0.03)"))
+        assertTrue(source.contains("1.2 + uStrength * 1.1"))
+        assertTrue(source.contains("vec3(0.95, 0.99, 1.08)"))
+        assertTrue(source.contains("vec3(1.06, 1.0, 0.92)"))
+
+        val w = RecordingUniformSink()
+        spec("drama").bindUniforms(w, mapOf(), ctx(), 0f)
+        assertEquals(0, w.ints["uStyle"]!!)
+        assertEquals(0.6f, w.floats["uStrength"]!!, 1e-6f)
+        assertEquals(-0.2f, w.floats["uSaturation"]!!, 1e-6f)
+
+        val w2 = RecordingUniformSink()
+        spec("drama").bindUniforms(w2, mapOf("style" to 4.0, "strength" to 90.0, "saturation" to 30.0), ctx(), 0f)
+        assertEquals(4, w2.ints["uStyle"]!!)
+        assertEquals(0.9f, w2.floats["uStrength"]!!, 1e-6f)
+        assertEquals(0.3f, w2.floats["uSaturation"]!!, 1e-6f)
+    }
+
+    // ---- noir ----
+
+    @Test
+    fun noir_shaderAndBinder() {
+        val source = spec("noir").assemble()
+        assertNoGlslOnly("noir", source); assertBalanced("noir", source)
+        assertHasUniforms(source, commonUniforms + listOf(
+            "uniform vec2 uFullSize;", "uniform vec4 uTileBounds;", "uniform int uStyle;",
+            "uniform float uBrightness;", "uniform float uWash;", "uniform float uGrain;",
+            "uniform float uStrength;", "uniform float uFrameSeed;",
+        ))
+        assertHasHelpers(source, commonHelpers)
+        assertTrue(source.contains("float contrast = uStyle == 3 ? 1.55 : 1.35"))
+        assertTrue(source.contains("uWash * 0.18"))
+        assertTrue(source.contains("uFrameSeed * 23.41"))
+        assertTrue(source.contains("vec3(1.03, 0.99, 0.94)"))
+
+        val w = RecordingUniformSink()
+        spec("noir").bindUniforms(w, mapOf(), ctx(), 2f)
+        assertEquals(2f, w.floats["uFrameSeed"]!!, 1e-6f)
+        assertEquals(0, w.ints["uStyle"]!!)
+        assertEquals(0f, w.floats["uBrightness"]!!, 1e-6f)
+        assertEquals(0.25f, w.floats["uWash"]!!, 1e-6f)
+        assertEquals(0.3f, w.floats["uGrain"]!!, 1e-6f)
+        assertEquals(0.75f, w.floats["uStrength"]!!, 1e-6f)
+    }
+
+    // ---- grunge ----
+
+    @Test
+    fun grunge_shaderAndBinder() {
+        val source = spec("grunge").assemble()
+        assertNoGlslOnly("grunge", source); assertBalanced("grunge", source)
+        assertHasUniforms(source, commonUniforms + listOf(
+            "uniform vec4 uTileBounds;", "uniform int uStyle;", "uniform float uTextureStr;",
+            "uniform float uContrast;", "uniform float uBrightness;", "uniform float uSaturation;",
+            "uniform float uSeed;",
+        ))
+        assertHasHelpers(source, commonHelpers)
+        assertTrue(source.contains("vec2(uSeed * 1.73, uSeed * 3.11)"))
+        assertTrue(source.contains("float nFine = fbm(p * 4.7 + vec2(9.2, 4.1))"))
+        assertTrue(source.contains("vec3(1.04, 0.98, 0.88)"))
+        assertTrue(source.contains("clamp(c, 0.0, 1.0)"))
+
+        val w = RecordingUniformSink()
+        spec("grunge").bindUniforms(w, mapOf(), ctx(), 0f)
+        assertEquals(0, w.ints["uStyle"]!!)
+        assertEquals(0.55f, w.floats["uTextureStr"]!!, 1e-6f)
+        assertEquals(0.25f, w.floats["uContrast"]!!, 1e-6f)
+        assertEquals(-0.05f, w.floats["uBrightness"]!!, 1e-6f)
+        assertEquals(-0.35f, w.floats["uSaturation"]!!, 1e-6f)
+        assertEquals(17f, w.floats["uSeed"]!!, 1e-6f)
+    }
+
+    // ---- dehaze ----
+
+    @Test
+    fun dehaze_shaderAndBinder() {
+        val source = spec("dehaze").assemble()
+        assertNoGlslOnly("dehaze", source); assertBalanced("dehaze", source)
+        assertHasUniforms(source, commonUniforms + listOf("uniform float uAmount;"))
+        assertHasHelpers(source, commonHelpers)
+        assertTrue(source.contains("darkBlurDisc8(uv, max(10.0, min(uSize.x, uSize.y) * 0.035))"))
+        assertTrue(source.contains("vec3(0.86, 0.90, 0.96)"))
+        assertTrue(source.contains("float omega = uAmount * 0.85"))
+        assertTrue(source.contains("float hazeAmt = -uAmount * 0.65"))
+        assertTrue(source.contains("edited = base") || source.contains("if (abs(uAmount) >= 1e-4)"))
+
+        val w = RecordingUniformSink()
+        spec("dehaze").bindUniforms(w, mapOf(), ctx(), 0f)
+        assertEquals(0f, w.floats["uAmount"]!!, 1e-6f)
+        val w2 = RecordingUniformSink()
+        spec("dehaze").bindUniforms(w2, mapOf("amount" to -35.0), ctx(), 0f)
+        assertEquals(-0.35f, w2.floats["uAmount"]!!, 1e-6f)
+    }
+
+    // ---- tonalContrast ----
+
+    @Test
+    fun tonalContrast_shaderAndBinder() {
+        val source = spec("tonalContrast").assemble()
+        assertNoGlslOnly("tonalContrast", source); assertBalanced("tonalContrast", source)
+        assertHasUniforms(source, commonUniforms + listOf(
+            "uniform float uLowTones;", "uniform float uMidTones;",
+            "uniform float uHighTones;", "uniform float uProtectSkin;",
+        ))
+        assertHasHelpers(source, commonHelpers + listOf("skinProbability("))
+        assertTrue(source.contains("max(3.0, min(uSize.x, uSize.y) * 0.01)"))
+        assertTrue(source.contains("max(12.0, min(uSize.x, uSize.y) * 0.045)"))
+        assertTrue(source.contains("detailFine * 0.65 + detailMed * 0.55"))
+        assertTrue(source.contains("skinProbability(c) * uProtectSkin * 0.85"))
+
+        val w = RecordingUniformSink()
+        spec("tonalContrast").bindUniforms(w, mapOf(), ctx(), 0f)
+        assertEquals(0f, w.floats["uLowTones"]!!, 1e-6f)
+        assertEquals(0f, w.floats["uMidTones"]!!, 1e-6f)
+        assertEquals(0f, w.floats["uHighTones"]!!, 1e-6f)
+        assertEquals(0.5f, w.floats["uProtectSkin"]!!, 1e-6f)
+    }
+
+    // ---- hdrScape ----
+
+    @Test
+    fun hdrScape_shaderAndBinder() {
+        val source = spec("hdrScape").assemble()
+        assertNoGlslOnly("hdrScape", source); assertBalanced("hdrScape", source)
+        assertHasUniforms(source, commonUniforms + listOf(
+            "uniform int uStyle;", "uniform float uStrength;",
+            "uniform float uBrightness;", "uniform float uSaturation;",
+        ))
+        assertHasHelpers(source, commonHelpers)
+        assertTrue(source.contains("max(4.0, min(uSize.x, uSize.y) * 0.014)"))
+        assertTrue(source.contains("max(16.0, min(uSize.x, uSize.y) * 0.055)"))
+        assertTrue(source.contains("uStyle == 3 ? 1.65"))
+        assertTrue(source.contains("uStyle == 1 ? 0.65 : 1.0"))
+
+        val w = RecordingUniformSink()
+        spec("hdrScape").bindUniforms(w, mapOf(), ctx(), 0f)
+        assertEquals(0, w.ints["uStyle"]!!)
+        assertEquals(0.45f, w.floats["uStrength"]!!, 1e-6f)
+        assertEquals(0f, w.floats["uBrightness"]!!, 1e-6f)
+        assertEquals(0.2f, w.floats["uSaturation"]!!, 1e-6f)
+    }
+
+    // ---- bloom ----
+
+    @Test
+    fun bloom_shaderAndBinder() {
+        val source = spec("bloom").assemble()
+        assertNoGlslOnly("bloom", source); assertBalanced("bloom", source)
+        assertHasUniforms(source, commonUniforms + listOf(
+            "uniform float uThreshold;", "uniform float uIntensity;",
+            "uniform float uRadius;", "uniform float uWarmth;",
+        ))
+        assertHasHelpers(source, commonHelpers)
+        assertTrue(source.contains("brightBlurDisc8(uv, 8.0, uThreshold)"))
+        assertTrue(source.contains("brightBlurDisc8(uv, 16.0, uThreshold)"))
+        assertTrue(source.contains("brightBlurDisc8(uv, 32.0, uThreshold)"))
+        assertTrue(source.contains("brightBlurDisc8(uv, 64.0, uThreshold)"))
+        assertTrue(source.contains("1.0 + 0.53 * r"))
+        assertTrue(source.contains("vec3(1.18, 0.98, 0.76)"))
+
+        val w = RecordingUniformSink()
+        spec("bloom").bindUniforms(w, mapOf(), ctx(), 0f)
+        assertEquals(0.65f, w.floats["uThreshold"]!!, 1e-6f)
+        assertEquals(0.45f, w.floats["uIntensity"]!!, 1e-6f)
+        assertEquals(0.55f, w.floats["uRadius"]!!, 1e-6f)
+        assertEquals(0.25f, w.floats["uWarmth"]!!, 1e-6f)
+    }
+
+    // ---- halation ----
+
+    @Test
+    fun halation_shaderAndBinder() {
+        val source = spec("halation").assemble()
+        assertNoGlslOnly("halation", source); assertBalanced("halation", source)
+        assertHasUniforms(source, commonUniforms + listOf(
+            "uniform float uThreshold;", "uniform float uIntensity;",
+            "uniform float uSpread;", "uniform float uHueShift;",
+        ))
+        assertHasHelpers(source, commonHelpers)
+        assertTrue(source.contains("brightBlurDisc8(uv, 9.0, uThreshold)"))
+        assertTrue(source.contains("brightBlurDisc8(uv, 18.0, uThreshold)"))
+        assertTrue(source.contains("brightBlurDisc8(uv, 36.0, uThreshold)"))
+        assertTrue(source.contains("h1 * 0.25 + h2 * 0.4 + h3 * 0.35"))
+        assertTrue(source.contains("clamp(0.24 + uHueShift * 0.22, 0.04, 0.58)"))
+        assertTrue(source.contains("haloColor * energy * uIntensity * 1.85"))
+
+        val w = RecordingUniformSink()
+        spec("halation").bindUniforms(w, mapOf(), ctx(), 0f)
+        assertEquals(0.72f, w.floats["uThreshold"]!!, 1e-6f)
+        assertEquals(0.5f, w.floats["uIntensity"]!!, 1e-6f)
+        assertEquals(0.5f, w.floats["uSpread"]!!, 1e-6f)
+        assertEquals(0f, w.floats["uHueShift"]!!, 1e-6f)
+
+        val w2 = RecordingUniformSink()
+        spec("halation").bindUniforms(w2, mapOf("hueShift" to 15.0), ctx(), 0f)
+        assertEquals(0.5f, w2.floats["uHueShift"]!!, 1e-6f) // /30, not /100
+    }
+
+    // ---- glamourGlow ----
+
+    @Test
+    fun glamourGlow_shaderAndBinder() {
+        val source = spec("glamourGlow").assemble()
+        assertNoGlslOnly("glamourGlow", source); assertBalanced("glamourGlow", source)
+        assertHasUniforms(source, commonUniforms + listOf(
+            "uniform float uGlow;", "uniform float uSaturation;", "uniform float uWarmth;",
+        ))
+        assertHasHelpers(source, commonHelpers)
+        assertTrue(source.contains("max(8.0, min(uSize.x, uSize.y) * 0.035)"))
+        assertTrue(source.contains("vec3 blurPop = clamp((blur - 0.45) * 1.28 + 0.5, 0.0, 1.0)"))
+        assertTrue(source.contains("mix(softLight, screenGlow, 0.62)"))
+        assertTrue(source.contains("uGlow * 0.92"))
+
+        val w = RecordingUniformSink()
+        spec("glamourGlow").bindUniforms(w, mapOf(), ctx(), 0f)
+        assertEquals(0.4f, w.floats["uGlow"]!!, 1e-6f)
+        assertEquals(0.15f, w.floats["uSaturation"]!!, 1e-6f)
+        assertEquals(0.15f, w.floats["uWarmth"]!!, 1e-6f)
+    }
+
+    // ---- vintage ----
+
+    @Test
+    fun vintage_shaderAndBinder() {
+        val source = spec("vintage").assemble()
+        assertNoGlslOnly("vintage", source); assertBalanced("vintage", source)
+        assertHasUniforms(source, commonUniforms + listOf(
+            "uniform vec4 uTileBounds;", "uniform int uStyle;", "uniform float uStrength;",
+            "uniform float uBrightness;", "uniform float uSaturation;", "uniform float uVignette;",
+            "uniform float uBlur;",
+        ))
+        assertHasHelpers(source, commonHelpers + listOf("vintageGrade("))
+        assertTrue(source.contains("vec3 vintageGrade(vec3 c, int s)"))
+        assertTrue(source.contains("pow(c.b, 1.18)"))
+        assertTrue(source.contains("max(6.0, min(uSize.x, uSize.y) * 0.025)"))
+        assertTrue(source.contains("smoothstep(0.28, 1.0, dist) * uBlur * 0.85"))
+        assertTrue(source.contains("smoothstep(0.32, 1.05, dist) * uVignette * 0.72"))
+
+        val w = RecordingUniformSink()
+        spec("vintage").bindUniforms(w, mapOf(), ctx(), 0f)
+        assertEquals(0, w.ints["uStyle"]!!)
+        assertEquals(0.7f, w.floats["uStrength"]!!, 1e-6f)
+        assertEquals(0f, w.floats["uBrightness"]!!, 1e-6f)
+        assertEquals(-0.1f, w.floats["uSaturation"]!!, 1e-6f)
+        assertEquals(0.35f, w.floats["uVignette"]!!, 1e-6f)
+        assertEquals(0.15f, w.floats["uBlur"]!!, 1e-6f)
+    }
+
+    // ---- lensBlur ----
+
+    @Test
+    fun lensBlur_shaderAndBinder() {
+        val source = spec("lensBlur").assemble()
+        assertNoGlslOnly("lensBlur", source); assertBalanced("lensBlur", source)
+        assertHasUniforms(source, commonUniforms + listOf(
+            "uniform vec4 uTileBounds;", "uniform vec2 uTexelSize;", "uniform vec2 uCenter;",
+            "uniform float uAspect;", "uniform int uMode;", "uniform float uBlurStrength;",
+            "uniform float uTransition;", "uniform float uVignette;", "uniform float uRadius;",
+            "uniform float uAngle;",
+        ))
+        assertHasHelpers(source, commonHelpers)
+        assertTrue(source.contains("vec2 normal = vec2(sin(uAngle), cos(uAngle))"))
+        assertTrue(source.contains("float discRadius = min(7.5, blurAmt * 9.5)"))
+        assertTrue(source.contains("minDim * 0.014 * (0.25 + uBlurStrength)"))
+        assertTrue(source.contains("minDim * 0.048 * (0.25 + uBlurStrength)"))
+        assertTrue(source.contains("smoothstep(0.30, 1.05, length(gUv - 0.5) * 1.414)"))
+
+        val w = RecordingUniformSink()
+        spec("lensBlur").bindUniforms(w, mapOf(), ctx(), 0f)
+        assertEquals(1f / 1024f, w.vec2s["uTexelSize"]!![0], 1e-7f)
+        assertEquals(1f / 768f, w.vec2s["uTexelSize"]!![1], 1e-7f)
+        assertEquals(0.5f, w.vec2s["uCenter"]!![0], 1e-6f)
+        assertEquals(0.5f, w.vec2s["uCenter"]!![1], 1e-6f) // top-left, web sends 1 - cy
+        assertEquals(1024f / 768f, w.floats["uAspect"]!!, 1e-6f)
+        assertEquals(0, w.ints["uMode"]!!)
+        assertEquals(0.35f, w.floats["uBlurStrength"]!!, 1e-6f)
+        assertEquals(0.4f, w.floats["uTransition"]!!, 1e-6f)
+        assertEquals(0f, w.floats["uVignette"]!!, 1e-6f)
+        assertEquals(0.28f, w.floats["uRadius"]!!, 1e-6f)
+        assertEquals(0f, w.floats["uAngle"]!!, 1e-6f)
+
+        val w2 = RecordingUniformSink()
+        spec("lensBlur").bindUniforms(w2, mapOf(
+            "mode" to "linear", "centerX" to 0.25, "centerY" to 0.75,
+            "blurStrength" to 80.0, "transition" to 70.0, "vignette" to 50.0,
+            "radius" to 40.0, "angle" to 90.0,
+        ), ctx(), 0f)
+        assertEquals(1, w2.ints["uMode"]!!)
+        assertEquals(0.25f, w2.vec2s["uCenter"]!![0], 1e-6f)
+        assertEquals(0.75f, w2.vec2s["uCenter"]!![1], 1e-6f)
+        assertEquals(0.8f, w2.floats["uBlurStrength"]!!, 1e-6f)
+        assertEquals(0.7f, w2.floats["uTransition"]!!, 1e-6f)
+        assertEquals(0.5f, w2.floats["uVignette"]!!, 1e-6f)
+        assertEquals(0.4f, w2.floats["uRadius"]!!, 1e-6f) // 40 > 1 => /100
+        assertEquals((Math.PI / 2.0).toFloat(), w2.floats["uAngle"]!!, 1e-5f)
+
+        // Fractional radius is passed through unchanged (web rawRadius > 1 check)
+        val w3 = RecordingUniformSink()
+        spec("lensBlur").bindUniforms(w3, mapOf("radius" to 0.65), ctx(), 0f)
+        assertEquals(0.65f, w3.floats["uRadius"]!!, 1e-6f)
+    }
+
+    // ---- selective ----
+
+    @Test
+    fun selective_shaderAssemblesCorrectly() {
+        val source = spec("selective").assemble()
+        assertNoGlslOnly("selective", source); assertBalanced("selective", source)
+        assertHasUniforms(source, commonUniforms + listOf(
+            "uniform float uAspect;", "uniform int uCount;", "uniform int uShowMaskIndex;",
+            "uniform float uPointPosRad[32];", "uniform float uPointAdj[32];",
+            "uniform float uPointColor[24];",
+        ))
+        assertHasHelpers(source, commonHelpers)
+        assertTrue(source.contains("max(4.0, min(uSize.x, uSize.y) * 0.014)"))
+        assertTrue(source.contains("smoothstep(radius * 1.15, 0.0, dist)"))
+        assertTrue(source.contains("pow(spatial, 1.25)"))
+        assertTrue(source.contains("lDiff * lDiff * 16.0"))
+        assertTrue(source.contains("adjC * 0.92"))
+        assertTrue(source.contains("adjS * 0.95"))
+        assertTrue(source.contains("vec3(0.95, 0.18, 0.22)"))
+        assertTrue(source.contains("activeOverlay * 0.58"))
+    }
+
+    @Test
+    fun selective_binderDefaults() {
+        val w = RecordingUniformSink()
+        spec("selective").bindUniforms(w, mapOf(), ctx(), 0f)
+        assertEquals(1024f / 768f, w.floats["uAspect"]!!, 1e-6f)
+        assertEquals(0, w.ints["uCount"]!!)
+        assertEquals(-1, w.ints["uShowMaskIndex"]!!)
+        assertEquals(32, w.floatArrays["uPointPosRad"]!!.size)
+        assertEquals(32, w.floatArrays["uPointAdj"]!!.size)
+        assertEquals(24, w.floatArrays["uPointColor"]!!.size)
+        assertTrue(w.floatArrays["uPointPosRad"]!!.all { it == 0f })
+    }
+
+    @Test
+    fun selective_binderPointsAndMask() {
+        val pts = (0 until 10).map { i ->
+            mapOf(
+                "x" to (0.1 * (i + 1)),
+                "y" to (0.05 * (i + 1)),
+                "radius" to if (i == 1) 50.0 else 0.3,
+                "brightness" to 20.0,
+                "contrast" to -40.0,
+                "saturation" to 60.0,
+                "structure" to -80.0,
+                "sampleR" to 0.25,
+                "sampleG" to 0.5,
+                "sampleB" to 0.75,
+            )
+        }
+        val w = RecordingUniformSink()
+        spec("selective").bindUniforms(
+            w,
+            mapOf("points" to pts, "showMask" to true, "activePoint" to 3.0),
+            ctx(), 0f,
+        )
+        assertEquals(8, w.ints["uCount"]!!) // capped at 8
+        assertEquals(3, w.ints["uShowMaskIndex"]!!)
+        val pos = w.floatArrays["uPointPosRad"]!!
+        val adj = w.floatArrays["uPointAdj"]!!
+        val col = w.floatArrays["uPointColor"]!!
+        // point 0: top-left y is passed through (no flip)
+        assertEquals(0.1f, pos[0], 1e-6f)
+        assertEquals(0.05f, pos[1], 1e-6f)
+        assertEquals(0.3f, pos[2], 1e-6f)
+        // point 1: radius > 1 means percent
+        assertEquals(50.0f / 100f, pos[4 + 2], 1e-6f)
+        assertEquals(0.2f, adj[0], 1e-6f)
+        assertEquals(-0.4f, adj[1], 1e-6f)
+        assertEquals(0.6f, adj[2], 1e-6f)
+        assertEquals(-0.8f, adj[3], 1e-6f)
+        assertEquals(0.25f, col[0], 1e-6f)
+        assertEquals(0.5f, col[1], 1e-6f)
+        assertEquals(0.75f, col[2], 1e-6f)
+        // point 8/9 truncated
+        for (i in 0 until 8) {
+            assertEquals((0.1 * (i + 1)).toFloat(), pos[i * 4], 1e-5f)
+        }
+    }
+
+    @Test
+    fun selective_showMaskUsesActivePointOrDefaultMinusOne() {
+        val w1 = RecordingUniformSink()
+        spec("selective").bindUniforms(w1, mapOf("showMask" to false, "activePoint" to 2.0), ctx(), 0f)
+        assertEquals(-1, w1.ints["uShowMaskIndex"]!!)
+
+        val w2 = RecordingUniformSink()
+        spec("selective").bindUniforms(w2, mapOf("showMask" to true), ctx(), 0f)
+        assertEquals(-1, w2.ints["uShowMaskIndex"]!!) // missing activePoint ?? -1
+
+        val w3 = RecordingUniformSink()
+        spec("selective").bindUniforms(w3, mapOf("showMask" to true, "activePoint" to 5.0), ctx(), 0f)
+        assertEquals(5, w3.ints["uShowMaskIndex"]!!)
+    }
+
+    // ---- registry / style coverage ----
+
+    @Test
+    fun allBatchBToolsHaveSpecs() {
+        val ids = listOf(
+            "retrolux", "drama", "noir", "grunge", "dehaze", "tonalContrast",
+            "hdrScape", "bloom", "halation", "glamourGlow", "vintage",
+            "lensBlur", "selective",
+        )
+        assertEquals(ids.size, ToolShadersBatchB.BATCH_B_SPECS.size)
+        for (id in ids) {
+            val s = ToolShadersBatchB.BATCH_B_BY_ID[id]
+            assertNotNull("Missing spec for $id", s)
+            assertEquals(id, s!!.toolId)
+            assertTrue("$id is not recognized by isBatchB", ToolShadersBatchB.isBatchB(id))
+            val source = s.assemble()
+            assertNoGlslOnly(id, source)
+            assertBalanced(id, source)
+            assertTrue("$id shader is empty", source.length > 1000)
+            assertFalse("$id must not overlap Batch A", ToolShaders.isBatchA(id))
+        }
+    }
+
+    // ---- recording sink ----
+
+    class RecordingUniformSink : UniformSink {
+        val floats = mutableMapOf<String, Float>()
+        val vec2s = mutableMapOf<String, FloatArray>()
+        val vec3s = mutableMapOf<String, FloatArray>()
+        val vec4s = mutableMapOf<String, FloatArray>()
+        val ints = mutableMapOf<String, Int>()
+        val floatArrays = mutableMapOf<String, FloatArray>()
+        val inputs = mutableListOf<String>()
+
+        override fun float(name: String, value: Float) { floats[name] = value }
+        override fun vec2(name: String, x: Float, y: Float) { vec2s[name] = floatArrayOf(x, y) }
+        override fun vec3(name: String, x: Float, y: Float, z: Float) { vec3s[name] = floatArrayOf(x, y, z) }
+        override fun vec4(name: String, x: Float, y: Float, z: Float, w: Float) { vec4s[name] = floatArrayOf(x, y, z, w) }
+        override fun int(name: String, value: Int) { ints[name] = value }
+        override fun floats(name: String, values: FloatArray) { floatArrays[name] = values.copyOf() }
+        override fun input(name: String, input: Shader) { inputs.add(name) }
+    }
+}

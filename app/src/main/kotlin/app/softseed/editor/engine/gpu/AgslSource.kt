@@ -264,6 +264,40 @@ float darkChannelAt(float2 uv) {
   }
   return m;
 }
+
+// Golden-angle disc average of the bright pass. Used by bloom / halation in
+// place of the web bright-pass + blurred-pyramid FBO chain.
+float3 brightBlurDisc8(float2 uv, float radiusPx, float threshold) {
+  float2 center = clamp(uv, float2(0.0), float2(1.0)) * uSize;
+  float r = max(0.5, radiusPx);
+  float3 sum = brightPassPx(center, threshold);
+  for (int i = 0; i < 8; i++) {
+    float fi = float(i);
+    float rr = sqrt((fi + 0.5) / 8.0) * r;
+    float theta = fi * 2.39996323;
+    float2 off = float2(cos(theta), sin(theta)) * rr;
+    sum += brightPassPx(center + off, threshold);
+  }
+  return sum / 9.0;
+}
+
+// Golden-angle disc average of the per-pixel dark channel (min RGB). Stands in
+// for the web 3x3 dark-channel pass followed by a Gaussian blur.
+float darkBlurDisc8(float2 uv, float radiusPx) {
+  float2 center = clamp(uv, float2(0.0), float2(1.0)) * uSize;
+  float r = max(0.5, radiusPx);
+  float3 s0 = sampleSrcPx(center);
+  float sum = min(s0.r, min(s0.g, s0.b));
+  for (int i = 0; i < 8; i++) {
+    float fi = float(i);
+    float rr = sqrt((fi + 0.5) / 8.0) * r;
+    float theta = fi * 2.39996323;
+    float2 off = float2(cos(theta), sin(theta)) * rr;
+    float3 s = sampleSrcPx(center + off);
+    sum += min(s.r, min(s.g, s.b));
+  }
+  return sum / 9.0;
+}
 """
 
     private const val MAIN_HEADER: String = """
