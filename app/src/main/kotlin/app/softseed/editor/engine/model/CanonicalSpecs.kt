@@ -50,8 +50,34 @@ object CanonicalSpecs {
     )
 
     val CURVE_PRESET_COUNT = 7
-    val PORTRAIT_PRESET_NAMES = listOf("Natural", "Smooth", "Glow", "Studio")
-    val PORTRAIT_PRESET_COUNT = 4
+
+    /** One Portrait preset: the four dial values applied together. */
+    data class PortraitPreset(
+        val name: String,
+        val faceSpotlight: Double,
+        val skinSmoothing: Double,
+        val eyeClarity: Double,
+    )
+
+    /** The 4 canonical Portrait presets (Natural, Smooth, Glow, Studio). */
+    val PORTRAIT_PRESETS: List<PortraitPreset> = listOf(
+        PortraitPreset("Natural", faceSpotlight = 15.0, skinSmoothing = 20.0, eyeClarity = 15.0),
+        PortraitPreset("Smooth", faceSpotlight = 10.0, skinSmoothing = 45.0, eyeClarity = 25.0),
+        PortraitPreset("Glow", faceSpotlight = 35.0, skinSmoothing = 30.0, eyeClarity = 25.0),
+        PortraitPreset("Studio", faceSpotlight = 55.0, skinSmoothing = 50.0, eyeClarity = 45.0),
+    )
+    val PORTRAIT_PRESET_NAMES: List<String> = PORTRAIT_PRESETS.map { it.name }
+    val PORTRAIT_PRESET_COUNT: Int get() = PORTRAIT_PRESETS.size
+
+    fun portraitPreset(index: Int): PortraitPreset = PORTRAIT_PRESETS[index.coerceIn(0, PORTRAIT_PRESETS.lastIndex)]
+
+    /** Brush mode name -> shader integer (0 dodgeBurn, 1 exposure, 2 temperature, 3 saturation). */
+    fun brushModeIndex(mode: String?): Int =
+        BRUSH_MODES.indexOf(mode ?: "exposure").let { if (it < 0) 1 else it }
+
+    /** Double Exposure blend name -> shader integer (defaults to screen = 6). */
+    fun doubleExposureBlendIndex(mode: String?): Int =
+        DOUBLE_EXPOSURE_BLEND_MODES.indexOf(mode ?: "screen").let { if (it < 0) 6 else it }
 
     val LENS_BLUR_MODES = listOf("radial", "linear")
 

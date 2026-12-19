@@ -1,0 +1,135 @@
+package app.softseed.editor.engine.gpu
+
+import android.graphics.Shader
+import app.softseed.editor.engine.model.JsonMap
+import kotlin.math.max
+
+/** One auxiliary bitmap bound as an AGSL `uniform shader` input. */
+data class AuxTexture(
+    val shader: Shader,
+    val width: Int,
+    val height: Int,
+) {
+    val aspect: Float get() = width.toFloat() / max(1, height).toFloat()
+}
+
+/**
+ * Auxiliary bitmap inputs for a layer pass. The renderer builds these on
+ * device: brush strokes via `MaskRaster`, healing via `HealingPatch`, the
+ * portrait mask via `PortraitMask`, text via `TextOverlayRaster`, the second
+ * exposure image from the picker and the curves LUT via [CurvesLut].
+ */
+data class ToolAuxInputs(
+    val brushMask: AuxTexture? = null,
+    val patch: AuxTexture? = null,
+    val faceMask: AuxTexture? = null,
+    val textOverlay: AuxTexture? = null,
+    val secondImage: AuxTexture? = null,
+    val secondMask: AuxTexture? = null,
+    val lut: AuxTexture? = null,
+)
+
+/**
+ * The single 33-tool AGSL registry: Batch A (11) + Batch B (13) + Batch C (9).
+ *
+ * `bind` writes the tool's scalar/vector uniforms and then binds the auxiliary
+ * bitmap inputs for the tools that need them. Presence flags are always driven
+ * by the actual bound textures, so a missing bitmap can never sample an
+ * unbound shader; the pass degrades to its documented identity instead.
+ */
+object ToolShaderRegistry {
+    /** Canonical tool ids from `assets/tools.json`, in spec order. */
+    val TOOL_IDS: List<String> = listOf(
+        "tuneImage", "details", "whiteBalance", "color", "colorGrade", "curves",
+        "vignette", "chromaticAberration", "blackAndWhite", "grainyFilm", "frames",
+        "retrolux", "drama", "noir", "grunge", "dehaze", "tonalContrast", "hdrScape",
+        "bloom", "halation", "glamourGlow", "vintage", "lensBlur", "selective",
+        "crop", "perspective", "expand", "brush", "healing", "portrait",
+        "headPose", "text", "doubleExposure",
+    )
+
+    val ALL_SPECS: List<ToolShaders.ToolShaderSpec> =
+        ToolShaders.BATCH_A_SPECS + ToolShadersBatchB.BATCH_B_SPECS + ToolShadersBatchC.BATCH_C_SPECS
+
+    val BY_ID: Map<String, ToolShaders.ToolShaderSpec> = ALL_SPECS.associateBy { it.toolId }
+
+    /** Tool ids that have no shader spec (must stay empty). */
+    val MISSING_TOOL_IDS: List<String> = TOOL_IDS.filterNot { BY_ID.containsKey(it) }
+
+    /** Specs whose id is not in the canonical catalog (must stay empty). */
+    val EXTRA_TOOL_IDS: List<String> = BY_ID.keys.filterNot { it in TOOL_IDS }
+
+    fun supports(toolId: String): Boolean = BY_ID.containsKey(toolId)
+
+    fun spec(toolId: String): ToolShaders.ToolShaderSpec? = BY_ID[toolId]
+
+    fun requireSpec(toolId: String): ToolShaders.ToolShaderSpec =
+        BY_ID[toolId] ?: throw IllegalArgumentException("No AGSL spec for tool '$toolId'")
+
+    /**
+     * Binds one tool pass. Returns false when the tool has no shader (unknown
+     * id), true otherwise. [aux] may be null for tests or for tools that need
+     * no bitmap inputs.
+     */
+    fun bind(
+        toolId: String,
+        writer: UniformSink,
+        params: JsonMap,
+        ctx: ToolRenderContext,
+        frameSeed: Float = 0f,
+        aux: ToolAuxInputs? = null,
+    ): Boolean {
+        val spec = BY_ID[toolId] ?: return false
+        spec.bindUniforms(writer, params, ctx, frameSeed)
+
+        when (toolId) {
+            "brush" -> {
+                val mask = aux?.brushMask
+                writer.float("uHasBrush", if (mask != null) 1f else 0f)
+                if (mask != null) bindTexture(writer, "uBrushMask", "uBrushMaskSize", mask)
+            }
+
+            "healing" -> {
+                val patch = aux?.patch
+                writer.float("uHasPatch", if (patch != null) 1f else 0f)
+                if (patch != null) bindTexture(writer, "uPatch", "uPatchSize", patch)
+            }
+
+            "portrait" -> {
+                val mask = aux?.faceMask
+                writer.float("uHasMask", if (mask != null) 1f else 0f)
+                if (mask != null) bindTexture(writer, "uFaceMask", "uFaceMaskSize", mask)
+            }
+
+            "text" -> {
+                val overlay = aux?.textOverlay
+                writer.float("uHasOverlay", if (overlay != null) 1f else 0f)
+                if (overlay != null) bindTexture(writer, "uOverlayTex", "uOverlaySize", overlay)
+            }
+
+            "doubleExposure" -> {
+                val second = aux?.secondImage
+                writer.float("uHasSecond", if (second != null) 1f else 0f)
+                if (second != null) {
+                    bindTexture(writer, "uSecondTex", "uSecondSize", second)
+                    writer.float("uAspectSecond", second.aspect)
+                }
+                val mask = aux?.secondMask
+                writer.float("uHasMask", if (mask != null) 1f else 0f)
+                if (mask != null) bindTexture(writer, "uSecondMask", "uSecondMaskSize", mask)
+            }
+
+            "curves" -> {
+                val lut = aux?.lut
+                writer.float("uHasLut", if (lut != null) 1f else 0f)
+                if (lut != null) writer.input("uLutTex", lut.shader)
+            }
+        }
+        return true
+    }
+
+    private fun bindTexture(writer: UniformSink, name: String, sizeName: String, texture: AuxTexture) {
+        writer.input(name, texture.shader)
+        writer.vec2(sizeName, texture.width.toFloat(), texture.height.toFloat())
+    }
+}

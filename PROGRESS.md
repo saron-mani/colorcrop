@@ -1,16 +1,16 @@
 ﻿# SoftseedKotlin — Progress & AI Handoff Tracker
 
 ## Current Handoff State
-- **Last Updated:** 2026-12-19 (P3.5 Batch B milestone)
-- **Active Phase:** Phase 3 — GPU Image-Processing Engine (P3.1–P3.4 done; P3.5 Batch A + B done; next Batch C)
-- **Next Exact Task ID:** P3.5 Batch C
-- **Last Verified Command & Result:** `.\gradlew.bat :app:testDebugUnitTest --console=plain` -> BUILD SUCCESSFUL, 150 tests 0 failed; `.\gradlew.bat :app:assembleDebug --console=plain` -> BUILD SUCCESSFUL in 24s (P3.5 Batch B complete)
-- **Git HEAD:** P3.5 Batch A commit `c198bb0` with P3.5 Batch B on top (`engine/gpu/ToolShadersBatchB.kt` + `ToolShadersBatchBTest.kt` + bright/dark disc helpers in `AgslSource.kt`)
+- **Last Updated:** 2026-12-19 (P3.5 Batch C milestone — all 33 tool shaders complete)
+- **Active Phase:** Phase 3 — GPU Image-Processing Engine (P3.1–P3.4, P3.5 Batch A/B/C done; next P3.6 full-res export)
+- **Next Exact Task ID:** P3.6 full-resolution export
+- **Last Verified Command & Result:** `.\gradlew.bat :app:testDebugUnitTest --console=plain` -> BUILD SUCCESSFUL, 165 tests 0 failed; `.\gradlew.bat :app:assembleDebug --console=plain` -> BUILD SUCCESSFUL (P3.5 Batch C complete)
+- **Git HEAD:** P3.5 Batch C commit on top of `6e164cf` (`ToolShadersBatchC.kt`, `ToolShaderRegistry.kt`, `CurvesLut.kt`, `engine/math/{ExpandMath,HeadPoseMath,PortraitMath}.kt`, `engine/raster/{HealingPatch,PortraitMask,ExpandSmartFill,TextOverlayRaster}.kt`, `ToolShadersBatchCTest.kt`, `UniformWriter : UniformSink`, curves LUT pixel-coordinate sampling + `uHasLut` guard, `FacePose`/Portrait presets)
 - **Known Bugs / Open Blockers:** None. `gemini.md` remains untracked by user choice.
 - **Next AI Instructions:**
-  - Read `PROGRESS.md`, `AGENTS.md`, `MIGRATION_SPEC.md` sections 4, 5, 6, `web/src/engine/gl/Pipeline.ts` (brush/healing/perspective/expand/portrait/headPose/text/doubleExposure/crop cases), `web/src/engine/gl/CropMath.ts`/`MathUtils` and `shared/shaders/` for Batch C exact maths.
-  - Start `P3.5` Batch C (9 geometry/special tools): `crop`, `perspective`, `expand`, `brush`, `healing`, `portrait`, `headPose`, `text`, `doubleExposure` — AGSL shaders / overlays / on-device Kotlin rasterizers + uniform binders + JVM tests; verify `:app:testDebugUnitTest` / `:app:assembleDebug`, update 33-Tool Matrix + tracker, commit.
-  - `P3.6` full-res export after all 33 tool shaders exist (then Phase 4 Compose UI/gestures/overlays/sheets, Phase 5 OPPO audit).
+  - Read `PROGRESS.md`, `AGENTS.md`, `MIGRATION_SPEC.md §9` (export), `web/src/engine/gl/Pipeline.ts` (render targets/export), and `engine/gpu/` (registry, program cache, RenderEffectChain, StackGeometry, PreviewResolution).
+  - Start `P3.6` full-resolution export: HardwareRenderer + RenderNode + ImageReader (RGBA_8888/F16 surface), full-res pass chain via `ToolShaderRegistry` + `ToolAuxInputs` (rasterizers at export dims; curves LUT), `Bitmap.wrapHardwareBuffer` → final encode, max-texture-size cap/tiling fallback, EXIF via `ExifInterface`, MediaStore `Pictures/Softseed` JPEG/PNG/WEBP 80/92/100 and share via FileProvider; verify tests/build, update tracker/matrix, commit.
+  - Then Phase 4 Compose UI/gestures/overlays/sheets, Phase 5 OPPO audit. The CPU helpers for Text/Healing/Portrait/Expand smart fill are ready for P4.4 tool controls.
 
 ## Hard Rules (always apply)
 - Workspace edits ONLY in `C:\Users\saron\Documents\Code\antigravity\SoftseedKotlin`. `softseed` is read-only reference; keep its `git status` clean.
@@ -48,7 +48,7 @@
 - [x] P3.4 AGSL pipeline infrastructure (`engine/gpu/`): `AgslSource` (common uniforms/functions + tool shader assembly: top-left coordinates, `.eval()` sampling, inline 9-tap blur, mask compositing), `AgslUtilityPasses` (passthrough, gaussBlur, downsample, brightPass, outputDither + split compare, overlayAlpha, maskComposite), `BlurChain` plan (radius > 6.5 halving, max 4 steps, min 16 px), `StackGeometry` (web-exact crop/expand output dims), `PreviewResolution` (384 px proxy scrubbing / 1920 px idle, never upscale), `PrefixKeys` + `LayerSplit` (prefix cache when ≥2 enabled layers), `AgslProgramCache` + `UniformWriter` + `RenderEffectChain`; 30 new JVM tests (107 total).
 - [x] P3.5 Batch A (11 single-pass tools): `tuneImage`, `details`, `whiteBalance`, `color`, `colorGrade`, `curves`, `vignette`, `chromaticAberration`, `blackAndWhite`, `grainyFilm`, `frames` — AGSL shaders + uniform binders + JVM tests; `:app:testDebugUnitTest` (133 tests) + `:app:assembleDebug` verified.
 - [x] P3.5 Batch B (13 styled/multi-pass/point tools): `retrolux`, `drama`, `noir`, `grunge`, `dehaze`, `tonalContrast`, `hdrScape`, `bloom`, `halation`, `glamourGlow`, `vintage`, `lensBlur`, `selective` — AGSL shaders + uniform binders + JVM tests (`ToolShadersBatchB.kt`); inline disc gathers replace web blur/pyramid FBOs (`blurDisc12/16`, `brightBlurDisc8`, `darkBlurDisc8`); `:app:testDebugUnitTest` (150 tests) + `:app:assembleDebug` verified.
-- [ ] P3.5 Batch C: `crop`, `perspective`, `expand`, `brush`, `healing`, `portrait`, `headPose`, `text`, `doubleExposure`
+- [x] P3.5 Batch C (final 9 geometry/raster/overlay tools): `crop` (Catmull-Rom bicubic + rotate90/straighten/flip), `perspective` (CPU inverse homography + inline smart-fill disc blur + 4 fillModes), `expand` (real padding + inner bounds + 3 fillModes + `ExpandSmartFill`), `brush` (`uBrushMask` BitmapShader + 4 modes + showMask), `healing` (patch overlay + `HealingPatch` via `Inpaint`), `portrait` (YCbCr mask + inline blur + `PortraitMask`/`PortraitMath`), `headPose` (local spherical warp forward + fixed-point inverse, `HeadPoseMath`), `text` (`TextOverlayRaster` Canvas + `uHasOverlay` overlay composite), `doubleExposure` (second image + 7 blend modes + mask); `UniformWriter : UniformSink`; unified `ToolShaderRegistry` (33 tools, no overlap); `CurvesLut` 256×1 LUT bitmap/cache + curves shader pixel-coordinate sampling; 15 new tests (165 total) + debug APK verified.
 - [ ] P3.6 Full-resolution export (`engine/export/`): `HardwareRenderer` + `RenderNode` + `ImageReader` (`USAGE_GPU_SAMPLED_IMAGE | USAGE_GPU_COLOR_OUTPUT`) → `Bitmap.wrapHardwareBuffer` → software copy only at final encode; max-texture-size cap & tiling fallback; EXIF via `ExifInterface`; `MediaStore` `Pictures/Softseed` JPEG/PNG/WEBP 80/92/100; `FileProvider` share intent ("Edited with Softseed (<name>)"); verify tests + debug build, update tracker, commit
 
 ## Phase 4 — Compose UI, Gestures, Overlays & Export Flow
@@ -83,13 +83,13 @@
 | lensBlur | FIX | [x] | [x] | [ ] | [ ] | [ ] | radial/linear, inline disc blur, focus ring |
 | vignette | FIX | [x] | [x] | [ ] | [ ] | [ ] | focus ring |
 | selective | FIX | [x] | [x] | [ ] | [ ] | [ ] | ≤8 points + loupe, inline disc blur |
-| brush | FIX | [ ] | [ ] | [ ] | [ ] | [ ] | 4 modes, eraser, showMask |
-| healing | FIX | [ ] | [ ] | [ ] | [ ] | [ ] | on-device inpaint |
-| portrait | FIX | [ ] | [ ] | [ ] | [ ] | [ ] | 4 presets, YCbCr mask |
-| crop | FIX | [ ] | [ ] | [ ] | [ ] | [ ] | overlay, ratios, rotate90, flip |
-| perspective | FIX | [ ] | [ ] | [ ] | [ ] | [ ] | 4 modes, 4 fillModes |
-| expand | FIX | [ ] | [ ] | [ ] | [ ] | [ ] | 3 fillModes |
-| headPose | FIX | [ ] | [ ] | [ ] | [ ] | [ ] | face-box mesh/homography |
+| brush | FIX | [x] | [x] | [ ] | [ ] | [ ] | 4 modes, eraser, showMask; `uBrushMask` BitmapShader |
+| healing | FIX | [x] | [x] | [ ] | [ ] | [ ] | on-device inpaint via `HealingPatch`/`Inpaint`, patch overlay |
+| portrait | FIX | [x] | [x] | [ ] | [ ] | [ ] | 4 presets, YCbCr mask via `PortraitMask` |
+| crop | FIX | [x] | [x] | [ ] | [ ] | [ ] | bicubic straighten, rotate90, flip; overlay/ratios pending P4.4 |
+| perspective | FIX | [x] | [x] | [ ] | [ ] | [ ] | 4 modes, 4 fillModes (black0 white1 mirror2 smart3) |
+| expand | FIX | [x] | [x] | [ ] | [ ] | [ ] | 3 fillModes (smart0 mirror1 solid2), `ExpandSmartFill` |
+| headPose | FIX | [x] | [x] | [ ] | [ ] | [ ] | face-box local warp + fixed-point inverse (`HeadPoseMath`) |
 | grainyFilm | STYLE | [x] | [x] | [ ] | [ ] | [ ] | 8 styles |
 | bloom | STYLE | [x] | [x] | [ ] | [ ] | [ ] | 4-level bright-pass disc pyramid |
 | halation | STYLE | [x] | [x] | [ ] | [ ] | [ ] | 3-level bright-pass disc pyramid |
@@ -98,9 +98,9 @@
 | vintage | STYLE | [x] | [x] | [ ] | [ ] | [ ] | 12 styles |
 | blackAndWhite | STYLE | [x] | [x] | [ ] | [ ] | [ ] | 6 filters |
 | hdrScape | STYLE | [x] | [x] | [ ] | [ ] | [ ] | 4 styles, inline fine/coarse blur |
-| doubleExposure | STYLE | [ ] | [ ] | [ ] | [ ] | [ ] | second photo, 7 blend modes |
+| doubleExposure | STYLE | [x] | [x] | [ ] | [ ] | [ ] | second image, 7 blend modes, mask |
 | frames | STYLE | [x] | [x] | [ ] | [ ] | [ ] | 6 styles |
-| text | STYLE | [ ] | [ ] | [ ] | [ ] | [ ] | 5 fonts, 5 styles, drag |
+| text | STYLE | [x] | [x] | [ ] | [ ] | [ ] | overlay raster (`TextOverlayRaster`), 5 mapped font families, 5 styles |
 | retrolux | STYLE | [x] | [x] | [ ] | [ ] | [ ] | 8 styles |
 | drama | STYLE | [x] | [x] | [ ] | [ ] | [ ] | 6 styles, inline disc blur |
 | noir | STYLE | [x] | [x] | [ ] | [ ] | [ ] | 6 styles |
@@ -123,3 +123,4 @@ Legend: columns are ticked only after the code compiles, runs, and visibly alter
 - **2026-12-18 — P3.3 decode choices.** Preview long edge = 1920 px (`ImageLoader.DEFAULT_PREVIEW_LONG_EDGE`), software ARGB_8888. ImageDecoder sample = floor(longEdge/1920) (never below the cap) then exact `fitLongEdge` scale; BitmapFactory fallback = power-of-two sample that stays ≥ cap. EXIF orientation matrices are explicit affine values (same matrices as `web/src/math/exif.ts`, converted to Android Matrix ordering) with unit tests for all 8 orientations. Sample cards order/labels match legacy `App.tsx`: Portrait, Landscape, Low-light, High-Contrast Sky. Source `ImageSource` kept in `DecodedImage` for full-res export (P3.6).
 - **2026-12-18 — P3.5 Batch A complete.** 11 single-pass tools implemented with AGSL shaders, uniform binders, and JVM tests. Shaders use inline disc blur approximations (`blurDisc8`) for tools that need blur (tuneImage, details) since AGSL cannot fork multi-pass in one RenderEffect. All 133 tests pass (107 existing + 26 new Batch A tests). Debug APK builds successfully.
 - **2026-12-19 — P3.5 Batch B complete (multi-pass approximations).** 13 tools (`retrolux`, `drama`, `noir`, `grunge`, `dehaze`, `tonalContrast`, `hdrScape`, `bloom`, `halation`, `glamourGlow`, `vintage`, `lensBlur`, `selective`) implemented in `ToolShadersBatchB.kt` with exact web uniform defaults and shader math. Because one RenderEffect pass cannot fork original+blurred textures, web blur FBOs are replaced with golden-angle disc gathers against `uTex`: `blurDisc8/12/16` for Gaussian blurs, `brightBlurDisc8` for bright-pass pyramid levels (bloom 8/16/32/64 px from passRadius 4.0; halation 9/18/36 px from passRadius 4.5), and `darkBlurDisc8` (average per-pixel min channel) for dehaze's 3×3 dark-channel + blur chain. Coordinates stay top-left: `lensBlur.uCenter` = `(centerX, centerY)` (web sends `1 - centerY` to its GL shader) and `selective` points use top-left `y` directly. `halation.uHueShift` keeps web's `/30` divisor (not `/100`). `skinProbability`/`tonalContrast` mid-tone weights square explicitly instead of `pow(x, 2.0)` to avoid undefined negative-base pow. All 150 tests pass (133 + 17 new Batch B tests); debug APK builds.
+- **2026-12-19 — P3.5 Batch C complete (all 33 shaders registered).** `ToolShadersBatchC.kt` implements the 9 remaining tools with `ToolShaderRegistry` as the unified 33-tool lookup (11 + 13 + 9, disjoint ids, shader keys `tool:<id>`). Auxiliary bitmaps are `uniform shader` inputs sampled in bitmap pixel space (`uv * size`), and every optional aux has a presence flag (`uHasBrush`, `uHasPatch`, `uHasMask`, `uHasOverlay`, `uHasSecond`, `uHasLut`) so an unbound texture degrades to `base` instead of sampling garbage. Curves LUT: fixed Batch A's `uLutTex` lookup to sample BitmapShader pixel coordinates `(c*255+0.5, 0.5)` and added `CurvesLut`/`CurvesLutCache` for the 256×1 ARGB bitmap. `ToolShadersBatchC` details: crop keeps the exact 4×4 Catmull-Rom weights and rotate90/straighten/flip mapping; perspective uniforms are the CPU inverse homography (column-major 9 floats) and smart fill uses inline `blurDisc12` at `max(8, min(w,h)*0.025)`; expand uniforms use `ExpandMath` exact per-side pixel pads; brush/DE mask/inpaint/patch reuse `MaskRaster`/`Inpaint`; Portrait uses `PortraitMath` Gaussian YCbCr gate and skin-moment face estimate (no ML), with RGB mask R=skin G=spotlight B=eyes; headPose forward warp matches web vertex shader, inverted per pixel with 5 fixed-point iterations (CPU reference `HeadPoseMath` tested with 12 iterations); doubleExposure maps the 7 blend names to 0..6 (screen=6) and rebuilds web GL bottom-up UVs before sampling the top-down second bitmap. Text overlay uses Android `Canvas`/system families mapped from the 5 web fonts (Inter→sans-serif, Playfair Display→serif, Space Mono→monospace, Caveat→cursive, Bebas Neue→sans-serif-condensed); font metrics may differ a few px from web. Documented approximations: Inpaint/ExpandSmartFill are Telea-style diffusion (soft on large holes), portrait face box is heuristic, headPose uses pixel fixed-point inverse rather than a 24×24 vertex mesh. 15 new tests, 165 total; debug APK builds. Matrix tool rows now have AGSL+math ticked; preview/export verification waits for P3.6/P5.

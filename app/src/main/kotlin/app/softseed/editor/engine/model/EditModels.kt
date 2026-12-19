@@ -8,6 +8,36 @@ data class CurvePoint(val x: Double, val y: Double)
 /** A normalized 2D point ([0, 1] space unless noted otherwise). */
 data class Point2D(val x: Double, val y: Double)
 
+/**
+ * Estimated face box in normalized top-left coordinates, used by the Portrait
+ * mask generator and the Head Pose warp. Produced on-device from the YCbCr skin
+ * gate (no ML model) or supplied by a user-drawn selection.
+ */
+data class FacePose(
+    val cx: Double = 0.5,
+    val cy: Double = 0.5,
+    val rx: Double = 0.25,
+    val ry: Double = 0.3,
+) {
+    fun toJson(): JsonMap = linkedMapOf(
+        "cx" to cx,
+        "cy" to cy,
+        "rx" to rx,
+        "ry" to ry,
+    )
+
+    companion object {
+        fun fromJson(value: Any?): FacePose? {
+            val map = value as? Map<*, *> ?: return null
+            val cx = (map["cx"] as? Number)?.toDouble() ?: return null
+            val cy = (map["cy"] as? Number)?.toDouble() ?: return null
+            val rx = (map["rx"] as? Number)?.toDouble() ?: return null
+            val ry = (map["ry"] as? Number)?.toDouble() ?: return null
+            return FacePose(cx, cy, rx, ry)
+        }
+    }
+}
+
 /** A Selective tool control point (mirrors the web/Expo stack schema). */
 data class SelectivePoint(
     val id: String = newEntityId(),

@@ -395,29 +395,31 @@ object ToolShaders {
      * The LUT is built on the CPU (Spline.monotoneHermite + CurvePresets) and passed
      * as a separate texture. The shader just samples it.
      * Uniform: uLutTex (sampler2D) — but in AGSL we use uniform shader for the LUT.
-     * Since the LUT is a 1D texture, we pass it as an auxiliary shader input.
+     * The LUT is a 256×1 bitmap bound via BitmapShader, whose eval coordinates are
+     * bitmap pixels: texel centre for input c is `c * 255 + 0.5`.
      */
     object Curves {
         const val SHADER_KEY = "tool:curves"
 
         const val EXTRA_UNIFORMS = """
         uniform shader uLutTex;
+        uniform float uHasLut;
         """
 
         const val EXTRA_FUNCTIONS = ""
 
         const val BODY = """
-        vec3 c = clamp(base.rgb, 0.0, 1.0);
-        // Sample 256-entry LUT at texel centers: (x * 255 + 0.5) / 256
-        float uR = (c.r * 255.0 + 0.5) / 256.0;
-        float uG = (c.g * 255.0 + 0.5) / 256.0;
-        float uB = (c.b * 255.0 + 0.5) / 256.0;
+        if (uHasLut < 0.5) {
+            edited = base;
+        } else {
+            vec3 c = clamp(base.rgb, 0.0, 1.0);
+            // 256×1 BitmapShader is sampled in bitmap pixels, not normalized UVs.
+            float r = uLutTex.eval(float2(c.r * 255.0 + 0.5, 0.5)).r;
+            float g = uLutTex.eval(float2(c.g * 255.0 + 0.5, 0.5)).g;
+            float b = uLutTex.eval(float2(c.b * 255.0 + 0.5, 0.5)).b;
 
-        float r = uLutTex.eval(float2(uR, 0.5)).r;
-        float g = uLutTex.eval(float2(uG, 0.5)).g;
-        float b = uLutTex.eval(float2(uB, 0.5)).b;
-
-        edited = float4(r, g, b, base.a);
+            edited = float4(r, g, b, base.a);
+        }
         """
 
         fun bindUniforms(writer: UniformSink, params: JsonMap, ctx: ToolRenderContext, lutShader: Shader) {

@@ -11,8 +11,8 @@ import app.softseed.editor.engine.model.num
  * turned into framework calls. Uniforms are mutated in place on cached
  * `RuntimeShader` instances so scrubbing never allocates new GPU programs.
  */
-class UniformWriter(val shader: RuntimeShader) {
-    fun float(name: String, value: Float) {
+class UniformWriter(val shader: RuntimeShader) : UniformSink {
+    override fun float(name: String, value: Float) {
         shader.setFloatUniform(name, value)
     }
 
@@ -20,27 +20,27 @@ class UniformWriter(val shader: RuntimeShader) {
         shader.setFloatUniform(name, value.toFloat())
     }
 
-    fun vec2(name: String, x: Float, y: Float) {
+    override fun vec2(name: String, x: Float, y: Float) {
         shader.setFloatUniform(name, x, y)
     }
 
-    fun vec3(name: String, x: Float, y: Float, z: Float) {
+    override fun vec3(name: String, x: Float, y: Float, z: Float) {
         shader.setFloatUniform(name, x, y, z)
     }
 
-    fun vec4(name: String, x: Float, y: Float, z: Float, w: Float) {
+    override fun vec4(name: String, x: Float, y: Float, z: Float, w: Float) {
         shader.setFloatUniform(name, x, y, z, w)
     }
 
-    fun int(name: String, value: Int) {
+    override fun int(name: String, value: Int) {
         shader.setIntUniform(name, value)
     }
 
-    fun floats(name: String, values: FloatArray) {
+    override fun floats(name: String, values: FloatArray) {
         shader.setFloatUniform(name, values)
     }
 
-    fun input(name: String, input: Shader) {
+    override fun input(name: String, input: Shader) {
         shader.setInputShader(name, input)
     }
 }

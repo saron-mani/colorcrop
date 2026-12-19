@@ -313,11 +313,12 @@ class ToolShadersBatchATest {
         assertBalanced("curves", source)
         assertHasUniforms(source, commonUniforms + listOf(
             "uniform shader uLutTex;",
+            "uniform float uHasLut;",
         ))
-        assertTrue(source.contains("(c.r * 255.0 + 0.5) / 256.0"))
-        assertTrue(source.contains("uLutTex.eval(float2(uR, 0.5)).r"))
-        assertTrue(source.contains("uLutTex.eval(float2(uG, 0.5)).g"))
-        assertTrue(source.contains("uLutTex.eval(float2(uB, 0.5)).b"))
+        assertTrue(source.contains("if (uHasLut < 0.5)"))
+        assertTrue(source.contains("uLutTex.eval(float2(c.r * 255.0 + 0.5, 0.5)).r"))
+        assertTrue(source.contains("uLutTex.eval(float2(c.g * 255.0 + 0.5, 0.5)).g"))
+        assertTrue(source.contains("uLutTex.eval(float2(c.b * 255.0 + 0.5, 0.5)).b"))
     }
 
     @Test
