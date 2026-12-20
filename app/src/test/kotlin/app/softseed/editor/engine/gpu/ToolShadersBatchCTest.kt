@@ -94,6 +94,11 @@ class ToolShadersBatchCTest {
         assertTrue(source.contains("float4 sampleBicubicSrc(float2 uv, float2 texSize)"))
         assertTrue(source.contains("float cubicWeight(float f, int idx)"))
         assertTrue(source.contains("uTex.eval(sampleUv * texSize)"))
+        // The render target is the crop output; node content is stretched to
+        // uSize, so the bicubic source sample must use uSize (uSrcSize stays
+        // only for the straightened rotation aspect).
+        assertTrue(source.contains("edited = sampleBicubicSrc(srcTopDown, uSize);"))
+        assertFalse(source.contains("sampleBicubicSrc(srcTopDown, uSrcSize)"))
 
         val w = ToolShadersBatchCTest.recording()
         spec("crop").bindUniforms(w.sink, mapOf(
@@ -154,13 +159,18 @@ class ToolShadersBatchCTest {
         val source = spec("expand").assemble()
         assertNoGlslOnly("expand", source); assertBalanced("expand", source)
         assertHasUniforms(source, commonUniforms + listOf(
-            "uniform vec2 uSrcSize;", "uniform vec4 uInnerBounds;",
+            "uniform vec4 uInnerBounds;",
             "uniform int uFillMode;", "uniform vec3 uSolidColor;",
         ))
         assertHasHelpers(source, commonHelpers)
         assertTrue(source.contains("uInnerBounds.xy"))
         assertTrue(source.contains("uFillMode == 2"))
         assertTrue(source.contains("uFillMode == 1"))
+        // Node content is stretched to uSize; the inner rect maps into it with
+        // uSize coordinates.
+        assertTrue(source.contains("clamp(rel, float2(0.0), float2(1.0)) * uSize"))
+        assertTrue(source.contains("uTex.eval(m * uSize)"))
+        assertFalse(source.contains("uSrcSize"))
 
         val outCtx = ToolRenderContext(width = 1100, height = 600, inputWidth = 1000, inputHeight = 500)
         val w = ToolShadersBatchCTest.recording()
@@ -168,8 +178,7 @@ class ToolShadersBatchCTest {
             "top" to 10.0, "right" to 5.0, "bottom" to 10.0, "left" to 5.0,
             "fillMode" to "solid", "solidColor" to "#336699",
         ), outCtx, 0f)
-        assertEquals(1000f, w.sink.vec2s["uSrcSize"]!![0], 1e-6f)
-        assertEquals(500f, w.sink.vec2s["uSrcSize"]!![1], 1e-6f)
+        assertFalse(w.sink.vec2s.containsKey("uSrcSize"))
         assertEquals(50f / 1100f, w.sink.vec4s["uInnerBounds"]!![0], 1e-5f)
         assertEquals(50f / 600f, w.sink.vec4s["uInnerBounds"]!![1], 1e-5f)
         assertEquals(1000f / 1100f, w.sink.vec4s["uInnerBounds"]!![2], 1e-5f)
@@ -377,7 +386,7 @@ class ToolShadersBatchCTest {
             "uniform shader uSecondTex;", "uniform float2 uSecondSize;",
             "uniform shader uSecondMask;", "uniform float2 uSecondMaskSize;",
             "uniform float uHasSecond;", "uniform float uHasMask;",
-            "uniform float uMaskInverted;", "uniform float uAspectBase;",
+            "uniform float uSecondMaskInverted;", "uniform float uAspectBase;",
             "uniform float uAspectSecond;", "uniform int uBlendMode;",
             "uniform float uOpacity;", "uniform vec2 uTranslate;",
             "uniform float uScale;", "uniform float uRotation;",
@@ -413,7 +422,7 @@ class ToolShadersBatchCTest {
         ), ctx(), 0f)
         assertEquals(1f, w2.sink.floats["uHasSecond"]!!, 1e-6f)
         assertEquals(1f, w2.sink.floats["uHasMask"]!!, 1e-6f)
-        assertEquals(1f, w2.sink.floats["uMaskInverted"]!!, 1e-6f)
+        assertEquals(1f, w2.sink.floats["uSecondMaskInverted"]!!, 1e-6f)
         assertEquals(1.5f, w2.sink.floats["uAspectSecond"]!!, 1e-6f)
         assertEquals(3, w2.sink.ints["uBlendMode"]!!)
         assertEquals(0.7f, w2.sink.floats["uOpacity"]!!, 1e-6f)

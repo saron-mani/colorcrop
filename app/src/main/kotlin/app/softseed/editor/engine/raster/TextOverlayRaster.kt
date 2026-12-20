@@ -60,15 +60,28 @@ object TextOverlayRaster {
     private const val FONT_CAVEAT = "Caveat"
     private const val FONT_BEBAS = "Bebas Neue"
 
-    fun render(width: Int, height: Int, params: TextParams): Bitmap {
+    fun render(
+        width: Int,
+        height: Int,
+        params: TextParams,
+        layoutWidth: Int = width,
+        layoutHeight: Int = height,
+        originX: Int = 0,
+        originY: Int = 0,
+    ): Bitmap {
         val w = max(1, width)
         val h = max(1, height)
+        val layoutW = max(1, layoutWidth)
+        val layoutH = max(1, layoutHeight)
         val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val content = params.text.trim()
         if (content.isEmpty()) return bitmap
 
         val canvas = Canvas(bitmap)
-        val baseSize = max(16f, min(w, h) * 0.095f * (params.scale.toFloat() / 100f))
+        // Text pixels use the 1:1 pixel scale of the layout frame; on a tile
+        // crop the bitmap is only translated by -origin so the text keeps its
+        // full-frame position and size across tiles.
+        val baseSize = max(16f, min(layoutW, layoutH) * 0.095f * (params.scale.toFloat() / 100f))
         val face = typefaceFor(params.font)
         val textColor = parseColor(params.colorHex, Color.WHITE)
 
@@ -84,7 +97,7 @@ object TextOverlayRaster {
         val maxW = lines.maxOf { fill.measureText(it) }
 
         canvas.save()
-        canvas.translate((params.x * w).toFloat(), (params.y * h).toFloat())
+        canvas.translate((params.x * layoutW - originX).toFloat(), (params.y * layoutH - originY).toFloat())
         canvas.rotate(params.rotationDeg.toFloat())
 
         if (params.style == 2 || params.style == 4) {
@@ -130,8 +143,23 @@ object TextOverlayRaster {
         return bitmap
     }
 
-    fun renderJson(width: Int, height: Int, params: JsonMap): Bitmap =
-        render(width, height, TextParams.fromJson(params))
+    fun renderJson(
+        width: Int,
+        height: Int,
+        params: JsonMap,
+        layoutWidth: Int = width,
+        layoutHeight: Int = height,
+        originX: Int = 0,
+        originY: Int = 0,
+    ): Bitmap = render(
+        width,
+        height,
+        TextParams.fromJson(params),
+        layoutWidth = layoutWidth,
+        layoutHeight = layoutHeight,
+        originX = originX,
+        originY = originY,
+    )
 
     /** Maps the five canonical web fonts to the closest Android family. */
     fun typefaceFor(font: String): Typeface {

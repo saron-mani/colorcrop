@@ -477,14 +477,14 @@ class ToolShadersBatchATest {
             "uniform vec4 uTileBounds;",
             "uniform int uStyle;",
             "uniform float uGrain;",
-            "uniform float uSize;",
+            "uniform float uGrainSize;",
             "uniform float uStyleStrength;",
             "uniform float uFrameSeed;",
         ))
         assertTrue(source.contains("applyFilmStyle"))
         assertTrue(source.contains("style == 0"))
         // Last style (7) uses `} else {` in the shader, not explicit check
-        assertTrue(source.contains("mix(1.2, 0.28, uSize)"))
+        assertTrue(source.contains("mix(1.2, 0.28, uGrainSize)"))
         assertTrue(source.contains("valueNoise(gCoord)"))
         assertTrue(source.contains("hash12(floor(gCoord * 1.37))"))
         assertTrue(source.contains("smoothstep(0.02, 0.25, l)"))
@@ -501,7 +501,7 @@ class ToolShadersBatchATest {
 
         assertEquals(0, writer.ints["uStyle"]!!)
         assertEquals(0.3f, writer.floats["uGrain"]!!, 1e-6f) // 30/100
-        assertEquals(0.35f, writer.floats["uSize"]!!, 1e-6f) // 35/100
+        assertEquals(0.35f, writer.floats["uGrainSize"]!!, 1e-6f) // 35/100
         assertEquals(0.65f, writer.floats["uStyleStrength"]!!, 1e-6f) // 65/100
         assertEquals(2.5f, writer.floats["uFrameSeed"]!!, 1e-6f)
     }

@@ -118,7 +118,7 @@ object ToolShadersBatchC {
             srcTopDown = float2(1.0 - rotUv.y, rotUv.x);
         }
 
-        edited = sampleBicubicSrc(srcTopDown, uSrcSize);
+        edited = sampleBicubicSrc(srcTopDown, uSize);
         """
 
         fun bindUniforms(writer: UniformSink, params: JsonMap, ctx: ToolRenderContext) {
@@ -194,7 +194,6 @@ object ToolShadersBatchC {
         const val SHADER_KEY = "tool:expand"
 
         const val EXTRA_UNIFORMS = """
-        uniform vec2 uSrcSize;
         uniform vec4 uInnerBounds; // leftFrac, topFrac, widthFrac, heightFrac in output top-down space
         uniform int uFillMode;     // 0=smart(clamped), 1=mirror, 2=solid
         uniform vec3 uSolidColor;
@@ -206,16 +205,16 @@ object ToolShadersBatchC {
         vec2 rel = (uv - uInnerBounds.xy) / max(uInnerBounds.zw, float2(1e-4));
 
         if (rel.x >= 0.0 && rel.x <= 1.0 && rel.y >= 0.0 && rel.y <= 1.0) {
-            edited = float4(uTex.eval(clamp(rel, float2(0.0), float2(1.0)) * uSrcSize));
+            edited = float4(uTex.eval(clamp(rel, float2(0.0), float2(1.0)) * uSize));
         } else if (uFillMode == 2) {
             edited = float4(uSolidColor, 1.0);
         } else if (uFillMode == 1) {
             vec2 m = mirrorUv(rel);
-            edited = float4(uTex.eval(m * uSrcSize));
+            edited = float4(uTex.eval(m * uSize));
         } else {
             // Smart fallback when the on-device smart-fill bitmap is not ready.
             vec2 c = clamp(rel, float2(0.0), float2(1.0));
-            edited = float4(uTex.eval(c * uSrcSize));
+            edited = float4(uTex.eval(c * uSize));
         }
         """
 
@@ -232,7 +231,6 @@ object ToolShadersBatchC {
             val pads = pads(params, ctx.inputWidth, ctx.inputHeight)
             val outW = max(1, ctx.width)
             val outH = max(1, ctx.height)
-            writer.vec2("uSrcSize", ctx.iw, ctx.ih)
             writer.vec4(
                 "uInnerBounds",
                 pads.left.toFloat() / outW,
@@ -560,7 +558,7 @@ object ToolShadersBatchC {
         uniform float2 uSecondMaskSize;
         uniform float uHasSecond;
         uniform float uHasMask;
-        uniform float uMaskInverted;
+        uniform float uSecondMaskInverted;
         uniform float uAspectBase;
         uniform float uAspectSecond;
         uniform int uBlendMode;   // 0=Normal, 1=Lighten, 2=Darken, 3=Add, 4=Subtract, 5=Overlay, 6=Screen
@@ -613,7 +611,7 @@ object ToolShadersBatchC {
                     float m = float(uSecondMask.eval(
                         clamp(uv, float2(0.0), float2(1.0)) * max(uSecondMaskSize, float2(1.0))
                     ).a);
-                    maskAlpha = uMaskInverted > 0.5 ? (1.0 - m) : m;
+                    maskAlpha = uSecondMaskInverted > 0.5 ? (1.0 - m) : m;
                 }
                 edited = float4(
                     mix(base.rgb, blended, uOpacity * clamp(second.a, 0.0, 1.0) * maskAlpha),
@@ -629,7 +627,7 @@ object ToolShadersBatchC {
             val hasMask = params.mapList("maskStrokes").isNotEmpty() || params.bool("hasMask", false)
             writer.float("uHasSecond", if (hasSecond) 1f else 0f)
             writer.float("uHasMask", if (hasMask) 1f else 0f)
-            writer.float("uMaskInverted", if (params.bool("maskInverted", false)) 1f else 0f)
+            writer.float("uSecondMaskInverted", if (params.bool("maskInverted", false)) 1f else 0f)
             writer.float("uAspectBase", ctx.aspect)
             writer.float("uAspectSecond", max(0.01, params.num("secondAspect", 1.0)).toFloat())
             writer.int("uBlendMode", CanonicalSpecs.doubleExposureBlendIndex(params.str("blendMode", "screen")))

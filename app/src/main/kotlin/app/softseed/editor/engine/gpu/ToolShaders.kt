@@ -613,7 +613,7 @@ object ToolShaders {
         uniform vec4 uTileBounds;
         uniform int uStyle;            // 0..7
         uniform float uGrain;          // 0..1
-        uniform float uSize;           // 0.1..1
+        uniform float uGrainSize;      // 0.1..1
         uniform float uStyleStrength;  // 0..1
         uniform float uFrameSeed;      // per-frame noise offset
         """
@@ -667,7 +667,7 @@ object ToolShaders {
         if (uGrain > 1e-4) {
             vec2 gUv = uTileBounds.xy + uv * uTileBounds.zw;
             vec2 px = gUv * uFullSize;
-            float scale = mix(1.2, 0.28, uSize);
+            float scale = mix(1.2, 0.28, uGrainSize);
             vec2 gCoord = px * scale + uFrameSeed * 19.19;
             // Two-octave organic silver-halide grain
             float n1 = valueNoise(gCoord);
@@ -689,7 +689,7 @@ object ToolShaders {
             writer.vec4("uTileBounds", ctx.tileBounds()[0], ctx.tileBounds()[1], ctx.tileBounds()[2], ctx.tileBounds()[3])
             writer.int("uStyle", params.num("style", 0.0).toInt())
             writer.float("uGrain", params.num("grain", 30.0).toFloat() / 100.0f)
-            writer.float("uSize", params.num("size", 35.0).toFloat() / 100.0f)
+            writer.float("uGrainSize", params.num("size", 35.0).toFloat() / 100.0f)
             writer.float("uStyleStrength", params.num("styleStrength", 65.0).toFloat() / 100.0f)
             writer.float("uFrameSeed", frameSeed)
         }

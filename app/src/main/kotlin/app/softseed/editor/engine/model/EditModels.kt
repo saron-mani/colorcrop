@@ -60,7 +60,19 @@ data class BrushStroke(
     val flow: Double,
     val hardness: Double,
     val eraser: Boolean,
-)
+) {
+    companion object {
+        fun fromJson(map: Map<*, *>): BrushStroke = BrushStroke(
+            points = (map["points"] as? List<*>)?.map { it as Map<*, *> }
+                ?.map { Point2D((it["x"] as? Number)?.toDouble() ?: 0.0, (it["y"] as? Number)?.toDouble() ?: 0.0) }
+                ?: emptyList(),
+            size = (map["size"] as? Number)?.toDouble() ?: 0.0,
+            flow = (map["flow"] as? Number)?.toDouble() ?: 0.0,
+            hardness = (map["hardness"] as? Number)?.toDouble() ?: 0.0,
+            eraser = (map["eraser"] as? Boolean) ?: false,
+        )
+    }
+}
 
 /** Optional per-layer painted mask (web-compatible schema). */
 data class LayerMask(
