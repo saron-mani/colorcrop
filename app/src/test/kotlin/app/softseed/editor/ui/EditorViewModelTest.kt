@@ -8,12 +8,19 @@ import app.softseed.editor.engine.gpu.PreviewRequest
 import app.softseed.editor.engine.io.ImageSource
 import app.softseed.editor.engine.io.SamplePhoto
 import app.softseed.editor.engine.io.SamplePhotos
+import app.softseed.editor.engine.math.CropMath
+import app.softseed.editor.engine.math.SizeI
+import app.softseed.editor.engine.model.CanonicalSpecs
 import app.softseed.editor.engine.model.EditLayer
 import app.softseed.editor.engine.model.EditState
 import app.softseed.editor.engine.model.QuickLooks
 import app.softseed.editor.engine.model.ToolCatalog
 import app.softseed.editor.engine.model.TestFixtures
+import app.softseed.editor.engine.model.CurvePoint
+import app.softseed.editor.engine.model.SelectivePoint
+import app.softseed.editor.engine.model.bool
 import app.softseed.editor.engine.model.num
+import app.softseed.editor.engine.model.str
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -703,5 +710,243 @@ class EditorViewModelTest {
     assertNull(vm.uiState.value.previewError)
     assertNotNull(vm.uiState.value.preview)
     assertEquals(640, vm.uiState.value.preview?.width)
+  }
+
+  // ------------------------------------------------------------------
+  // P4.3: Dial / gesture math
+  // ------------------------------------------------------------------
+
+  @Test
+  fun dialScrub_appliesMagneticSnapAndUpdatesDraft() = runEditorTest { env ->
+    val vm = env.vm
+    vm.loadSample(SamplePhotos.PORTRAIT)
+    advanceUntilIdle()
+    assertTrue(vm.openTool("tuneImage"))
+    advanceUntilIdle()
+
+    // Scrub brightness from 0 by +100 units worth of delta (width=1000 -> span/1000 per px)
+    vm.scrubActiveParamBy(dxPx = 250f, canvasWidthPx = 1000f)
+    advanceUntilIdle()
+    assertEquals(50.0, vm.uiState.value.activeTool!!.params.num("brightness"), 0.0)
+
+    // Scrub back past default (0): magnetic snap pulls to 0
+    vm.scrubActiveParamBy(dxPx = -260f, canvasWidthPx = 1000f)
+    advanceUntilIdle()
+    assertEquals(0.0, vm.uiState.value.activeTool!!.params.num("brightness"), 0.0)
+    assertNull(vm.uiState.value.hudMessage) // HUD cleared after 800 ms (test dispatcher advances)
+  }
+
+  @Test
+  fun paramCycle_wrapsAroundAndOpensMenu() = runEditorTest { env ->
+    val vm = env.vm
+    vm.loadSample(SamplePhotos.PORTRAIT)
+    advanceUntilIdle()
+    assertTrue(vm.openTool("tuneImage"))
+    advanceUntilIdle()
+
+    val spec = env.vm.catalog.requireTool("tuneImage")
+    val count = spec.params.size
+
+    vm.cycleActiveParam(1)
+    advanceUntilIdle()
+    assertEquals(1, vm.uiState.value.activeParamIndex)
+    assertTrue(vm.uiState.value.showParamMenu)
+
+    // Full cycle returns to the same index
+    val before = vm.uiState.value.activeParamIndex
+    vm.cycleActiveParam(count)
+    advanceUntilIdle()
+    assertEquals(before, vm.uiState.value.activeParamIndex)
+
+    // Negative steps wrap backwards
+    vm.cycleActiveParam(-1)
+    advanceUntilIdle()
+    assertEquals((before - 1 + count) % count, vm.uiState.value.activeParamIndex)
+  }
+
+  // ------------------------------------------------------------------
+  // P4.4: Color band sync
+  // ------------------------------------------------------------------
+
+  @Test
+  fun colorBand_selectsBandAndStoresPerBandValues() = runEditorTest { env ->
+    val vm = env.vm
+    vm.loadSample(SamplePhotos.PORTRAIT)
+    advanceUntilIdle()
+    assertTrue(vm.openTool("color"))
+    advanceUntilIdle()
+
+    vm.setColorBand(3) // 120° (green)
+    assertEquals(3, vm.uiState.value.activeColorBand)
+
+    vm.setColorBandValue("sat", 42.0)
+    advanceUntilIdle()
+    val sats = vm.uiState.value.activeTool!!.params["sats"] as? List<*>
+    assertNotNull(sats)
+    assertEquals(42.0, (sats!![3] as? Number)!!.toDouble(), 0.0)
+
+    // Out-of-range band is clamped
+    vm.setColorBand(99)
+    assertEquals(CanonicalSpecs.COLOR_BAND_COUNT - 1, vm.uiState.value.activeColorBand)
+  }
+
+  // ------------------------------------------------------------------
+  // P4.4: Selective points (max 8, add/move/delete)
+  // ------------------------------------------------------------------
+
+  @Test
+  fun selectivePoints_add_move_delete_respectMax() = runEditorTest { env ->
+    val vm = env.vm
+    vm.loadSample(SamplePhotos.PORTRAIT)
+    advanceUntilIdle()
+    assertTrue(vm.openTool("selective"))
+    advanceUntilIdle()
+
+    // Add 8 points
+    repeat(CanonicalSpecs.SELECTIVE_MAX_POINTS) { i ->
+      vm.addSelectivePoint(x = 0.1f + i * 0.1f, y = 0.5f)
+      advanceUntilIdle()
+    }
+    val points = vm.uiState.value.activeTool!!.params["points"] as? List<*>
+    assertEquals(CanonicalSpecs.SELECTIVE_MAX_POINTS, points!!.size)
+
+    // 9th point is rejected
+    vm.addSelectivePoint(x = 0.9f, y = 0.9f)
+    advanceUntilIdle()
+    assertEquals(CanonicalSpecs.SELECTIVE_MAX_POINTS, (vm.uiState.value.activeTool!!.params["points"] as? List<*>)!!.size)
+
+    // Move point 0
+    val point0 = points[0] as? SelectivePoint ?: error("point not a SelectivePoint")
+    val id0 = point0.id
+    vm.moveSelectivePoint(pointId = id0, dx = 0.1f, dy = 0.0f)
+    advanceUntilIdle()
+    val moved = (vm.uiState.value.activeTool!!.params["points"] as? List<*>)!!
+    val moved0 = moved[0] as? SelectivePoint
+    assertEquals(0.2, moved0!!.x, 0.001)
+
+    // Delete point 0
+    vm.deleteSelectivePoint(0)
+    advanceUntilIdle()
+    assertEquals(CanonicalSpecs.SELECTIVE_MAX_POINTS - 1, (vm.uiState.value.activeTool!!.params["points"] as? List<*>)!!.size)
+  }
+
+  // ------------------------------------------------------------------
+  // P4.4: Crop ratios / rotate 90 / flip
+  // ------------------------------------------------------------------
+
+  @Test
+  fun cropAspect_rotateAndFlip_updateParams() = runEditorTest { env ->
+    val vm = env.vm
+    vm.loadSample(SamplePhotos.PORTRAIT)
+    advanceUntilIdle()
+    assertTrue(vm.openTool("crop"))
+    advanceUntilIdle()
+
+    vm.setCropAspect("1:1")
+    advanceUntilIdle()
+    assertEquals("1:1", vm.uiState.value.activeTool!!.params.str("aspect"))
+
+    vm.rotateCrop90()
+    advanceUntilIdle()
+    assertEquals(1.0, vm.uiState.value.activeTool!!.params.num("rotate90"), 0.0)
+    vm.rotateCrop90()
+    advanceUntilIdle()
+    assertEquals(2.0, vm.uiState.value.activeTool!!.params.num("rotate90"), 0.0)
+
+    vm.flipCrop(horizontal = true, vertical = false)
+    advanceUntilIdle()
+    assertTrue(vm.uiState.value.activeTool!!.params.bool("flipH"))
+    assertFalse(vm.uiState.value.activeTool!!.params.bool("flipV"))
+
+    // CropMath helpers are pure
+    assertEquals(SizeI(3000, 4000), CropMath.rotatedSize(4000, 3000, 1))
+    assertEquals(SizeI(4000, 3000), CropMath.rotatedSize(4000, 3000, 2))
+  }
+
+  // ------------------------------------------------------------------
+  // P4.4: Curves presets
+  // ------------------------------------------------------------------
+
+  @Test
+  fun curvesPreset_appliesAllFourChannelArrays() = runEditorTest { env ->
+    val vm = env.vm
+    vm.loadSample(SamplePhotos.PORTRAIT)
+    advanceUntilIdle()
+    assertTrue(vm.openTool("curves"))
+    advanceUntilIdle()
+
+    vm.setCurvesPreset(4) // Warm Film
+    advanceUntilIdle()
+    assertEquals(4.0, vm.uiState.value.activeTool!!.params.num("preset"), 0.0)
+    assertEquals("rgb", vm.uiState.value.curvesChannel)
+
+    val rgbPoints = vm.uiState.value.activeTool!!.params["rgbPoints"] as? List<*>
+    assertNotNull(rgbPoints)
+    assertTrue(rgbPoints!!.isNotEmpty())
+
+    // Channel tab switch
+    vm.setCurvesChannel("r")
+    advanceUntilIdle()
+    assertEquals("r", vm.uiState.value.curvesChannel)
+
+    // Move selected point
+    vm.selectCurvesPoint(1)
+    vm.moveCurvesPoint(x = 0.3, y = 0.7)
+    advanceUntilIdle()
+    val rPoints = vm.uiState.value.activeTool!!.params["rPoints"] as? List<*>
+    val point1 = rPoints!![1] as? CurvePoint
+    assertEquals(0.3, point1!!.x, 0.001)
+    assertEquals(0.7, point1!!.y, 0.001)
+  }
+
+  // ------------------------------------------------------------------
+  // P4.4: Double exposure second image + blend mode
+  // ------------------------------------------------------------------
+
+  @Test
+  fun doubleExposure_secondImageAndBlendMode() = runEditorTest { env ->
+    val vm = env.vm
+    vm.loadSample(SamplePhotos.PORTRAIT)
+    advanceUntilIdle()
+    assertTrue(vm.openTool("doubleExposure"))
+    advanceUntilIdle()
+
+    vm.setSecondImageRef("content://media/external/images/123")
+    advanceUntilIdle()
+    assertEquals("content://media/external/images/123", vm.uiState.value.secondImageRef)
+    assertEquals("content://media/external/images/123", vm.uiState.value.activeTool!!.params.str("secondImageDataUrl"))
+
+    vm.setBlendMode("overlay")
+    advanceUntilIdle()
+    assertEquals("overlay", vm.uiState.value.activeTool!!.params.str("blendMode"))
+
+    // Invalid blend mode is ignored
+    vm.setBlendMode("not_a_mode")
+    advanceUntilIdle()
+    assertEquals("overlay", vm.uiState.value.activeTool!!.params.str("blendMode"))
+  }
+
+  // ------------------------------------------------------------------
+  // P4.4: Lens blur / vignette focus ring
+  // ------------------------------------------------------------------
+
+  @Test
+  fun focusRing_movesCenterClamped() = runEditorTest { env ->
+    val vm = env.vm
+    vm.loadSample(SamplePhotos.PORTRAIT)
+    advanceUntilIdle()
+    assertTrue(vm.openTool("lensBlur"))
+    advanceUntilIdle()
+
+    vm.moveFocusRing(dx = 0.3f, dy = -0.2f)
+    advanceUntilIdle()
+    assertEquals(0.8, vm.uiState.value.activeTool!!.params.num("centerX"), 0.001)
+    assertEquals(0.3, vm.uiState.value.activeTool!!.params.num("centerY"), 0.001)
+
+    // Clamped to 0.05..0.95
+    vm.moveFocusRing(dx = 1.0f, dy = 1.0f)
+    advanceUntilIdle()
+    assertEquals(0.95, vm.uiState.value.activeTool!!.params.num("centerX"), 0.001)
+    assertEquals(0.95, vm.uiState.value.activeTool!!.params.num("centerY"), 0.001)
   }
 }

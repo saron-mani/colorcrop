@@ -87,6 +87,36 @@ data class EditorUiState(
   /** Tool id → display name, loaded once from `tools.json`. */
   val toolNames: Map<String, String> = emptyMap(),
   val previewError: String? = null,
+  // -- P4.3 Active-tool presentation state --
+  /** Whether the floating parameter list menu is visible on the stage. */
+  val showParamMenu: Boolean = false,
+  /** Index of the parameter currently being scrubbed/cycled in the active tool. */
+  val activeParamIndex: Int = 0,
+  /** 800 ms floating HUD pill text (param name + live value), null when hidden. */
+  val hudMessage: String? = null,
+  /** Monotonic counter bumped whenever [hudMessage] is (re)shown, used for expiry. */
+  val hudToken: Long = 0L,
+  // -- P4.4 Tool-specific option state --
+  /** `color` tool: the selected hue band (0..7). */
+  val activeColorBand: Int = 0,
+  /** `colorGrade` tool: selected wheel zone (shadows/midtones/highlights). */
+  val colorGradeZone: String = "shadows",
+  /** `curves` tool: selected channel tab (rgb/r/g/b). */
+  val curvesChannel: String = "rgb",
+  /** `curves` tool: index of the selected spline point, or -1 when none. */
+  val curvesSelectedPoint: Int = -1,
+  /** `selective` tool: whether taps add a new point (true) or move the current one. */
+  val selectiveAddMode: Boolean = true,
+  /** `selective` tool: show the red mask overlay while dragging. */
+  val showSelectiveMask: Boolean = false,
+  /** `selective` tool: loupe position in image UV while dragging a point, null when idle. */
+  val loupePosition: Pair<Float, Float>? = null,
+  /** `doubleExposure` tool: whether the second-image picker is busy. */
+  val busyPickingSecondImage: Boolean = false,
+  /** `doubleExposure` tool: chosen second image reference (asset path or URI string). */
+  val secondImageRef: String? = null,
+  /** `brush` tool: live stroke capture counter (bumped per stroke point batch). */
+  val strokeCaptureTick: Int = 0,
 ) {
   val hasPhoto: Boolean get() = photo != null
   val isComparingOriginal: Boolean get() = edit.compareOriginal

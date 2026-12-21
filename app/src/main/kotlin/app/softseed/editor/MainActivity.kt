@@ -41,6 +41,11 @@ class MainActivity : ComponentActivity() {
         ) { uri ->
           if (uri != null) viewModel.openUri(uri)
         }
+        val secondImagePicker = rememberLauncherForActivityResult(
+          contract = ActivityResultContracts.PickVisualMedia(),
+        ) { uri ->
+          if (uri != null) viewModel.setSecondImageRef(uri.toString())
+        }
         BackHandler(enabled = state.canHandleBack) {
           viewModel.handleBack()
         }
@@ -55,6 +60,11 @@ class MainActivity : ComponentActivity() {
             catalog = viewModel.catalog,
             onOpenPhoto = {
               picker.launch(
+                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+              )
+            },
+            onPickSecondImage = {
+              secondImagePicker.launch(
                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
               )
             },

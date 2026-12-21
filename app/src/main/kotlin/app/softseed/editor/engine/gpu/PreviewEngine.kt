@@ -70,6 +70,7 @@ interface PreviewEngine {
 class HardwarePreviewEngine(
     private val renderer: StackRenderer = StackRenderer(),
     private val idleLongEdge: Int = PreviewResolution.IDLE_LONG_EDGE,
+    private val provider: StackRenderer.AuxProvider = StackRenderer.DefaultAuxProvider(),
 ) : PreviewEngine {
 
     private val paint: Paint by lazy { Paint(Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG) }
@@ -140,6 +141,7 @@ class HardwarePreviewEngine(
 
     override fun close() {
         renderer.close()
+        provider.close()
         scaledShader = null
         scaledSource?.let { if (!it.isRecycled) it.recycle() }
         scaledSource = null
@@ -236,6 +238,7 @@ class HardwarePreviewEngine(
                         stage = stage,
                         auxFrame = AuxFrame.identity(stage.outputWidth, stage.outputHeight),
                         softwareInput = softwareInput,
+                        provider = provider,
                         dither = if (isLast) dither else null,
                     )
                 } catch (t: Throwable) {
