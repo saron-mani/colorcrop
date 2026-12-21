@@ -316,6 +316,17 @@ data class EditState(
         return copy(history = history.push(layers + added), activeTool = null)
     }
 
+    /**
+     * Appends cloned look layers (built-in quick looks or a pasted stack) as one
+     * undoable history entry. Ids are regenerated so applying the same look
+     * twice never collides.
+     */
+    fun applyLookLayers(lookLayers: List<EditLayer>): EditState {
+        if (lookLayers.isEmpty()) return this
+        val added = cloneLayers(lookLayers).map { it.copy(id = createLayerId()) }
+        return copy(history = history.push(layers + added), activeTool = null)
+    }
+
     companion object {
         const val DRAFT_LAYER_ID = "__draft__"
     }

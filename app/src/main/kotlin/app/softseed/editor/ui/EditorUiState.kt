@@ -1,0 +1,121 @@
+package app.softseed.editor.ui
+
+import app.softseed.editor.engine.export.ExportFormat
+import app.softseed.editor.engine.gpu.PreviewFrame
+import app.softseed.editor.engine.io.DecodedImage
+import app.softseed.editor.engine.io.ImageSource
+import app.softseed.editor.engine.model.ActiveToolDraft
+import app.softseed.editor.engine.model.EditLayer
+import app.softseed.editor.engine.model.EditState
+import app.softseed.editor.engine.model.SavedLook
+
+/** The three single-screen modes from `MIGRATION_SPEC.md` §2. */
+enum class EditorMode { EMPTY, IDLE, ACTIVE_TOOL }
+
+/** Idle bottom tab state: the Styles strip is shown only on the Styles tab. */
+enum class BottomTab { STYLES, TOOLS }
+
+/** Modal surfaces drawn over the editor (scrim tap closes). */
+sealed interface EditorSheet {
+  data object Tools : EditorSheet
+  data object Stack : EditorSheet
+  data object Export : EditorSheet
+  data object SaveLook : EditorSheet
+}
+
+/** Export sheet lifecycle (wired to `ExportService` in P4.5). */
+sealed interface ExportUiState {
+  data object Idle : ExportUiState
+  data class Progress(val message: String) : ExportUiState
+  data class Success(val message: String) : ExportUiState
+  data class Error(val message: String) : ExportUiState
+}
+
+/**
+ * The currently open photo. Keeps the source handle for full-resolution export
+ * and the decoded preview dimensions for layout, but never the preview bitmap
+ * itself (that lives in the ViewModel and is handed to the render engine).
+ */
+data class LoadedPhoto(
+  val source: ImageSource,
+  val displayName: String,
+  /** Full-resolution oriented dimensions of the original (export target). */
+  val sourceWidth: Int,
+  val sourceHeight: Int,
+  /** Decoded preview bitmap dimensions (preview render input). */
+  val previewWidth: Int,
+  val previewHeight: Int,
+  val sampleId: String? = null,
+) {
+  val isSample: Boolean get() = sampleId != null
+
+  companion object {
+    fun fromDecoded(decoded: DecodedImage): LoadedPhoto = LoadedPhoto(
+      source = decoded.source,
+      displayName = decoded.displayName,
+      sourceWidth = decoded.sourceWidth,
+      sourceHeight = decoded.sourceHeight,
+      previewWidth = decoded.bitmap.width,
+      previewHeight = decoded.bitmap.height,
+      sampleId = decoded.sampleId,
+    )
+  }
+}
+
+/**
+ * Immutable editor screen state. [edit] holds the shared history/draft model;
+ * everything else is presentation-only (sheets, compare, zoom-independent
+ * split position, export progress, preview frame).
+ */
+data class EditorUiState(
+  val photo: LoadedPhoto? = null,
+  /** Bumped on every photo load so the renderer re-runs even for the same source. */
+  val sourceVersion: Long = 0L,
+  val loadingPhoto: Boolean = false,
+  val photoError: String? = null,
+  val edit: EditState = EditState(),
+  val sheet: EditorSheet? = null,
+  val bottomTab: BottomTab = BottomTab.STYLES,
+  val splitCompareEnabled: Boolean = false,
+  /** Divider position in fitted-canvas UV, kept inside a grabbable range. */
+  val splitCompareX: Float = DEFAULT_SPLIT_X,
+  val isScrubbing: Boolean = false,
+  val preview: PreviewFrame? = null,
+  val export: ExportUiState = ExportUiState.Idle,
+  val exportFormat: ExportFormat.Format = ExportFormat.DEFAULT_FORMAT,
+  val exportQuality: Int = ExportFormat.DEFAULT_QUALITY,
+  /** Tool id → display name, loaded once from `tools.json`. */
+  val toolNames: Map<String, String> = emptyMap(),
+  val previewError: String? = null,
+) {
+  val hasPhoto: Boolean get() = photo != null
+  val isComparingOriginal: Boolean get() = edit.compareOriginal
+  val layers: List<EditLayer> get() = edit.layers
+  val activeTool: ActiveToolDraft? get() = edit.activeTool
+  val customLooks: List<SavedLook> get() = edit.customLooks
+  val canUndo: Boolean get() = edit.canUndo
+  val canRedo: Boolean get() = edit.canRedo
+
+  val mode: EditorMode
+    get() = when {
+      photo == null -> EditorMode.EMPTY
+      edit.activeTool != null -> EditorMode.ACTIVE_TOOL
+      else -> EditorMode.IDLE
+    }
+
+  /** Divider in output UV, or null when split compare is off or no photo is open. */
+  val splitX: Double?
+    get() = if (splitCompareEnabled && photo != null) splitCompareX.toDouble() else null
+
+  /** Back gesture has something to dismiss (sheet or active tool). */
+  val canHandleBack: Boolean
+    get() = sheet != null || edit.activeTool != null
+
+  fun toolName(toolId: String): String = toolNames[toolId] ?: toolId
+
+  companion object {
+    const val DEFAULT_SPLIT_X = 0.5f
+    const val SPLIT_MIN = 0.02f
+    const val SPLIT_MAX = 0.98f
+  }
+}

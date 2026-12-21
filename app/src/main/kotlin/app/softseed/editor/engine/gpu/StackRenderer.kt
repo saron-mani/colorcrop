@@ -153,12 +153,14 @@ class StackRenderer(
             AgslUtilityPasses.OUTPUT_DITHER.source
         }
         val dw = UniformWriter(ditherShader)
-        dw.input("uOrigTex", fallback)
-        dw.float("uSplitX", -1f)
+        // Split compare samples the original (left of `uSplitX`); without a
+        // split the pass never touches `uOrigTex`.
+        dw.input("uOrigTex", dither.origShader ?: fallback)
+        dw.float("uSplitX", if (dither.origShader != null) dither.splitX else -1f)
         val w = max(1, dither.outputWidth).toFloat()
         val h = max(1, dither.outputHeight).toFloat()
         dw.vec2("uSize", w, h)
-        dw.vec2("uOrigSize", w, h)
+        dw.vec2("uOrigSize", max(1, dither.origWidth).toFloat(), max(1, dither.origHeight).toFloat())
         dw.vec2("uOutputSize", w, h)
         dw.vec2("uTileOrigin", dither.tileOriginX.toFloat(), dither.tileOriginY.toFloat())
         dw.vec2("uFullSize", max(1, dither.fullWidth).toFloat(), max(1, dither.fullHeight).toFloat())
@@ -277,6 +279,13 @@ class StackRenderer(
         val tileOriginY: Int = 0,
         val fullWidth: Int = outputWidth,
         val fullHeight: Int = outputHeight,
+        /** Split-compare divider in output UV (0..1); negative disables it. */
+        val splitX: Float = -1f,
+        /** Original bitmap shader sampled left of [splitX]; null disables split compare. */
+        val origShader: Shader? = null,
+        /** Original bitmap pixel dimensions used to map output UV onto [origShader]. */
+        val origWidth: Int = outputWidth,
+        val origHeight: Int = outputHeight,
     )
 
     /**
