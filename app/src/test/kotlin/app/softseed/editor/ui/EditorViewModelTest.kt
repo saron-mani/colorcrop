@@ -31,6 +31,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -948,5 +949,116 @@ class EditorViewModelTest {
     advanceUntilIdle()
     assertEquals(0.95, vm.uiState.value.activeTool!!.params.num("centerX"), 0.001)
     assertEquals(0.95, vm.uiState.value.activeTool!!.params.num("centerY"), 0.001)
+  }
+
+  // ------------------------------------------------------------------
+  // P4.5: Stack copy / paste
+  // ------------------------------------------------------------------
+
+  @Test
+  fun stackCopyPaste_roundTrip_preservesLayers() = runEditorTest { env ->
+    val vm = env.vm
+    vm.loadSample(SamplePhotos.PORTRAIT)
+    advanceUntilIdle()
+
+    // Apply a look to create layers
+    assertTrue(vm.applyQuickLook("Pop"))
+    advanceUntilIdle()
+    val originalLayers = vm.uiState.value.layers
+    assertEquals(2, originalLayers.size)
+
+    // Copy stack
+    val json = vm.copyStack()
+    assertTrue(json.contains("\"app\":\"softseed\""))
+    assertTrue(json.contains("\"version\":1"))
+    assertTrue(json.contains("\"tool\":\"tuneImage\""))
+    assertTrue(json.contains("\"tool\":\"details\""))
+
+    // Clear and paste
+    vm.undo()
+    vm.undo()
+    advanceUntilIdle()
+    assertTrue(vm.uiState.value.layers.isEmpty())
+
+    assertTrue(vm.pasteStack(json))
+    advanceUntilIdle()
+    val restored = vm.uiState.value.layers
+    assertEquals(2, restored.size)
+    assertEquals(listOf("tuneImage", "details"), restored.map { it.tool })
+    // IDs are regenerated on paste
+    assertNotEquals(originalLayers.map { it.id }, restored.map { it.id })
+  }
+
+  @Test
+  fun stackPaste_invalidJson_returnsFalse() = runEditorTest { env ->
+    val vm = env.vm
+    vm.loadSample(SamplePhotos.PORTRAIT)
+    advanceUntilIdle()
+
+    assertFalse(vm.pasteStack("not json"))
+    assertFalse(vm.pasteStack("{\"app\":\"wrong\",\"version\":1,\"layers\":[]}"))
+    assertFalse(vm.pasteStack("{\"app\":\"softseed\",\"version\":99,\"layers\":[]}"))
+    assertFalse(vm.pasteStack("{\"app\":\"softseed\",\"version\":1,\"layers\":[]}"))
+    assertFalse(vm.pasteStack(""))
+    assertFalse(vm.pasteStack("null"))
+
+    // No layers were added
+    assertTrue(vm.uiState.value.layers.isEmpty())
+  }
+
+  @Test
+  fun stackCopyPaste_requiresPhoto() = runEditorTest { env ->
+    val vm = env.vm
+    // No photo loaded: copyStack returns serialized empty stack, pasteStack returns false
+    val json = vm.copyStack()
+    assertTrue(json.contains("\"app\":\"softseed\""))
+    assertTrue(json.contains("\"version\":1"))
+    assertFalse(vm.pasteStack("{\"app\":\"softseed\",\"version\":1,\"layers\":[]}"))
+  }
+
+  // ------------------------------------------------------------------
+  // P4.5: Export format / quality state transitions
+  // ------------------------------------------------------------------
+
+  @Test
+  fun exportFormatPng_hidesQualityChips() = runEditorTest { env ->
+    val vm = env.vm
+    vm.loadSample(SamplePhotos.PORTRAIT)
+    advanceUntilIdle()
+
+    assertEquals(ExportFormat.Format.JPEG, vm.uiState.value.exportFormat)
+    assertEquals(92, vm.uiState.value.exportQuality)
+
+    // Switch to PNG - quality should be ignored (effective 100)
+    vm.setExportFormat(ExportFormat.Format.PNG)
+    advanceUntilIdle()
+    assertEquals(ExportFormat.Format.PNG, vm.uiState.value.exportFormat)
+    // PNG is lossless; effective quality is forced to 100
+    assertEquals(100, ExportFormat.effectiveQuality(ExportFormat.Format.PNG, vm.uiState.value.exportQuality))
+
+    // Switch back to JPEG
+    vm.setExportFormat(ExportFormat.Format.JPEG)
+    advanceUntilIdle()
+    assertEquals(ExportFormat.Format.JPEG, vm.uiState.value.exportFormat)
+  }
+
+  @Test
+  fun exportQuality_coercedToValidRange() = runEditorTest { env ->
+    val vm = env.vm
+    vm.loadSample(SamplePhotos.PORTRAIT)
+    advanceUntilIdle()
+
+    vm.setExportQuality(100)
+    advanceUntilIdle()
+    assertEquals(100, vm.uiState.value.exportQuality)
+
+    vm.setExportQuality(80)
+    advanceUntilIdle()
+    assertEquals(80, vm.uiState.value.exportQuality)
+
+    // Effective quality for non-PNG formats coerces to [80, 100]
+    assertEquals(80, ExportFormat.effectiveQuality(ExportFormat.Format.JPEG, 10))
+    assertEquals(100, ExportFormat.effectiveQuality(ExportFormat.Format.JPEG, 200))
+    assertEquals(92, ExportFormat.effectiveQuality(ExportFormat.Format.JPEG, 92))
   }
 }

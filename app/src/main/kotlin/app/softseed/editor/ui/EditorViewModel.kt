@@ -22,6 +22,7 @@ import app.softseed.editor.engine.model.CurvePresets
 import app.softseed.editor.engine.model.EditState
 import app.softseed.editor.engine.model.Point2D
 import app.softseed.editor.engine.model.QuickLooks
+import app.softseed.editor.engine.model.StackSerializer
 import app.softseed.editor.engine.model.SavedLook
 import app.softseed.editor.engine.model.SelectivePoint
 import app.softseed.editor.engine.model.ToolCatalog
@@ -469,6 +470,26 @@ class EditorViewModel(
     updateState(render = true) { s ->
       s.copy(sheet = null, edit = s.edit.applyLookLayers(lookLayers))
     }
+  }
+
+  // ------------------------------------------------------------------
+  // P4.5: Stack copy / paste (canonical softseed JSON via StackSerializer)
+  // ------------------------------------------------------------------
+
+  /** Serializes the committed stack to the canonical `app:"softseed", version:1` JSON. */
+  fun copyStack(): String = StackSerializer.serialize(_uiState.value.edit.layers)
+
+  /**
+   * Deserializes [json] and appends it as an undoable history entry.
+   * Returns false when the payload is invalid, empty, or has no photo open.
+   */
+  fun pasteStack(json: String): Boolean {
+    val state = _uiState.value
+    if (state.photo == null) return false
+    val layers = StackSerializer.deserialize(json) ?: return false
+    if (layers.isEmpty()) return false
+    applyLookLayers(layers)
+    return true
   }
 
   /** Saves the committed stack as a custom look; returns true when stored. */

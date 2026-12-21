@@ -1,22 +1,19 @@
 ﻿## Current Handoff State
-- **Last Updated:** 2026-12-21 (P4.3 + P4.4 complete)
-- **Active Phase:** Phase 4 in progress (P4.1-P4.4 done); next P4.5 finish sheets
-- **Next Exact Task ID:** P4.5 FINISH SHEETS (Tools search, Stack copy/paste + Original row, Export finish)
-- **Last Verified Command & Result:** `.\gradlew.bat :app:testDebugUnitTest --console=plain` -> BUILD SUCCESSFUL, 252 tests 0 failed (244 original + 8 new P4); `.\gradlew.bat :app:assembleDebug --console=plain` -> BUILD SUCCESSFUL
-- **Git HEAD:** P4.1-P4.2 commit on top of `cb5817d`; P4.3+P4.4 changes uncommitted (EditorViewModel P4.3/P4.4 handlers + AuxProvider, EditorScreen DialSlider/option strips/action bar/gestures, MainActivity second picker, PreviewEngine AuxProvider threading, EditorViewModelTest 8 new P4 tests)
-- **P4.3 ACTIVE TOOL UI & gestures — DONE:**
-  - Active Tool top bar: #38BDF8 dot + tool name + eye/undo/redo/split-compare (existing EditorTopBar)
-  - DialSlider: 41-tick ruler, 38 dp height, 3 px #F5B800 accent fill bar (accentSoft), thumb, default-value triangle, tabular value in #F5B800 when ≠ default, magnetic snap via `param.snap()`, isScrubbing true on drag/false on release
-  - Canvas gestures: vertical drag > 12 px cycles params (wraps `round(dy/36)`) + opens showParamMenu; horizontal drag ≥ 8 px scrubs active param (`dx/max(220,w)`) + shows 800 ms HUD pill (#2E2E2E border)
-  - Action bar: Cancel ✕, param list, Auto wand (tuneImage/whiteBalance), Add (selective), Reset, Apply ✓
-- **P4.4 HIDDEN-PARAM CONTROLS & STAGE OVERLAYS — DONE:**
-  - Option chips: grainyFilm 0..7, vintage 0..11, hdrScape 0..4, frames 0..5, retrolux 0..7, drama 0..5, noir 0..5, grunge 0..5, blackAndWhite 6 filters, color 8 hue bands, colorGrade 3 wheels, curves 7 presets + RGB/R/G/B channels, perspective 4 fillModes, expand 3 fillModes, brush 4 modes + eraser/showMask, healing undo/clear, text 5 fonts + 5 styles, doubleExposure 7 blend modes + second-image picker
-  - Stage overlays wired: lensBlur/vignette focus ring center clamped 0.05..0.95, selective max-8 points + loupe, crop aspect/rotate90/flip, brush/healing stroke tick, text position
-  - ViewModel handlers: setColorBand/setColorBandValue, setColorGradeZone/dragColorGradeZone, setCurvesChannel/setCurvesPreset/selectCurvesPoint/moveCurvesPoint, setSelectiveAddMode/toggleSelectiveMask/addSelectivePoint/moveSelectivePoint/deleteSelectivePoint, setCropAspect/rotateCrop90/flipCrop, setBrushMode/toggleBrushEraser/toggleBrushShowMask, healingUndoLastStroke/healingClearStrokes, setTextParam/setTextPosition, setSecondImageRef/setBlendMode/setBusyPickingSecondImage, moveFocusRing
-- **P4.5 (next):** Tools sheet search, Stack sheet copy/paste + Original row, Export sheet finish
-- **Known Bugs / Open Blockers:** Runtime Android behaviour of `HardwareRenderer`/`RenderNode`/`ImageReader`/`Bitmap.wrapHardwareBuffer`, AGSL compilation, MediaStore save, EXIF write and FileProvider share cannot be exercised by local JVM tests; verify on the OPPO A74 5G in P5 (including 48 MP heap peak). Tiled geometry-prefix fallback is PROXY downscaled when source/prefix exceeds `maxSafe` (documented approximation). Haptic tick on snap-to-default not yet implemented (needs Android Vibrator/HapticFeedback in UI layer). Split compare draws the original mapped directly to output UV, so geometry tools show a stretched original on the left; verify visual acceptability in P5. `gemini.md` remains untracked by user choice.
+- **Last Updated:** 2026-12-21 (P4.5 + P4.6 complete)
+- **Active Phase:** Phase 4 complete (P4.1-P4.6 done); next P5.1 device audit
+- **Next Exact Task ID:** P5.1 DEVICE AUDIT (HardwareRenderer/ImageReader/AGSL/WEBP EXIF/MediaStore/FileProvider verification on OPPO A74 5G)
+- **Last Verified Command & Result:** `.\gradlew.bat :app:testDebugUnitTest --console=plain` -> BUILD SUCCESSFUL, 260 tests 0 failed (252 previous + 8 new P4.5); `.\gradlew.bat :app:assembleDebug --console=plain` -> BUILD SUCCESSFUL
+- **Git HEAD:** adb1312 (P4.3+P4.4); P4.5+P4.6 changes uncommitted (EditorSheets search+copy/paste+Original row, EditorViewModel stack copy/paste, EditorScreen stage overlays for all tools, EditorViewModelTest 8 new P4.5 tests)
+- **P4.3 ACTIVE TOOL UI & gestures — DONE:** DialSlider, canvas gestures, action bar, HUD pill
+- **P4.4 HIDDEN-PARAM CONTROLS & STAGE OVERLAYS — DONE:** Option chips for all 33 tools, ViewModel handlers for all hidden params
+- **P4.5 FINISH SHEETS — DONE:**
+  - ToolsSheet: live search bar filtering by tool name/ID, 4-column grid of all 33 tools
+  - StackSheet: Copy Stack (clipboard JSON via StackSerializer), Paste Stack (validate + apply), Original row (layer 0), undo/redo, Save as Look
+  - ExportSheet: format/quality chips, PNG hides quality, progress/success/error feedback (was already complete)
+- **P4.6 STAGE OVERLAY AUDIT — DONE:** ActiveToolOverlay renders on canvas for lensBlur/vignette focus ring, selective points (max 8) + loupe, crop box + rule-of-thirds + corner handles, brush/healing strokes, text position handle, curves spline graph
+- **Tests:** 8 new P4.5 tests (stack copy/paste round-trip, invalid JSON, no-photo guard, PNG hides quality, quality coercion)
+- **Known Bugs / Open Blockers:** Runtime Android behaviour of `HardwareRenderer`/`RenderNode`/`ImageReader`/`Bitmap.wrapHardwareBuffer`, AGSL compilation, MediaStore save, EXIF write and FileProvider share cannot be exercised by local JVM tests; verify on the OPPO A74 5G in P5 (including 48 MP heap peak). Tiled geometry-prefix fallback is PROXY downscaled when source/prefix exceeds `maxSafe` (documented approximation). Haptic tick on snap-to-default not yet implemented. Split compare draws the original mapped directly to output UV. `gemini.md` remains untracked by user choice.
 - **Next AI Instructions:**
-  - Read PROGRESS.md, AGENTS.md, MIGRATION_SPEC.md (§4/§5 tool catalog, §10 gestures), ui/EditorViewModel.kt, ui/EditorScreen.kt, ui/EditorSheets.kt.
-  - P4.5: add Tools sheet search, Stack sheet copy/paste stack JSON + Original row, finish Export sheet.
-  - Then P4.6 verify, tracker, commit, stop daemon.
-  - Phase 5 device audit: HardwareRenderer/ImageReader/AGSL/WEBP EXIF/MediaStore/FileProvider verification and 12-48 MP export memory checks.
+  - Read PROGRESS.md, AGENTS.md, MIGRATION_SPEC.md (§8 import, §9 export), ui/EditorViewModel.kt, ui/EditorScreen.kt, ui/EditorSheets.kt.
+  - Phase 5 device audit: verify on OPPO A74 5G (HardwareRenderer, ImageReader, AGSL shaders, WEBP EXIF, MediaStore save, FileProvider share, 12-48 MP export memory).
+  - No more code changes needed for Phase 4 — it is complete.

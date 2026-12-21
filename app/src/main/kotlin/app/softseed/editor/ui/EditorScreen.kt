@@ -80,16 +80,22 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import app.softseed.editor.engine.io.ImageLoader
 import app.softseed.editor.engine.io.SamplePhoto
 import app.softseed.editor.engine.io.SamplePhotos
+import app.softseed.editor.engine.model.BrushStroke
 import app.softseed.editor.engine.model.CanonicalSpecs
+import app.softseed.editor.engine.model.CurvePoint
 import app.softseed.editor.engine.model.CurvePresets
+import app.softseed.editor.engine.model.EditLayer
 import app.softseed.editor.engine.model.JsonMap
 import app.softseed.editor.engine.model.QuickLooks
+import app.softseed.editor.engine.model.SelectivePoint
 import app.softseed.editor.engine.model.ToolCatalog
 import app.softseed.editor.engine.model.bool
 import app.softseed.editor.engine.model.intOr
+import app.softseed.editor.engine.model.num
 import app.softseed.editor.engine.model.str
 import app.softseed.editor.ui.theme.SsAccent
 import app.softseed.editor.ui.theme.SsBg
@@ -109,6 +115,11 @@ import app.softseed.editor.ui.theme.SsDanger
 import app.softseed.editor.ui.theme.SsDialBg
 import app.softseed.editor.ui.theme.SsDimens
 import app.softseed.editor.ui.theme.SsHudBg
+import app.softseed.editor.ui.theme.SsLoupeBg
+import app.softseed.editor.ui.theme.SsLoupeBorder
+import app.softseed.editor.ui.theme.SsLoupeCross
+import app.softseed.editor.ui.theme.SsPointBg
+import app.softseed.editor.ui.theme.SsSelectPoint
 import app.softseed.editor.ui.theme.SsSuccess
 import app.softseed.editor.ui.theme.SsSuccessBg
 import app.softseed.editor.ui.theme.SsSurface
@@ -131,6 +142,7 @@ import app.softseed.editor.ui.theme.SsType
 import app.softseed.editor.ui.theme.ToolIcon
 import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.min
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -891,9 +903,292 @@ private fun ZoomableCanvas(
           )
         }
       }
+
+      // Tool-specific stage overlays (rendered on top of the preview image).
+      state.activeTool?.let { activeTool ->
+        ActiveToolOverlay(
+          tool = activeTool,
+          state = state,
+          viewModel = viewModel,
+          canvasWidth = width,
+          canvasHeight = height,
+          density = LocalDensity.current,
+        )
+      }
     }
   }
 }
+
+/**
+ * Renders interactive stage overlays for the active tool.
+ * Coordinates are in normalized image UV (0..1) mapped to canvas pixels.
+ */
+@Composable
+private fun ActiveToolOverlay(
+  tool: app.softseed.editor.engine.model.ActiveToolDraft,
+  state: EditorUiState,
+  viewModel: EditorViewModel,
+  canvasWidth: Dp,
+  canvasHeight: Dp,
+  density: androidx.compose.ui.unit.Density,
+) {
+  val toolId = tool.tool
+  val params = tool.params
+  val widthPx = with(density) { canvasWidth.toPx() }
+  val heightPx = with(density) { canvasHeight.toPx() }
+
+  /** Map normalized UV (0..1) to canvas pixel offset. */
+  fun uvToPx(u: Double, v: Double): Offset =
+    Offset((u * widthPx).toFloat(), (v * heightPx).toFloat())
+
+  Canvas(modifier = Modifier.fillMaxSize()) {
+    when (toolId) {
+      "lensBlur", "vignette" -> {
+        val cx = params.num("centerX", 0.5).toFloat()
+        val cy = params.num("centerY", 0.5).toFloat()
+        val radius = when (toolId) {
+          "lensBlur" -> params.num("radius", 28.0) / 100.0 * 0.5
+          else -> params.num("roundness", 50.0) / 100.0 * 0.5 + 0.1
+        }.coerceIn(0.05, 0.5).toFloat()
+        val center = uvToPx(cx.toDouble(), cy.toDouble())
+        drawCircle(
+          color = SsAccent.copy(alpha = 0.3f),
+          center = center,
+          radius = (radius + 0.02f) * min(widthPx, heightPx),
+        )
+        drawCircle(
+          color = SsAccent.copy(alpha = 0.1f),
+          center = center,
+          radius = (radius - 0.02f).coerceIn(0f, 0.5f) * min(widthPx, heightPx),
+        )
+        drawCircle(
+          color = SsAccent,
+          center = center,
+          radius = 6f,
+        )
+      }
+      "selective" -> {
+        val points = (params["points"] as? List<SelectivePoint>) ?: emptyList()
+        val activePointId = params.intOr("activePoint")
+        points.forEachIndexed { index: Int, point: SelectivePoint ->
+          val isActive = index == activePointId
+          val pos = uvToPx(point.x, point.y)
+          drawCircle(
+            color = if (isActive) SsSelectPoint else SsPointBg,
+            center = pos,
+            radius = 14f,
+          )
+          drawCircle(
+            color = if (isActive) SsAccent else SsTextPrimary,
+            center = pos,
+            radius = 16f,
+          )
+          drawCircle(
+            color = if (isActive) SsSelectPoint else SsPointBg,
+            center = pos,
+            radius = 12f,
+          )
+          drawCircle(
+            color = SsBg,
+            center = pos,
+            radius = 3f,
+          )
+        }
+        state.loupePosition?.let { (lx, ly) ->
+          val loupePos = uvToPx(lx.toDouble(), ly.toDouble())
+          drawCircle(
+            color = SsLoupeBg.copy(alpha = 0.3f),
+            center = loupePos,
+            radius = 62f,
+          )
+          drawCircle(
+            color = SsLoupeBg.copy(alpha = 0.1f),
+            center = loupePos,
+            radius = 58f,
+          )
+          drawCircle(
+            color = SsLoupeBorder,
+            center = loupePos,
+            radius = 2f,
+          )
+        }
+      }
+      "crop" -> {
+        val left = params.num("left", 0.0).toFloat()
+        val top = params.num("top", 0.0).toFloat()
+        val right = params.num("right", 1.0).toFloat()
+        val bottom = params.num("bottom", 1.0).toFloat()
+        val rectLeft = left * widthPx
+        val rectTop = top * heightPx
+        val rectRight = right * widthPx
+        val rectBottom = bottom * heightPx
+        drawLine(
+          color = SsAccent.copy(alpha = 0.6f),
+          start = Offset(rectLeft, rectTop),
+          end = Offset(rectRight, rectTop),
+          strokeWidth = 2f,
+        )
+        drawLine(
+          color = SsAccent.copy(alpha = 0.6f),
+          start = Offset(rectRight, rectTop),
+          end = Offset(rectRight, rectBottom),
+          strokeWidth = 2f,
+        )
+        drawLine(
+          color = SsAccent.copy(alpha = 0.6f),
+          start = Offset(rectRight, rectBottom),
+          end = Offset(rectLeft, rectBottom),
+          strokeWidth = 2f,
+        )
+        drawLine(
+          color = SsAccent.copy(alpha = 0.6f),
+          start = Offset(rectLeft, rectBottom),
+          end = Offset(rectLeft, rectTop),
+          strokeWidth = 2f,
+        )
+        (1..2).forEach { i ->
+          val x = left + (right - left) * i / 3.0f
+          val y = top + (bottom - top) * i / 3.0f
+          drawLine(
+            color = SsAccent.copy(alpha = 0.5f),
+            start = Offset(x * widthPx, rectTop),
+            end = Offset(x * widthPx, rectBottom),
+            strokeWidth = 1f,
+          )
+          drawLine(
+            color = SsAccent.copy(alpha = 0.5f),
+            start = Offset(rectLeft, y * heightPx),
+            end = Offset(rectRight, y * heightPx),
+            strokeWidth = 1f,
+          )
+        }
+        val handleSize = 12f
+        listOf(
+          Offset(rectLeft, rectTop),
+          Offset(rectRight - handleSize, rectTop),
+          Offset(rectLeft, rectBottom - handleSize),
+          Offset(rectRight - handleSize, rectBottom - handleSize),
+        ).forEach { corner ->
+          drawRect(
+            color = SsAccent,
+            topLeft = corner,
+            size = androidx.compose.ui.geometry.Size(handleSize, handleSize),
+          )
+        }
+      }
+      "brush", "healing" -> {
+        val strokes = (params["strokes"] as? List<BrushStroke>) ?: emptyList()
+        strokes.forEach { stroke: BrushStroke ->
+          if (stroke.points.isNotEmpty()) {
+            val path = androidx.compose.ui.graphics.Path()
+            stroke.points.forEachIndexed { i: Int, p: app.softseed.editor.engine.model.Point2D ->
+              val pos = uvToPx(p.x, p.y)
+              if (i == 0) path.moveTo(pos.x, pos.y) else path.lineTo(pos.x, pos.y)
+            }
+            stroke.points.forEachIndexed { i: Int, p: app.softseed.editor.engine.model.Point2D ->
+              if (i > 0) {
+                val prevPos = uvToPx(stroke.points[i - 1].x, stroke.points[i - 1].y)
+                val currPos = uvToPx(p.x, p.y)
+                drawLine(
+                  color = if (stroke.eraser) SsDanger else SsSelectPoint,
+                  start = prevPos,
+                  end = currPos,
+                  strokeWidth = (stroke.size * 100).toFloat().coerceIn(2f, 40f),
+                )
+              }
+            }
+          }
+        }
+      }
+      "text" -> {
+        val x = params.num("x", 0.5).toFloat()
+        val y = params.num("y", 0.5).toFloat()
+        val pos = uvToPx(x.toDouble(), y.toDouble())
+        drawCircle(
+          color = SsAccent,
+          center = pos,
+          radius = 8f,
+        )
+        drawCircle(
+          color = SsBg.copy(alpha = 0.5f),
+          center = pos,
+          radius = 10f,
+        )
+      }
+      "curves" -> {
+        val channel = state.curvesChannel
+        val key = when (channel) {
+          "r" -> "rPoints"
+          "g" -> "gPoints"
+          "b" -> "bPoints"
+          else -> "rgbPoints"
+        }
+        val points = (params[key] as? List<CurvePoint>) ?: emptyList()
+        if (points.size >= 2) {
+          val graphWidth = widthPx * 0.6f
+          val graphHeight = heightPx * 0.3f
+          val graphX = (widthPx - graphWidth) / 2f
+          val graphY = heightPx * 0.1f
+          drawLine(
+            color = SsBorderSoft,
+            start = Offset(graphX, graphY),
+            end = Offset(graphX + graphWidth, graphY),
+            strokeWidth = 1f,
+          )
+          drawLine(
+            color = SsBorderSoft,
+            start = Offset(graphX + graphWidth, graphY),
+            end = Offset(graphX + graphWidth, graphY + graphHeight),
+            strokeWidth = 1f,
+          )
+          drawLine(
+            color = SsBorderSoft,
+            start = Offset(graphX + graphWidth, graphY + graphHeight),
+            end = Offset(graphX, graphY + graphHeight),
+            strokeWidth = 1f,
+          )
+          drawLine(
+            color = SsBorderSoft,
+            start = Offset(graphX, graphY + graphHeight),
+            end = Offset(graphX, graphY),
+            strokeWidth = 1f,
+          )
+          // Draw curve as line segments between points
+          points.forEachIndexed { i: Int, p: CurvePoint ->
+            if (i > 0) {
+              val prev = points[i - 1]
+              val p1x = graphX + (prev.x.toFloat() * graphWidth)
+              val p1y = graphY + graphHeight - (prev.y.toFloat() * graphHeight)
+              val p2x = graphX + (p.x.toFloat() * graphWidth)
+              val p2y = graphY + graphHeight - (p.y.toFloat() * graphHeight)
+              drawLine(
+                color = SsAccent,
+                start = Offset(p1x, p1y),
+                end = Offset(p2x, p2y),
+                strokeWidth = 2f,
+              )
+            }
+          }
+          val selectedIdx = state.curvesSelectedPoint
+          if (selectedIdx >= 0 && selectedIdx < points.size) {
+            val p = points[selectedIdx]
+            val spx = graphX + (p.x.toFloat() * graphWidth)
+            val spy = graphY + graphHeight - (p.y.toFloat() * graphHeight)
+            drawCircle(
+              color = SsAccent,
+              center = Offset(spx, spy),
+              radius = 6f,
+            )
+          }
+        }
+      }
+    }
+  }
+}
+
+/** Distance between two offsets. */
+private fun distance(a: Offset, b: Offset): Float =
+  kotlin.math.sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y)).toFloat()
 
 @Composable
 private fun LoadingHud(modifier: Modifier = Modifier) {

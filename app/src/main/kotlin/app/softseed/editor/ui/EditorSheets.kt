@@ -34,6 +34,7 @@ import androidx.compose.material.icons.automirrored.outlined.Redo
 import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Edit
@@ -53,6 +54,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -71,9 +76,12 @@ import app.softseed.editor.ui.theme.SsDanger
 import app.softseed.editor.ui.theme.SsDimens
 import app.softseed.editor.ui.theme.SsScrimDialog
 import app.softseed.editor.ui.theme.SsScrimExport
+import app.softseed.editor.ui.theme.SsBorderClose
 import app.softseed.editor.ui.theme.SsScrimTools
 import app.softseed.editor.ui.theme.SsSuccess
+import app.softseed.editor.ui.theme.SsSuccessBg
 import app.softseed.editor.ui.theme.SsSurface
+import app.softseed.editor.ui.theme.SsSurfaceClose
 import app.softseed.editor.ui.theme.SsSurfaceCard
 import app.softseed.editor.ui.theme.SsSurfaceChip
 import app.softseed.editor.ui.theme.SsSurfaceIcon
@@ -201,6 +209,7 @@ private fun ToolsSheet(
   viewModel: EditorViewModel,
 ) {
   var category by remember { mutableStateOf("ALL") }
+  var searchQuery by remember { mutableStateOf("") }
   BottomSheet(modifier = Modifier.fillMaxHeight(SsDimens.SheetMaxHeightFraction)) {
     SheetHeader(title = "Tools", onClose = viewModel::closeSheet)
     val tabs = listOf("ALL", "REFINE", "FIX", "STYLE")
@@ -234,8 +243,62 @@ private fun ToolsSheet(
       }
     }
     Spacer(modifier = Modifier.height(SsDimens.SheetFilterPaddingBottom))
-    val tools = remember(catalog, category) {
-      if (category == "ALL") catalog.tools else catalog.toolsInCategory(category)
+    // Live search bar filtering by tool name or id.
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = SsDimens.SheetFilterPaddingH, vertical = SsDimens.Space4),
+    ) {
+      BasicTextField(
+        value = searchQuery,
+        onValueChange = { searchQuery = it },
+        singleLine = true,
+        textStyle = SsType.DialogInput.copy(color = SsTextPrimary),
+        cursorBrush = SolidColor(SsAccent),
+        modifier = Modifier
+          .fillMaxWidth()
+          .clip(RoundedCornerShape(SsDimens.Radius8))
+          .background(SsSurfacePromptInput)
+          .border(1.dp, SsBorderChip, RoundedCornerShape(SsDimens.Radius8))
+          .padding(horizontal = SsDimens.Space12, vertical = SsDimens.Space10),
+        decorationBox = { innerField ->
+          Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.Center,
+          ) {
+            innerField()
+            if (searchQuery.isNotEmpty()) {
+              Row(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .padding(end = SsDimens.Space8)
+                  .clickable(role = Role.Button, onClick = { searchQuery = "" }),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Icon(
+                  imageVector = Icons.Outlined.Close,
+                  contentDescription = "Clear search",
+                  tint = SsTextMuted,
+                  modifier = Modifier.size(16.dp),
+                )
+              }
+            }
+          }
+        },
+      )
+    }
+    Spacer(modifier = Modifier.height(SsDimens.SheetFilterPaddingBottom))
+    val allTools = when (category) {
+      "ALL" -> catalog.tools
+      else -> catalog.toolsInCategory(category)
+    }
+    val tools = remember(allTools, searchQuery) {
+      val q = searchQuery.lowercase()
+      if (q.isEmpty()) allTools
+      else allTools.filter { spec ->
+        spec.id.lowercase().contains(q) || spec.name.lowercase().contains(q)
+      }
     }
     LazyVerticalGrid(
       columns = GridCells.Fixed(SsDimens.ToolGridColumns),
@@ -302,6 +365,10 @@ private fun StackSheet(
   viewModel: EditorViewModel,
 ) {
   val layers = state.layers
+  var pasteFeedback by remember { mutableStateOf<String?>(null) }
+  val context = LocalContext.current
+  val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+
   BottomSheet {
     SheetHeader(title = "Edit Stack", onClose = viewModel::closeSheet)
     if (layers.isEmpty()) {
@@ -318,6 +385,20 @@ private fun StackSheet(
         )
       }
     } else {
+      // Original row — always first, newest-first order below.
+      StackLayerRow(
+        layer = EditLayer(
+          id = "__original__",
+          tool = "original",
+          params = emptyMap(),
+          enabled = true,
+        ),
+        name = "Original photo",
+        layerNumber = 0,
+        onToggle = {},
+        onEdit = {},
+        onDelete = {},
+      )
       LazyColumn(
         modifier = Modifier
           .fillMaxWidth()
@@ -362,6 +443,30 @@ private fun StackSheet(
       )
       Spacer(modifier = Modifier.weight(1f))
       if (layers.isNotEmpty()) {
+        StackIconButton(
+          icon = Icons.Outlined.ContentCopy,
+          contentDescription = "Copy stack JSON",
+          enabled = true,
+          onClick = {
+            val json = viewModel.copyStack()
+            val clip = ClipData.newPlainText("softseed-stack", json)
+            clipboard.setPrimaryClip(clip)
+            pasteFeedback = "Stack copied to clipboard"
+          },
+          tint = SsAccent,
+        )
+        StackIconButton(
+          icon = Icons.Outlined.ContentPaste,
+          contentDescription = "Paste stack JSON",
+          enabled = true,
+          onClick = {
+            val clip = clipboard.primaryClip
+            val text = clip?.getItemAt(0)?.text?.toString()
+            val ok = if (text.isNullOrBlank()) false else viewModel.pasteStack(text)
+            pasteFeedback = if (ok) "Stack pasted" else "Invalid stack JSON"
+          },
+          tint = SsAccent,
+        )
         val pill = RoundedCornerShape(SsDimens.RadiusPill)
         Box(
           modifier = Modifier
@@ -372,6 +477,28 @@ private fun StackSheet(
             .padding(horizontal = SsDimens.Space16, vertical = SsDimens.Space10),
         ) {
           Text(text = "Save as Look", style = SsType.BodyStrong, color = SsAccent)
+        }
+      }
+    }
+    pasteFeedback?.let { msg ->
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = SsDimens.Space14, vertical = SsDimens.Space8),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Box(
+          modifier = Modifier
+            .clip(RoundedCornerShape(SsDimens.RadiusPill))
+            .background(if (msg == "Stack pasted") SsSuccessBg else SsSurfaceClose)
+            .border(1.dp, if (msg == "Stack pasted") SsSuccess else SsBorderClose, RoundedCornerShape(SsDimens.RadiusPill))
+            .padding(horizontal = SsDimens.Space12, vertical = SsDimens.Space6),
+        ) {
+          Text(
+            text = msg,
+            style = SsType.BodyStrong,
+            color = if (msg == "Stack pasted") SsSuccess else SsDanger,
+          )
         }
       }
     }
