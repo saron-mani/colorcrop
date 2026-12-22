@@ -1336,8 +1336,26 @@ class EditorViewModelTest {
     assertEquals(60.0, draft.params.num("radius"), 1e-6)
     assertEquals(20.0, draft.params.num("angle"), 1e-6)
 
+    // Mode switching is exposed in the UI strip: linear uses a narrower
+    // radius/transition default, radial restores the wider defaults; invalid
+    // values and re-selecting the current mode are no-ops.
+    vm.setLensBlurMode("linear")
+    draft = vm.uiState.value.activeTool!!
+    assertEquals("linear", draft.params.str("mode", "radial"))
+    assertEquals(16.0, draft.params.num("radius"), 0.0)
+    assertEquals(28.0, draft.params.num("transition"), 0.0)
+    vm.setLensBlurMode("linear")
+    assertEquals(16.0, vm.uiState.value.activeTool!!.params.num("radius"), 0.0)
+    vm.setLensBlurMode("bogus")
+    assertEquals("linear", vm.uiState.value.activeTool!!.params.str("mode", "radial"))
+    vm.setLensBlurMode("radial")
+    draft = vm.uiState.value.activeTool!!
+    assertEquals("radial", draft.params.str("mode", "radial"))
+    assertEquals(26.0, draft.params.num("radius"), 0.0)
+    assertEquals(40.0, draft.params.num("transition"), 0.0)
+
     // Linear pinch scales radius and rotates the band angle (rounded, clamped).
-    vm.updateDraftParams(mapOf("mode" to "linear"))
+    vm.setLensBlurMode("linear")
     vm.pinchLensBlur(
       startRadiusRaw = 30.0,
       startDistPx = 100f,

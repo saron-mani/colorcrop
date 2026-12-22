@@ -1177,6 +1177,26 @@ class EditorViewModel(
     showHud("Focus  (${(nextX * 100).toInt()}, ${(nextY * 100).toInt()})")
   }
 
+  /**
+   * Switches lensBlur between `radial` and `linear` focus modes, matching the
+   * web defaults for each mode's radius and transition width.
+   */
+  fun setLensBlurMode(mode: String) {
+    val draft = _uiState.value.edit.activeTool ?: return
+    if (draft.tool != "lensBlur") return
+    if (mode != "radial" && mode != "linear") return
+    if (mode == draft.params.str("mode", "radial")) return
+    val linear = mode == "linear"
+    updateDraftParams(
+      linkedMapOf(
+        "mode" to mode,
+        "radius" to if (linear) 16.0 else 26.0,
+        "transition" to if (linear) 28.0 else 40.0,
+      ),
+    )
+    showHud(if (linear) "Linear" else "Radial")
+  }
+
   /** Sets the lensBlur focus radius (raw 5..80, stored raw like web). */
   fun setLensBlurRadius(raw: Double) {
     val draft = _uiState.value.edit.activeTool ?: return

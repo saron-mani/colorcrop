@@ -2187,6 +2187,12 @@ private fun OptionStrips(
     "color" -> ColorBandStrips(state, viewModel, params)
     "colorGrade" -> ColorGradeZoneStrips(state, viewModel, params)
     "curves" -> CurvesStrips(state, viewModel, params)
+    "lensBlur" -> FillModeStrips(
+      title = "Mode",
+      items = listOf("radial", "linear"),
+      selected = params.str("mode", "radial"),
+      onSelect = { viewModel.setLensBlurMode(it) },
+    )
     "perspective" -> FillModeStrips(
       title = "Fill mode",
       items = CanonicalSpecs.PERSPECTIVE_FILL_MODES.keys.toList(),
