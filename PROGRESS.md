@@ -1,7 +1,7 @@
 ﻿## Current Handoff State
-- **Last Updated:** 2026-12-22 (on-device QA loop; selective + lensBlur + grainyFilm verified, tuneImage next)
+- **Last Updated:** 2026-12-22 (on-device QA loop; selective + lensBlur + grainyFilm + tuneImage verified, glamourGlow next)
 - **Active Phase:** Phase 5 on-device QA & polish on OPPO A74 5G (CPH2197, API 33)
-- **Next Exact Task ID:** QA priority queue item 4 — `tuneImage` live audit on device
+- **Next Exact Task ID:** QA priority queue item 5 — `glamourGlow` live audit on device
 - **Last Verified Command & Result:** `.\gradlew.bat :app:testDebugUnitTest --console=plain` -> BUILD SUCCESSFUL; `.\gradlew.bat :app:assembleRelease --console=plain` -> BUILD SUCCESSFUL and installed on CPH2197
 - **Git HEAD:** 8bad2f7 + uncommitted QA polish (see QA log below)
 
@@ -13,7 +13,7 @@
 | 1 | selective | YES | Add up to 8 points, drag/sample/RGB loupe #F5B800, red mask on drag, per-point brightness scrub, delete point, reset, Apply, Undo/Redo; no AGSL errors |
 | 2 | lensBlur | YES | Radial + Linear mode strip (missing UI added), draggable focus ring/HUD, strength scrub, radial/linear guides, Apply + Undo/Redo; pinch covered by JVM tests (multi-touch not scriptable via adb); no AGSL errors |
 | 3 | grainyFilm | YES | 8-style horizontal strip (missing UI added), Grain scrub 30→100, Mono/Fuji renders distinct, Apply + Undo; no AGSL errors |
-| 4 | tuneImage | pending | — |
+| 4 | tuneImage | YES | Auto enhance (Brightness +6, Contrast +12, Ambiance +18, Highlights -10, Shadows +14), floating 7-param menu, Contrast scrub→100, Reset, Apply + Undo; no AGSL errors |
 | 5 | glamourGlow | pending | — |
 | 6 | whiteBalance | pending | — |
 | 7 | curves | pending | — |
@@ -26,6 +26,7 @@
 ### Decision & Bug Log
 - **Selective — missing delete-point UI (fixed):** `EditorViewModel.deleteSelectivePoint()` existed but no UI/gesture invoked it. Added a red Delete point action in the active-tool action bar when points exist, wired to the active point; Reset now also clears transient loupe/mask/menu/add-mode state. Regression assertions added in `EditorViewModelTest.selective_activePointParams_maskLoupeAndRadius_stayInSync`. Verified on device: point added, delete removes it, 8 points accepted, 9th rejected.
 - **lensBlur — missing Radial/Linear mode UI (fixed):** the shader and overlay supported both modes but `OptionStrips` had no lensBlur entry, so Linear mode was unreachable. Added the Mode chips wired to new `EditorViewModel.setLensBlurMode()`, using web radius/transition defaults (linear 16/28, radial 26/40); regression assertions added in `lensBlur_radiusAngleCenterAndPinch_stayWithinRange`. Verified on device: Radial and Linear overlays/render both visible, mode selection sticks, focus drag/HUD works, Apply + Undo/Redo verified.
+- **tuneImage — no defect found:** live audit confirmed Auto enhance populates sane deltas, floating 7-parameter menu lists all values, Contrast scrubs to 100 with live preview, Reset zeroes active value, Apply adds one layer and Undo restores the base render.
 - **grainyFilm — missing Style quick-bar (fixed):** all 8 film looks were implemented in the shader/CanonicalSpecs but not reachable in UI (`style` stayed 0). Added a horizontally scrollable Style chip strip wired to new `EditorViewModel.setGrainyFilmStyle()` and made `FillModeStrips` horizontally scrollable for 8 chips; regression test `grainyFilm_styleSelection_clampsAndUpdatesStyle`. Verified on device: Cool Fuji/Mono switch live, grain scrub to 100, Apply + Undo.
 - **Pre-existing QA work committed with this pass:** stage gestures (axis-locked 10dp slop, 280dp scrub track, vertical 44dp parameter menu), selective per-point params/sampling/mask/loupe, lensBlur guides/center/pinch, atomic Look selection/toggle with undo/redo reconciliation. JVM tests added in `StageInteractionsTest`, `SelectiveSupportTest`, `LookStackTest`, `EditorViewModelTest`, `ToolShadersBatchBTest`.
 
