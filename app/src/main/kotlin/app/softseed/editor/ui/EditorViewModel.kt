@@ -14,6 +14,7 @@ import app.softseed.editor.engine.gpu.PreviewRequest
 import app.softseed.editor.engine.io.ImageSource
 import app.softseed.editor.engine.io.SamplePhoto
 import app.softseed.editor.engine.math.CropMath
+import app.softseed.editor.engine.math.WhiteBalanceMath
 import app.softseed.editor.engine.model.ActiveToolDraft
 import app.softseed.editor.engine.model.BrushStroke
 import app.softseed.editor.engine.model.CanonicalSpecs
@@ -232,6 +233,7 @@ class EditorViewModel(
         activeLookId = null,
         activeLookLayerIds = emptySet(),
         showParamMenu = false,
+        eyedropperActive = false,
         loupePosition = null,
         showSelectiveMask = false,
         selectiveAddMode = true,
@@ -307,6 +309,7 @@ class EditorViewModel(
         sheet = null,
         isScrubbing = false,
         showParamMenu = false,
+        eyedropperActive = false,
         loupePosition = null,
         showSelectiveMask = false,
         edit = s.edit.openTool(spec.id, spec.createDefaultParams(), editingIndex = null),
@@ -324,6 +327,7 @@ class EditorViewModel(
         sheet = null,
         isScrubbing = false,
         showParamMenu = false,
+        eyedropperActive = false,
         loupePosition = null,
         showSelectiveMask = false,
         edit = s.edit.reopenLayer(index),
@@ -400,6 +404,7 @@ class EditorViewModel(
       s.copy(
         isScrubbing = false,
         showParamMenu = false,
+        eyedropperActive = false,
         loupePosition = null,
         showSelectiveMask = false,
         selectiveAddMode = true,
@@ -415,6 +420,7 @@ class EditorViewModel(
       s.copy(
         isScrubbing = false,
         showParamMenu = false,
+        eyedropperActive = false,
         loupePosition = null,
         showSelectiveMask = false,
         edit = s.edit.cancelActiveTool(),
@@ -429,6 +435,7 @@ class EditorViewModel(
       s.copy(
         isScrubbing = false,
         showParamMenu = false,
+        eyedropperActive = false,
         loupePosition = null,
         showSelectiveMask = false,
         edit = s.edit.applyActiveTool(),
@@ -545,8 +552,130 @@ class EditorViewModel(
     val state = _uiState.value
     val draft = state.edit.activeTool ?: return
     val params = QuickLooks.autoWandParams(draft.tool) ?: return
-    updateDraftParams(params)
+    updateState(render = true) { s -> s.copy(eyedropperActive = false, edit = s.edit.updateDraftParams(params)) }
     showHud("Auto-enhance applied")
+  }
+
+  // ------------------------------------------------------------------
+  // White Balance: pixel-based Auto (Gray-World) + neutral eyedropper
+  // ------------------------------------------------------------------
+
+  /** Arms/disarms the White Balance neutral eyedropper. */
+  fun toggleWhiteBalancePickMode() {
+    val state = _uiState.value
+    if (state.edit.activeTool?.tool != "whiteBalance") return
+    val on = !state.eyedropperActive
+    updateState { it.copy(eyedropperActive = on) }
+    if (on) showHud("Tap a neutral gray or white area")
+  }
+
+  /**
+   * Renders the stack before the active White Balance draft at proxy size and
+   * samples it, mirroring the web reference's `layersBefore` sampling.
+   */
+  private suspend fun renderWhiteBalanceBase(draft: ActiveToolDraft): Bitmap? {
+    val state = _uiState.value
+    val photo = state.photo ?: return null
+    val layersBefore = draft.editingIndex?.let { state.edit.layers.take(it) } ?: state.edit.layers
+    val request = PreviewRequest(
+      sourceKey = "${photo.source}#${state.sourceVersion}",
+      sourceWidth = photo.previewWidth,
+      sourceHeight = photo.previewHeight,
+      layers = layersBefore,
+      scrubbing = true,
+    )
+    return try {
+      withContext(renderDispatcher) {
+        previewEngine.render(request, sourceBitmap).bitmap
+      }
+    } catch (c: CancellationException) {
+      throw c
+    } catch (_: Throwable) {
+      null
+    }
+  }
+
+  /** Pixel-based Auto WB for the active White Balance draft (Gray-World). */
+  fun autoWhiteBalanceActiveTool() {
+    val state = _uiState.value
+    val draft = state.edit.activeTool ?: return
+    if (draft.tool != "whiteBalance") return
+    viewModelScope.launch {
+      val bitmap = renderWhiteBalanceBase(draft) ?: return@launch
+      val pixels = try {
+        val w = bitmap.width
+        val h = bitmap.height
+        if (w <= 0 || h <= 0) {
+          null
+        } else {
+          IntArray(w * h).also { bitmap.getPixels(it, 0, w, 0, 0, w, h) }
+        }
+      } catch (_: Throwable) {
+        null
+      } finally {
+        if (!bitmap.isRecycled) bitmap.recycle()
+      }
+      if (pixels != null) applyAutoWhiteBalanceFromPixels(pixels)
+    }
+  }
+
+  /** Eyedropper tap: samples the pre-draft image at (x, y) UV. */
+  fun pickWhiteBalanceAt(x: Double, y: Double) {
+    val state = _uiState.value
+    val draft = state.edit.activeTool ?: return
+    if (draft.tool != "whiteBalance" || !state.eyedropperActive) return
+    val u = x.coerceIn(0.0, 1.0)
+    val v = y.coerceIn(0.0, 1.0)
+    viewModelScope.launch {
+      val bitmap = renderWhiteBalanceBase(draft)
+      if (bitmap == null) {
+        updateState { it.copy(eyedropperActive = false) }
+        return@launch
+      }
+      val rgb = try {
+        val px = StageInteractions.pixelCoord(u, bitmap.width)
+        val py = StageInteractions.pixelCoord(v, bitmap.height)
+        StageInteractions.rgbFromArgb(bitmap.getPixel(px, py))
+      } catch (_: Throwable) {
+        null
+      } finally {
+        if (!bitmap.isRecycled) bitmap.recycle()
+      }
+      updateState { it.copy(eyedropperActive = false) }
+      if (rgb != null) applyWhiteBalanceSample(rgb.first, rgb.second, rgb.third)
+    }
+  }
+
+  /** Applies Gray-World Auto WB from ARGB pixels; JVM-testable. */
+  internal fun applyAutoWhiteBalanceFromPixels(pixels: IntArray): Boolean {
+    if (_uiState.value.edit.activeTool?.tool != "whiteBalance") return false
+    val wb = WhiteBalanceMath.computeAutoWhiteBalance(pixels)
+    val patch = linkedMapOf<String, Any?>(
+      "temperature" to wb.temperature.toDouble(),
+      "tint" to wb.tint.toDouble(),
+    )
+    updateState(render = true) { s ->
+      if (s.edit.activeTool?.tool != "whiteBalance") s
+      else s.copy(eyedropperActive = false, edit = s.edit.updateDraftParams(patch))
+    }
+    showHud("Auto WB applied")
+    return true
+  }
+
+  /** Neutralizes a sampled RGB (0..1) color into Temperature/Tint; JVM-testable. */
+  internal fun applyWhiteBalanceSample(r: Double, g: Double, b: Double): Boolean {
+    if (_uiState.value.edit.activeTool?.tool != "whiteBalance") return false
+    val wb = WhiteBalanceMath.wbFromRgbNeutral(r, g, b)
+    val patch = linkedMapOf<String, Any?>(
+      "temperature" to wb.temperature.toDouble(),
+      "tint" to wb.tint.toDouble(),
+    )
+    updateState(render = true) { s ->
+      if (s.edit.activeTool?.tool != "whiteBalance") s
+      else s.copy(eyedropperActive = false, edit = s.edit.updateDraftParams(patch))
+    }
+    showHud("Neutral picked")
+    return true
   }
 
   // ------------------------------------------------------------------

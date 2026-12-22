@@ -1387,6 +1387,44 @@ class EditorViewModelTest {
   }
 
   @Test
+  fun whiteBalance_autoWbAndNeutralPick_updateDraftAndDisarmEyedropper() = runEditorTest { env ->
+    val vm = env.vm
+    vm.loadSample(SamplePhotos.PORTRAIT)
+    advanceUntilIdle()
+    assertTrue(vm.openTool("whiteBalance"))
+    advanceUntilIdle()
+
+    // Eyedropper arms only while whiteBalance is active and reset disarms it.
+    vm.toggleWhiteBalancePickMode()
+    assertTrue(vm.uiState.value.eyedropperActive)
+    vm.toggleWhiteBalancePickMode()
+    assertFalse(vm.uiState.value.eyedropperActive)
+    vm.toggleWhiteBalancePickMode()
+    vm.resetActiveTool()
+    assertFalse(vm.uiState.value.eyedropperActive)
+
+    // Pixel-based Auto WB on a blue-cast frame yields a positive temperature.
+    assertTrue(vm.applyAutoWhiteBalanceFromPixels(IntArray(64) { 0xFF6A8CC8.toInt() }))
+    val auto = vm.uiState.value.activeTool!!.params
+    assertTrue("blue-cast auto WB should warm, got ${auto.num("temperature")}", auto.num("temperature") > 0)
+
+    // Neutral eyedropper on a warm pixel yields a negative temperature and disarms.
+    vm.toggleWhiteBalancePickMode()
+    assertTrue(vm.uiState.value.eyedropperActive)
+    assertTrue(vm.applyWhiteBalanceSample(0.70, 0.50, 0.30))
+    val picked = vm.uiState.value.activeTool!!.params
+    assertTrue("warm pick should cool, got ${picked.num("temperature")}", picked.num("temperature") < 0)
+    assertEquals(0.0, picked.num("tint"), 0.0)
+    assertFalse(vm.uiState.value.eyedropperActive)
+
+    // Both actions are ignored once the tool is applied.
+    vm.applyActiveTool()
+    advanceUntilIdle()
+    assertFalse(vm.applyWhiteBalanceSample(0.70, 0.50, 0.30))
+    assertFalse(vm.applyAutoWhiteBalanceFromPixels(IntArray(8) { 0xFF6A8CC8.toInt() }))
+  }
+
+  @Test
   fun grainyFilm_styleSelection_clampsAndUpdatesStyle() = runEditorTest { env ->
     val vm = env.vm
     vm.loadSample(SamplePhotos.PORTRAIT)

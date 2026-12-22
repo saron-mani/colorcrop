@@ -90,6 +90,8 @@ data class EditorUiState(
   // -- P4.3 Active-tool presentation state --
   /** Whether the floating parameter list menu is visible on the stage. */
   val showParamMenu: Boolean = false,
+  /** `whiteBalance` tool: neutral eyedropper armed; next stage tap samples a color. */
+  val eyedropperActive: Boolean = false,
   /** Index of the parameter currently being scrubbed/cycled in the active tool. */
   val activeParamIndex: Int = 0,
   /** 800 ms floating HUD pill text (param name + live value), null when hidden. */

@@ -45,6 +45,7 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Colorize
 import androidx.compose.material.icons.outlined.Compare
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.DragHandle
@@ -989,6 +990,24 @@ private fun ZoomableCanvas(
           density = LocalDensity.current,
         )
       }
+
+      if (state.eyedropperActive && state.activeTool?.tool == "whiteBalance") {
+        Box(
+          modifier = Modifier
+            .align(Alignment.TopCenter)
+            .padding(top = 14.dp)
+            .clip(RoundedCornerShape(SsDimens.RadiusPill))
+            .background(SsHudBg.copy(alpha = 0.92f))
+            .border(1.dp, SsAccent, RoundedCornerShape(SsDimens.RadiusPill))
+            .padding(horizontal = SsDimens.HudPaddingH, vertical = SsDimens.HudPaddingV),
+        ) {
+          Text(
+            text = "Tap a neutral gray or white area",
+            style = SsType.HudValue,
+            color = SsTextLabel,
+          )
+        }
+      }
     }
   }
 }
@@ -1143,6 +1162,30 @@ private fun ActiveToolOverlay(
           return@awaitEachGesture
         }
         // Otherwise leave the touch unconsumed so the stage scrub/menu handles it.
+      }
+    }
+    "whiteBalance" -> Modifier.pointerInput("whiteBalancePick", widthPx, heightPx) {
+      awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false)
+        if (down.isConsumed) return@awaitEachGesture
+        val st = viewModel.uiState.value
+        if (st.edit.activeTool?.tool != "whiteBalance" || !st.eyedropperActive) return@awaitEachGesture
+        down.consume()
+        val uv = StageInteractions.canvasToUv(
+          down.position.x,
+          down.position.y,
+          widthPx,
+          heightPx,
+          0.0,
+          1.0,
+        )
+        viewModel.pickWhiteBalanceAt(uv.x, uv.y)
+        while (true) {
+          val event = awaitPointerEvent()
+          val change = event.changes.firstOrNull { it.id == down.id } ?: break
+          change.consume()
+          if (!change.pressed) break
+        }
       }
     }
     "lensBlur" -> Modifier.pointerInput("lensBlur", widthPx, heightPx, densityD) {
@@ -2686,17 +2729,38 @@ private fun ActiveToolBottom(
           iconSize = SsDimens.CenterPillIconSize,
           onClick = viewModel::toggleParamMenu,
         )
-        val wandParams = QuickLooks.autoWandParams(activeTool.tool)
-        if (wandParams != null) {
+        if (activeTool.tool == "whiteBalance") {
           ActionCircleButton(
             icon = Icons.Outlined.AutoAwesome,
-            contentDescription = "Auto enhance",
+            contentDescription = "Auto white balance",
             background = SsSurfaceCard,
             tint = SsTextPrimary,
             size = SsDimens.CenterPill,
             iconSize = SsDimens.CenterPillIconSize,
-            onClick = viewModel::autoWandActiveTool,
+            onClick = viewModel::autoWhiteBalanceActiveTool,
           )
+          ActionCircleButton(
+            icon = Icons.Outlined.Colorize,
+            contentDescription = if (state.eyedropperActive) "Cancel eyedropper" else "Pick neutral color",
+            background = if (state.eyedropperActive) SsAccent else SsSurfaceCard,
+            tint = if (state.eyedropperActive) SsBg else SsTextPrimary,
+            size = SsDimens.CenterPill,
+            iconSize = SsDimens.CenterPillIconSize,
+            onClick = viewModel::toggleWhiteBalancePickMode,
+          )
+        } else {
+          val wandParams = QuickLooks.autoWandParams(activeTool.tool)
+          if (wandParams != null) {
+            ActionCircleButton(
+              icon = Icons.Outlined.AutoAwesome,
+              contentDescription = "Auto enhance",
+              background = SsSurfaceCard,
+              tint = SsTextPrimary,
+              size = SsDimens.CenterPill,
+              iconSize = SsDimens.CenterPillIconSize,
+              onClick = viewModel::autoWandActiveTool,
+            )
+          }
         }
         if (activeTool.tool == "selective") {
           val points = activeTool.params.selectivePoints()
