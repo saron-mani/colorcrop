@@ -1386,6 +1386,28 @@ class EditorViewModelTest {
     assertEquals(28.0, vm.uiState.value.activeTool!!.params.num("radius"), 1e-6)
   }
 
+  @Test
+  fun grainyFilm_styleSelection_clampsAndUpdatesStyle() = runEditorTest { env ->
+    val vm = env.vm
+    vm.loadSample(SamplePhotos.PORTRAIT)
+    advanceUntilIdle()
+    assertTrue(vm.openTool("grainyFilm"))
+    advanceUntilIdle()
+    assertEquals(0, vm.uiState.value.activeTool!!.params.intOr("style"))
+
+    vm.setGrainyFilmStyle(7)
+    assertEquals(7.0, vm.uiState.value.activeTool!!.params.num("style"), 0.0)
+    vm.setGrainyFilmStyle(99)
+    assertEquals(7.0, vm.uiState.value.activeTool!!.params.num("style"), 0.0)
+    vm.setGrainyFilmStyle(-5)
+    assertEquals(0.0, vm.uiState.value.activeTool!!.params.num("style"), 0.0)
+    // Style selection is ignored while a different tool is active.
+    vm.openTool("tuneImage")
+    advanceUntilIdle()
+    vm.setGrainyFilmStyle(3)
+    assertEquals(0.0, vm.uiState.value.activeTool!!.params.num("style"), 0.0)
+  }
+
   // ------------------------------------------------------------------
   // Fix 5: floating param menu open/select/close from vertical drag
   // ------------------------------------------------------------------

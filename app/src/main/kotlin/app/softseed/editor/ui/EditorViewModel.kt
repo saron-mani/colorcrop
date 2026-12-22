@@ -1177,6 +1177,16 @@ class EditorViewModel(
     showHud("Focus  (${(nextX * 100).toInt()}, ${(nextY * 100).toInt()})")
   }
 
+  /** Selects one of the 8 grainyFilm style looks (clamped to 0..7). */
+  fun setGrainyFilmStyle(index: Int) {
+    val draft = _uiState.value.edit.activeTool ?: return
+    if (draft.tool != "grainyFilm") return
+    val next = index.coerceIn(0, CanonicalSpecs.GRAINY_FILM_STYLE_NAMES.lastIndex)
+    if (next == ((draft.params["style"] as? Number)?.toInt() ?: 0)) return
+    updateDraftParams(linkedMapOf("style" to next.toDouble()))
+    showHud("Style  ${CanonicalSpecs.GRAINY_FILM_STYLE_NAMES[next]}")
+  }
+
   /**
    * Switches lensBlur between `radial` and `linear` focus modes, matching the
    * web defaults for each mode's radius and transition width.

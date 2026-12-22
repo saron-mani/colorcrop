@@ -2189,9 +2189,19 @@ private fun OptionStrips(
     "curves" -> CurvesStrips(state, viewModel, params)
     "lensBlur" -> FillModeStrips(
       title = "Mode",
-      items = listOf("radial", "linear"),
+      items = CanonicalSpecs.LENS_BLUR_MODES,
       selected = params.str("mode", "radial"),
       onSelect = { viewModel.setLensBlurMode(it) },
+    )
+    "grainyFilm" -> FillModeStrips(
+      title = "Style",
+      items = CanonicalSpecs.GRAINY_FILM_STYLE_NAMES,
+      selected = CanonicalSpecs.GRAINY_FILM_STYLE_NAMES.getOrElse(params.intOr("style")) {
+        CanonicalSpecs.GRAINY_FILM_STYLE_NAMES.first()
+      },
+      onSelect = { label ->
+        viewModel.setGrainyFilmStyle(CanonicalSpecs.GRAINY_FILM_STYLE_NAMES.indexOf(label))
+      },
     )
     "perspective" -> FillModeStrips(
       title = "Fill mode",
@@ -2356,6 +2366,7 @@ private fun FillModeStrips(
     Row(
       modifier = Modifier
         .fillMaxWidth()
+        .horizontalScroll(rememberScrollState())
         .padding(horizontal = SsDimens.Space10, vertical = SsDimens.Space6),
       horizontalArrangement = Arrangement.spacedBy(SsDimens.Space6),
     ) {
