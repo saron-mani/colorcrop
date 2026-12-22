@@ -117,6 +117,10 @@ data class EditorUiState(
   val secondImageRef: String? = null,
   /** `brush` tool: live stroke capture counter (bumped per stroke point batch). */
   val strokeCaptureTick: Int = 0,
+  /** `quick:<name>` or `saved:<name>` of the active Styles look, or null. */
+  val activeLookId: String? = null,
+  /** Layer ids owned by the active look, removed together when switching/toggling. */
+  val activeLookLayerIds: Set<String> = emptySet(),
 ) {
   val hasPhoto: Boolean get() = photo != null
   val isComparingOriginal: Boolean get() = edit.compareOriginal
@@ -142,6 +146,17 @@ data class EditorUiState(
     get() = sheet != null || edit.activeTool != null
 
   fun toolName(toolId: String): String = toolNames[toolId] ?: toolId
+
+  /**
+   * Keeps the active-look highlight honest across undo/redo, layer deletion and
+   * photo changes: if any layer owned by the active look disappeared, clear it.
+   */
+  fun reconcileLook(): EditorUiState {
+    if (activeLookId == null) return this
+    val presentIds = edit.layers.mapTo(HashSet()) { it.id }
+    val stillPresent = activeLookLayerIds.isNotEmpty() && activeLookLayerIds.all { it in presentIds }
+    return if (stillPresent) this else copy(activeLookId = null, activeLookLayerIds = emptySet())
+  }
 
   companion object {
     const val DEFAULT_SPLIT_X = 0.5f

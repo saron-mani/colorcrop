@@ -30,6 +30,7 @@ object JsonSupport {
         is Number -> value.toDouble()
         is Boolean -> value
         is String -> value
+        is SelectivePoint -> normalize(value.toJsonMap())
         is Map<*, *> -> {
             val out = LinkedHashMap<String, Any?>()
             for ((k, v) in value) out[k.toString()] = normalize(v)
@@ -76,6 +77,7 @@ object JsonSupport {
         }
         is Boolean -> value
         is String -> value
+        is SelectivePoint -> toOrgJson(value.toJsonMap())
         is Number -> numberToJson(value.toDouble())
         else -> value.toString()
     }
@@ -105,10 +107,14 @@ fun JsonMap.doubleList(key: String): List<Double> =
 
 fun JsonMap.mapList(key: String): List<JsonMap> =
     (this[key] as? List<*>)?.mapNotNull { item ->
-        (item as? Map<*, *>)?.let { m ->
-            val out = LinkedHashMap<String, Any?>()
-            for ((k, v) in m) out[k.toString()] = v
-            out
+        when (item) {
+            is SelectivePoint -> item.toJsonMap()
+            is Map<*, *> -> {
+                val out = LinkedHashMap<String, Any?>()
+                for ((k, v) in item) out[k.toString()] = v
+                out
+            }
+            else -> null
         }
     } ?: emptyList()
 

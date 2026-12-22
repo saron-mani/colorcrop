@@ -2,6 +2,7 @@ package app.softseed.editor.engine.gpu
 
 import android.graphics.Shader
 import app.softseed.editor.engine.model.JsonMap
+import app.softseed.editor.engine.model.SelectivePoint
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -520,6 +521,46 @@ class ToolShadersBatchBTest {
         for (i in 0 until 8) {
             assertEquals((0.1 * (i + 1)).toFloat(), pos[i * 4], 1e-5f)
         }
+    }
+
+    @Test
+    fun selective_binderAcceptsTypedPointList() {
+        val typed = listOf(
+            SelectivePoint(
+                id = "a",
+                x = 0.25,
+                y = 0.75,
+                radius = 0.4,
+                brightness = 30.0,
+                contrast = -20.0,
+                saturation = 10.0,
+                structure = -10.0,
+                sampleR = 0.2,
+                sampleG = 0.4,
+                sampleB = 0.6,
+            ),
+        )
+        val w = RecordingUniformSink()
+        spec("selective").bindUniforms(
+            w,
+            mapOf("points" to typed, "showMask" to true, "activePoint" to 0.0),
+            ctx(), 0f,
+        )
+        assertEquals(1, w.ints["uCount"]!!)
+        assertEquals(0, w.ints["uShowMaskIndex"]!!)
+        val pos = w.floatArrays["uPointPosRad"]!!
+        val adj = w.floatArrays["uPointAdj"]!!
+        val col = w.floatArrays["uPointColor"]!!
+        assertEquals(0.25f, pos[0], 1e-6f)
+        assertEquals(0.75f, pos[1], 1e-6f)
+        assertEquals(0.4f, pos[2], 1e-6f)
+        assertEquals(0.3f, adj[0], 1e-6f)
+        assertEquals(-0.2f, adj[1], 1e-6f)
+        assertEquals(0.1f, adj[2], 1e-6f)
+        assertEquals(-0.1f, adj[3], 1e-6f)
+        assertEquals(0.2f, col[0], 1e-6f)
+        assertEquals(0.4f, col[1], 1e-6f)
+        assertEquals(0.6f, col[2], 1e-6f)
     }
 
     @Test

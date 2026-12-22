@@ -14,19 +14,25 @@ import app.softseed.editor.engine.gpu.PreviewRequest
 import app.softseed.editor.engine.io.ImageSource
 import app.softseed.editor.engine.io.SamplePhoto
 import app.softseed.editor.engine.math.CropMath
+import app.softseed.editor.engine.model.ActiveToolDraft
 import app.softseed.editor.engine.model.BrushStroke
 import app.softseed.editor.engine.model.CanonicalSpecs
 import app.softseed.editor.engine.model.CurveChannels
 import app.softseed.editor.engine.model.CurvePoint
 import app.softseed.editor.engine.model.CurvePresets
+import app.softseed.editor.engine.model.EditLayer
 import app.softseed.editor.engine.model.EditState
+import app.softseed.editor.engine.model.LookStack
+import app.softseed.editor.engine.model.ParamSpec
 import app.softseed.editor.engine.model.Point2D
 import app.softseed.editor.engine.model.QuickLooks
 import app.softseed.editor.engine.model.StackSerializer
 import app.softseed.editor.engine.model.SavedLook
 import app.softseed.editor.engine.model.SelectivePoint
 import app.softseed.editor.engine.model.ToolCatalog
+import app.softseed.editor.engine.model.bool
 import app.softseed.editor.engine.model.newEntityId
+import app.softseed.editor.engine.model.selectivePoints
 import app.softseed.editor.engine.model.str
 import java.util.concurrent.ConcurrentLinkedQueue
 import kotlin.math.atan2
@@ -103,6 +109,9 @@ class EditorViewModel(
   private var loadGeneration = 0L
   private var exportJob: Job? = null
   private var hudJob: Job? = null
+  /** Captured at scrub start so cumulative drag deltas never compound. */
+  private var paramScrubStartValue: Double? = null
+  private var paramScrubParamId: String? = null
 
   /** 800 ms floating HUD pill (#2E2E2E border, param name + live value). */
   private val HUD_DURATION_MS = 800L
@@ -220,6 +229,12 @@ class EditorViewModel(
         photoError = null,
         edit = s.edit.withPhotoLayers(emptyList()),
         sheet = null,
+        activeLookId = null,
+        activeLookLayerIds = emptySet(),
+        showParamMenu = false,
+        loupePosition = null,
+        showSelectiveMask = false,
+        selectiveAddMode = true,
         bottomTab = BottomTab.STYLES,
         splitCompareEnabled = false,
         splitCompareX = EditorUiState.DEFAULT_SPLIT_X,
@@ -291,6 +306,9 @@ class EditorViewModel(
       s.copy(
         sheet = null,
         isScrubbing = false,
+        showParamMenu = false,
+        loupePosition = null,
+        showSelectiveMask = false,
         edit = s.edit.openTool(spec.id, spec.createDefaultParams(), editingIndex = null),
       )
     }
@@ -305,14 +323,68 @@ class EditorViewModel(
       s.copy(
         sheet = null,
         isScrubbing = false,
+        showParamMenu = false,
+        loupePosition = null,
+        showSelectiveMask = false,
         edit = s.edit.reopenLayer(index),
       )
     }
     return true
   }
 
+  /** Exposes the decoded preview source for the on-stage loupe (main thread). */
+  fun previewSourceBitmap(): Bitmap? = sourceBitmap?.takeIf { !it.isRecycled }
+
+  /** Samples the source preview at normalized UV; neutral gray when unavailable. */
+  fun sampleSourceColor(x: Double, y: Double): Triple<Double, Double, Double> {
+    val bitmap = previewSourceBitmap() ?: return Triple(0.5, 0.5, 0.5)
+    val w = bitmap.width
+    val h = bitmap.height
+    if (w <= 0 || h <= 0) return Triple(0.5, 0.5, 0.5)
+    return try {
+      val px = StageInteractions.pixelCoord(x, w)
+      val py = StageInteractions.pixelCoord(y, h)
+      StageInteractions.rgbFromArgb(bitmap.getPixel(px, py))
+    } catch (_: Throwable) {
+      Triple(0.5, 0.5, 0.5)
+    }
+  }
+
+  /**
+   * Resolves the displayed value for [param] on [draft]. Selective reads the
+   * active point's own adjustment so each point keeps independent values.
+   */
+  fun activeParamValue(param: ParamSpec, draft: ActiveToolDraft? = _uiState.value.edit.activeTool): Double {
+    if (draft == null) return param.default
+    if (draft.tool == "selective" && param.id in SELECTIVE_POINT_KEYS) {
+      val points = draft.params.selectivePoints()
+      val index = (draft.params["activePoint"] as? Number)?.toInt() ?: 0
+      val point = points.getOrNull(index)
+      if (point != null) return StageInteractions.selectiveParamValue(point, param.id, param.default)
+    }
+    return (draft.params[param.id] as? Number)?.toDouble() ?: param.default
+  }
+
   fun updateDraftParam(key: String, value: Any?) {
-    if (_uiState.value.edit.activeTool == null) return
+    val state = _uiState.value
+    val draft = state.edit.activeTool ?: return
+    if (draft.tool == "selective" && key in SELECTIVE_POINT_KEYS && value is Number) {
+      updateState(render = true) { s ->
+        val active = s.edit.activeTool ?: return@updateState s
+        if (active.tool != "selective") return@updateState s
+        val points = active.params.selectivePoints()
+        val index = (active.params["activePoint"] as? Number)?.toInt() ?: 0
+        if (index !in points.indices) return@updateState s
+        val updated = points.toMutableList()
+        updated[index] = StageInteractions.withSelectiveParam(points[index], key, value.toDouble())
+        val patch = LinkedHashMap(active.params).apply {
+          put(key, value.toDouble())
+          put("points", updated.toList())
+        }
+        s.copy(edit = s.edit.copy(activeTool = active.copy(params = patch)))
+      }
+      return
+    }
     updateState(render = true) { s -> s.copy(edit = s.edit.updateDraftParam(key, value)) }
   }
 
@@ -324,14 +396,29 @@ class EditorViewModel(
   fun resetActiveTool() {
     val draft = _uiState.value.edit.activeTool ?: return
     val defaults = catalog.tool(draft.tool)?.createDefaultParams() ?: emptyMap()
-    updateState(render = true) { s -> s.copy(edit = s.edit.resetActiveTool(defaults)) }
+    updateState(render = true) { s ->
+      s.copy(
+        isScrubbing = false,
+        showParamMenu = false,
+        loupePosition = null,
+        showSelectiveMask = false,
+        selectiveAddMode = true,
+        edit = s.edit.resetActiveTool(defaults),
+      )
+    }
   }
 
   fun cancelActiveTool() {
     val state = _uiState.value
     if (state.edit.activeTool == null) return
     updateState(render = true) { s ->
-      s.copy(isScrubbing = false, edit = s.edit.cancelActiveTool())
+      s.copy(
+        isScrubbing = false,
+        showParamMenu = false,
+        loupePosition = null,
+        showSelectiveMask = false,
+        edit = s.edit.cancelActiveTool(),
+      )
     }
   }
 
@@ -339,7 +426,13 @@ class EditorViewModel(
     val state = _uiState.value
     if (state.edit.activeTool == null) return false
     updateState(render = true) { s ->
-      s.copy(isScrubbing = false, edit = s.edit.applyActiveTool())
+      s.copy(
+        isScrubbing = false,
+        showParamMenu = false,
+        loupePosition = null,
+        showSelectiveMask = false,
+        edit = s.edit.applyActiveTool(),
+      )
     }
     return true
   }
@@ -365,6 +458,19 @@ class EditorViewModel(
     updateState { it.copy(showParamMenu = !state.showParamMenu) }
   }
 
+  /** Forces the floating parameter menu visible (vertical-drag gesture lock). */
+  fun openParamMenu() {
+    val state = _uiState.value
+    if (state.photo == null || state.edit.activeTool == null) return
+    if (!state.showParamMenu) updateState { it.copy(showParamMenu = true) }
+  }
+
+  /** Dismisses the floating parameter menu (finger lift commits the selection). */
+  fun closeParamMenu() {
+    if (!_uiState.value.showParamMenu) return
+    updateState { it.copy(showParamMenu = false) }
+  }
+
   /** Cycles the active parameter by [steps] (wraps) and opens the param menu. */
   fun cycleActiveParam(steps: Int) {
     val state = _uiState.value
@@ -375,7 +481,7 @@ class EditorViewModel(
     val next = ((state.activeParamIndex + steps) % params.size + params.size) % params.size
     updateState { it.copy(activeParamIndex = next, showParamMenu = true) }
     val param = params[next]
-    val current = (draft.params[param.id] as? Number) ?: param.default
+    val current = activeParamValue(param, draft)
     showHud("${param.label}  ${current.toInt()}")
   }
 
@@ -391,25 +497,47 @@ class EditorViewModel(
     updateState { it.copy(activeParamIndex = clamped) }
   }
 
+  /** Captures the active parameter's current value once at the start of a drag. */
+  fun beginActiveParamScrub() {
+    val state = _uiState.value
+    val draft = state.edit.activeTool ?: return
+    val spec = catalog.tool(draft.tool) ?: return
+    val param = spec.params.getOrNull(state.activeParamIndex.coerceIn(0, (spec.params.size - 1).coerceAtLeast(0))) ?: return
+    paramScrubParamId = param.id
+    paramScrubStartValue = activeParamValue(param, draft)
+  }
+
   /**
-   * Scrubs the active parameter by a horizontal delta: `value = start + dx /
-   * max(220, width) * span`, then magnetic-snaps. Called from stage horizontal
-   * drags (≥ 8 px). Shows the HUD pill.
+   * Scrubs the active parameter from the value captured at drag start:
+   * `value = start + dx / (280 dp px) * span`, then magnetic-snaps. Using the
+   * captured start means tiny touches never compound or jump 0 → 100.
    */
-  fun scrubActiveParamBy(dxPx: Float, canvasWidthPx: Float) {
+  fun scrubActiveParamBy(dxPx: Float, density: Float) {
     val state = _uiState.value
     val draft = state.edit.activeTool ?: return
     val spec = catalog.tool(draft.tool) ?: return
     val params = spec.params
+    if (params.isEmpty()) return
     val index = state.activeParamIndex.coerceIn(0, params.lastIndex)
     val param = params[index]
-    val current = (draft.params[param.id] as? Number) ?: param.default
-    val span = param.max - param.min
-    val scrubBase = maxOf(220.0, canvasWidthPx.toDouble())
-    val delta = dxPx.toDouble() / scrubBase * span
-    val snapped = param.snap(current.toDouble() + delta)
+    val start = if (paramScrubParamId == param.id) {
+      paramScrubStartValue
+    } else {
+      null
+    } ?: activeParamValue(param, draft).also {
+      paramScrubParamId = param.id
+      paramScrubStartValue = it
+    }
+    val raw = StageInteractions.scrubRaw(start, dxPx, density, param.min, param.max)
+    val snapped = param.snap(raw)
     updateDraftParam(param.id, snapped.value)
     showHud("${param.label}  ${snapped.value.toInt()}")
+  }
+
+  /** Clears the captured scrub start when the finger lifts or cancels. */
+  fun endActiveParamScrub() {
+    paramScrubStartValue = null
+    paramScrubParamId = null
   }
 
   /** Applies the auto-enhance wand preset for `tuneImage` / `whiteBalance`. */
@@ -428,13 +556,17 @@ class EditorViewModel(
   fun undo() {
     val state = _uiState.value
     if (state.photo == null || !state.canUndo) return
-    updateState(render = true) { s -> s.copy(isScrubbing = false, edit = s.edit.undo()) }
+    updateState(render = true) { s ->
+      s.copy(isScrubbing = false, edit = s.edit.undo()).reconcileLook()
+    }
   }
 
   fun redo() {
     val state = _uiState.value
     if (state.photo == null || !state.canRedo) return
-    updateState(render = true) { s -> s.copy(isScrubbing = false, edit = s.edit.redo()) }
+    updateState(render = true) { s ->
+      s.copy(isScrubbing = false, edit = s.edit.redo()).reconcileLook()
+    }
   }
 
   fun toggleLayer(index: Int) {
@@ -446,7 +578,9 @@ class EditorViewModel(
   fun deleteLayer(index: Int) {
     val state = _uiState.value
     if (state.photo == null || index !in state.layers.indices) return
-    updateState(render = true) { s -> s.copy(edit = s.edit.deleteLayer(index)) }
+    updateState(render = true) { s ->
+      s.copy(edit = s.edit.deleteLayer(index)).reconcileLook()
+    }
   }
 
   // ------------------------------------------------------------------
@@ -456,19 +590,49 @@ class EditorViewModel(
   fun applyQuickLook(name: String): Boolean {
     if (_uiState.value.photo == null) return false
     val look = QuickLooks.byName(name) ?: return false
-    applyLookLayers(look.layers)
+    applyLookSelection(LookStack.quickLookId(name), look.layers)
     return true
   }
 
   fun applySavedLook(look: SavedLook) {
     if (_uiState.value.photo == null) return
-    applyLookLayers(look.layers)
+    applyLookSelection(LookStack.savedLookId(look.name), look.layers)
   }
 
-  fun applyLookLayers(lookLayers: List<app.softseed.editor.engine.model.EditLayer>) {
+  /**
+   * One atomic look selection: tapping a different Look removes the active
+   * Look's layers and appends the new cloned layers; tapping the active Look
+   * toggles it off. Each interaction is one undoable history entry.
+   */
+  private fun applyLookSelection(lookId: String, templateLayers: List<EditLayer>) {
+    if (_uiState.value.photo == null) return
+    updateState(render = true) { s ->
+      if (s.photo == null) return@updateState s
+      val result = LookStack.select(
+        currentLayers = s.layers,
+        activeLookId = s.activeLookId,
+        activeLookLayerIds = s.activeLookLayerIds,
+        targetLookId = lookId,
+        templateLayers = templateLayers,
+      )
+      s.copy(
+        sheet = null,
+        edit = s.edit.replaceLayers(result.layers),
+        activeLookId = result.activeLookId,
+        activeLookLayerIds = result.activeLookLayerIds,
+      )
+    }
+  }
+
+  fun applyLookLayers(lookLayers: List<EditLayer>) {
     if (_uiState.value.photo == null || lookLayers.isEmpty()) return
     updateState(render = true) { s ->
-      s.copy(sheet = null, edit = s.edit.applyLookLayers(lookLayers))
+      s.copy(
+        sheet = null,
+        edit = s.edit.applyLookLayers(lookLayers),
+        activeLookId = null,
+        activeLookLayerIds = emptySet(),
+      )
     }
   }
 
@@ -632,16 +796,37 @@ class EditorViewModel(
   /** Whether taps add a new point (true) or move the current one (false). */
   fun setSelectiveAddMode(add: Boolean) {
     val state = _uiState.value
-    if (state.edit.activeTool?.tool != "selective") return
-    if (add == state.selectiveAddMode) return
-    updateState { it.copy(selectiveAddMode = add) }
+    val draft = state.edit.activeTool ?: return
+    if (draft.tool != "selective") return
+    if (add == state.selectiveAddMode && draft.params.bool("addMode") == add) return
+    updateState(render = true) { s ->
+      if (s.edit.activeTool?.tool != "selective") return@updateState s
+      s.copy(
+        selectiveAddMode = add,
+        edit = s.edit.updateDraftParams(linkedMapOf("addMode" to add)),
+      )
+    }
   }
 
   /** Shows/hides the red mask overlay while dragging. */
   fun toggleSelectiveMask() {
     val state = _uiState.value
     if (state.edit.activeTool?.tool != "selective") return
-    updateState { it.copy(showSelectiveMask = !state.showSelectiveMask) }
+    setSelectiveMaskVisible(!state.showSelectiveMask)
+  }
+
+  /** Writes the shader's `showMask` flag and the UI mask state together. */
+  fun setSelectiveMaskVisible(visible: Boolean) {
+    updateState(render = true) { s ->
+      if (s.edit.activeTool?.tool != "selective") return@updateState s
+      if (s.showSelectiveMask == visible && s.edit.activeTool.params.bool("showMask") == visible) {
+        return@updateState s
+      }
+      s.copy(
+        showSelectiveMask = visible,
+        edit = s.edit.updateDraftParams(linkedMapOf("showMask" to visible)),
+      )
+    }
   }
 
   /** Adds a selective point at normalized (x, y), clamped to 0.02..0.98, max 8. */
@@ -649,36 +834,75 @@ class EditorViewModel(
     val state = _uiState.value
     val draft = state.edit.activeTool ?: return
     if (draft.tool != "selective") return
-    val points = (draft.params["points"] as? List<*>)?.map { item ->
-      when (item) {
-        is SelectivePoint -> item
-        is Map<*, *> -> SelectivePoint(
-          id = (item["id"] as? String) ?: newEntityId(),
-          x = (item["x"] as? Number)?.toDouble() ?: 0.5,
-          y = (item["y"] as? Number)?.toDouble() ?: 0.5,
-          radius = (item["radius"] as? Number)?.toDouble() ?: 0.28,
-          brightness = (item["brightness"] as? Number)?.toDouble() ?: 0.0,
-          contrast = (item["contrast"] as? Number)?.toDouble() ?: 0.0,
-          saturation = (item["saturation"] as? Number)?.toDouble() ?: 0.0,
-          structure = (item["structure"] as? Number)?.toDouble() ?: 0.0,
-          sampleR = (item["sampleR"] as? Number)?.toDouble() ?: 0.5,
-          sampleG = (item["sampleG"] as? Number)?.toDouble() ?: 0.5,
-          sampleB = (item["sampleB"] as? Number)?.toDouble() ?: 0.5,
-        )
-        else -> null
-      }
-    } ?: emptyList()
+    val points = draft.params.selectivePoints()
     if (points.size >= CanonicalSpecs.SELECTIVE_MAX_POINTS) {
-      updateState { it.copy(loupePosition = null) }
+      updateState { it.copy(loupePosition = null, showSelectiveMask = false) }
       return
     }
     val cx = x.coerceIn(0.02f, 0.98f).toDouble()
     val cy = y.coerceIn(0.02f, 0.98f).toDouble()
-    val point = SelectivePoint(x = cx, y = cy)
+    val (r, g, b) = sampleSourceColor(cx, cy)
+    val point = SelectivePoint(
+      x = cx,
+      y = cy,
+      radius = 0.28,
+      sampleR = r,
+      sampleG = g,
+      sampleB = b,
+    )
     val next = points + point
-    updateDraftParams(linkedMapOf("points" to next, "activePoint" to (next.size - 1).toDouble()))
-    updateState { it.copy(loupePosition = Pair(cx.toFloat(), cy.toFloat()), showSelectiveMask = true) }
+    val patch = linkedMapOf<String, Any?>(
+      "points" to next,
+      "activePoint" to (next.size - 1).toDouble(),
+      "addMode" to false,
+      "showMask" to false,
+      "brightness" to 0.0,
+      "contrast" to 0.0,
+      "saturation" to 0.0,
+      "structure" to 0.0,
+      "radius" to 28.0,
+    )
+    updateState(render = true) { s ->
+      s.copy(
+        selectiveAddMode = false,
+        showSelectiveMask = false,
+        loupePosition = null,
+        edit = s.edit.updateDraftParams(patch),
+      )
+    }
     showHud("Point ${next.size} added")
+  }
+
+  /** Makes [index] the active point, shows the loupe and red mask while dragging. */
+  fun beginSelectivePointDrag(index: Int) {
+    val state = _uiState.value
+    val draft = state.edit.activeTool ?: return
+    if (draft.tool != "selective") return
+    val points = draft.params.selectivePoints()
+    val point = points.getOrNull(index) ?: return
+    val patch = linkedMapOf<String, Any?>(
+      "activePoint" to index.toDouble(),
+      "addMode" to false,
+      "showMask" to true,
+    ).apply { putAll(StageInteractions.selectiveTopLevelPatch(point)) }
+    updateState(render = true) { s ->
+      if (s.edit.activeTool?.tool != "selective") return@updateState s
+      s.copy(
+        selectiveAddMode = false,
+        showSelectiveMask = true,
+        loupePosition = Pair(point.x.toFloat(), point.y.toFloat()),
+        edit = s.edit.updateDraftParams(patch),
+      )
+    }
+  }
+
+  /** Moves the active selective point to absolute normalized (x, y) and resamples. */
+  fun moveActiveSelectivePointTo(x: Float, y: Float) {
+    val state = _uiState.value
+    val draft = state.edit.activeTool ?: return
+    if (draft.tool != "selective") return
+    val index = (draft.params["activePoint"] as? Number)?.toInt() ?: 0
+    applySelectivePointMove(index, x, y)
   }
 
   /** Moves the selective point with [pointId] by (dx, dy) in normalized UV. */
@@ -686,34 +910,78 @@ class EditorViewModel(
     val state = _uiState.value
     val draft = state.edit.activeTool ?: return
     if (draft.tool != "selective") return
-    val points = (draft.params["points"] as? List<*>)?.map { item ->
-      when (item) {
-        is SelectivePoint -> item
-        is Map<*, *> -> SelectivePoint(
-          id = (item["id"] as? String) ?: newEntityId(),
-          x = (item["x"] as? Number)?.toDouble() ?: 0.5,
-          y = (item["y"] as? Number)?.toDouble() ?: 0.5,
-          radius = (item["radius"] as? Number)?.toDouble() ?: 0.28,
-          brightness = (item["brightness"] as? Number)?.toDouble() ?: 0.0,
-          contrast = (item["contrast"] as? Number)?.toDouble() ?: 0.0,
-          saturation = (item["saturation"] as? Number)?.toDouble() ?: 0.0,
-          structure = (item["structure"] as? Number)?.toDouble() ?: 0.0,
-          sampleR = (item["sampleR"] as? Number)?.toDouble() ?: 0.5,
-          sampleG = (item["sampleG"] as? Number)?.toDouble() ?: 0.5,
-          sampleB = (item["sampleB"] as? Number)?.toDouble() ?: 0.5,
-        )
-        else -> null
-      }
-    } ?: emptyList()
-    val index = points.indexOfFirst { it?.id == pointId }
+    val points = draft.params.selectivePoints()
+    val index = points.indexOfFirst { it.id == pointId }
     if (index < 0) return
-    val point = points[index]!!
-    val nx = (point.x + dx.toDouble()).coerceIn(0.02, 0.98)
-    val ny = (point.y + dy.toDouble()).coerceIn(0.02, 0.98)
+    val point = points[index]
+    applySelectivePointMove(index, (point.x + dx).toFloat(), (point.y + dy).toFloat())
+  }
+
+  private fun applySelectivePointMove(index: Int, x: Float, y: Float) {
+    val state = _uiState.value
+    val draft = state.edit.activeTool ?: return
+    if (draft.tool != "selective") return
+    val points = draft.params.selectivePoints()
+    val point = points.getOrNull(index) ?: return
+    val nx = x.toDouble().coerceIn(0.02, 0.98)
+    val ny = y.toDouble().coerceIn(0.02, 0.98)
+    val (r, g, b) = sampleSourceColor(nx, ny)
     val allPoints = points.toMutableList()
-    allPoints[index] = point.copy(x = nx, y = ny)
-    updateDraftParams(linkedMapOf("points" to allPoints))
-    updateState { it.copy(loupePosition = Pair(nx.toFloat(), ny.toFloat()), showSelectiveMask = true) }
+    allPoints[index] = point.copy(x = nx, y = ny, sampleR = r, sampleG = g, sampleB = b)
+    val patch = linkedMapOf<String, Any?>(
+      "points" to allPoints.toList(),
+      "activePoint" to index.toDouble(),
+      "showMask" to true,
+    )
+    updateState(render = true) { s ->
+      if (s.edit.activeTool?.tool != "selective") return@updateState s
+      s.copy(
+        loupePosition = Pair(nx.toFloat(), ny.toFloat()),
+        showSelectiveMask = true,
+        edit = s.edit.updateDraftParams(patch),
+      )
+    }
+  }
+
+  /** Clears the loupe and red mask when the point/radius finger lifts. */
+  fun endSelectiveDrag() {
+    updateState(render = true) { s ->
+      if (s.edit.activeTool?.tool != "selective") return@updateState s
+      if (s.loupePosition == null && !s.showSelectiveMask && !s.edit.activeTool.params.bool("showMask")) {
+        return@updateState s
+      }
+      s.copy(
+        loupePosition = null,
+        showSelectiveMask = false,
+        edit = s.edit.updateDraftParams(linkedMapOf("showMask" to false)),
+      )
+    }
+  }
+
+  /** Resizes the active selective point's radius (raw 5..80) while dragging its handle. */
+  fun setActiveSelectiveRadius(raw: Double) {
+    val state = _uiState.value
+    val draft = state.edit.activeTool ?: return
+    if (draft.tool != "selective") return
+    val points = draft.params.selectivePoints()
+    val index = (draft.params["activePoint"] as? Number)?.toInt() ?: 0
+    val point = points.getOrNull(index) ?: return
+    val normalized = StageInteractions.normalizedRadius(raw.coerceIn(5.0, 80.0))
+    val updated = points.toMutableList()
+    updated[index] = point.copy(radius = normalized)
+    val patch = linkedMapOf<String, Any?>(
+      "points" to updated.toList(),
+      "activePoint" to index.toDouble(),
+      "radius" to normalized * 100.0,
+      "showMask" to true,
+    )
+    updateState(render = true) { s ->
+      if (s.edit.activeTool?.tool != "selective") return@updateState s
+      s.copy(
+        showSelectiveMask = true,
+        edit = s.edit.updateDraftParams(patch),
+      )
+    }
   }
 
   /** Deletes the selective point at [index]. */
@@ -721,11 +989,30 @@ class EditorViewModel(
     val state = _uiState.value
     val draft = state.edit.activeTool ?: return
     if (draft.tool != "selective") return
-    val points = (draft.params["points"] as? List<*>) ?: emptyList<Any>()
+    val points = draft.params.selectivePoints()
     if (index !in points.indices) return
+    val activeIndex = (draft.params["activePoint"] as? Number)?.toInt() ?: 0
     val next = points.toMutableList().apply { removeAt(index) }
-    updateDraftParams(linkedMapOf<String, Any?>("points" to next))
-    updateState { it.copy(loupePosition = null) }
+    val newActive = when {
+      next.isEmpty() -> 0
+      index < activeIndex -> (activeIndex - 1).coerceIn(0, next.lastIndex)
+      else -> activeIndex.coerceIn(0, next.lastIndex)
+    }
+    val patch = linkedMapOf<String, Any?>(
+      "points" to next.toList(),
+      "activePoint" to newActive.toDouble(),
+      "showMask" to false,
+    )
+    if (next.isNotEmpty()) {
+      patch.putAll(StageInteractions.selectiveTopLevelPatch(next[newActive]))
+    }
+    updateState(render = true) { s ->
+      s.copy(
+        loupePosition = null,
+        showSelectiveMask = false,
+        edit = s.edit.updateDraftParams(patch),
+      )
+    }
   }
 
   // -- `crop`: aspect ratios, 90° rotate, flip -------------------------
@@ -872,10 +1159,65 @@ class EditorViewModel(
     if (tool != "lensBlur" && tool != "vignette") return
     val cx = (draft.params["centerX"] as? Number)?.toFloat() ?: 0.5f
     val cy = (draft.params["centerY"] as? Number)?.toFloat() ?: 0.5f
-    val nextX = (cx + dx).coerceIn(0.05f, 0.95f)
-    val nextY = (cy + dy).coerceIn(0.05f, 0.95f)
+    moveFocusRingTo(cx + dx, cy + dy)
+  }
+
+  /** Places the lensBlur/vignette focus-ring centre at normalized (x, y), clamped 0.05..0.95. */
+  fun moveFocusRingTo(x: Float, y: Float) {
+    val state = _uiState.value
+    val draft = state.edit.activeTool ?: return
+    val tool = draft.tool
+    if (tool != "lensBlur" && tool != "vignette") return
+    val nextX = x.coerceIn(0.05f, 0.95f)
+    val nextY = y.coerceIn(0.05f, 0.95f)
+    if ((draft.params["centerX"] as? Number)?.toFloat() == nextX &&
+      (draft.params["centerY"] as? Number)?.toFloat() == nextY
+    ) return
     updateDraftParams(linkedMapOf("centerX" to nextX.toDouble(), "centerY" to nextY.toDouble()))
     showHud("Focus  (${(nextX * 100).toInt()}, ${(nextY * 100).toInt()})")
+  }
+
+  /** Sets the lensBlur focus radius (raw 5..80, stored raw like web). */
+  fun setLensBlurRadius(raw: Double) {
+    val draft = _uiState.value.edit.activeTool ?: return
+    if (draft.tool != "lensBlur") return
+    val next = raw.coerceIn(StageInteractions.LENS_RADIUS_MIN, StageInteractions.LENS_RADIUS_MAX)
+    updateDraftParams(linkedMapOf("radius" to next))
+    showHud("Focus Radius  ${next.toInt()}")
+  }
+
+  /** Sets the lensBlur linear-strip angle in degrees (-90..90). */
+  fun setLensBlurAngle(angleDeg: Double) {
+    val draft = _uiState.value.edit.activeTool ?: return
+    if (draft.tool != "lensBlur") return
+    val next = angleDeg.coerceIn(-90.0, 90.0)
+    updateDraftParams(linkedMapOf("angle" to next))
+    showHud("Linear Angle  ${next.toInt()}")
+  }
+
+  /**
+   * Applies a two-finger pinch to lensBlur: radius scales with finger distance
+   * from the drag-start radius (clamped 5..80); linear mode also rotates the
+   * band angle by [angleDeltaDeg] from its drag-start angle.
+   */
+  fun pinchLensBlur(
+    startRadiusRaw: Double,
+    startDistPx: Float,
+    distPx: Float,
+    linear: Boolean,
+    startAngleDeg: Double,
+    angleDeltaDeg: Float,
+  ) {
+    val draft = _uiState.value.edit.activeTool ?: return
+    if (draft.tool != "lensBlur") return
+    val radius = StageInteractions.pinchRadius(startRadiusRaw, startDistPx, distPx)
+    val patch = linkedMapOf<String, Any?>("radius" to radius)
+    if (linear) {
+      val angle = kotlin.math.round(startAngleDeg + angleDeltaDeg).coerceIn(-90.0, 90.0)
+      patch["angle"] = angle
+    }
+    updateDraftParams(patch)
+    showHud("Focus Radius  ${radius.toInt()}")
   }
 
   // ------------------------------------------------------------------
@@ -1049,6 +1391,10 @@ class EditorViewModel(
   }
 
   companion object {
+    private val SELECTIVE_POINT_KEYS = setOf(
+      "brightness", "contrast", "saturation", "structure", "radius",
+    )
+
     private fun defaultRenderDispatcher(): CoroutineDispatcher =
       Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "softseed-preview").apply { isDaemon = true }

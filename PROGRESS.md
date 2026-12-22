@@ -1,9 +1,31 @@
 ﻿## Current Handoff State
-- **Last Updated:** 2026-12-21 (P4.5 + P4.6 complete; P5.1 device audit complete)
-- **Active Phase:** Phase 4 complete (P4.1-P4.6); Phase 5 device audit complete on OPPO A74 5G
-- **Next Exact Task ID:** None — Phase 4 & Phase 5 device audit complete; soft-launch ready
-- **Last Verified Command & Result:** `.\gradlew.bat :app:testDebugUnitTest --console=plain` -> BUILD SUCCESSFUL, 260 tests 0 failed; `.\gradlew.bat :app:assembleRelease --console=plain` -> BUILD SUCCESSFUL, R8 minified
-- **Git HEAD:** b8324f0 (P4.5+P4.6: Finish sheets + stage overlays)
+- **Last Updated:** 2026-12-22 (on-device QA loop; selective verified, lensBlur next)
+- **Active Phase:** Phase 5 on-device QA & polish on OPPO A74 5G (CPH2197, API 33)
+- **Next Exact Task ID:** QA priority queue item 2 — `lensBlur` live audit on device
+- **Last Verified Command & Result:** `.\gradlew.bat :app:testDebugUnitTest --console=plain` -> BUILD SUCCESSFUL; `.\gradlew.bat :app:assembleRelease --console=plain` -> BUILD SUCCESSFUL and installed on CPH2197
+- **Git HEAD:** 8bad2f7 + uncommitted QA polish (see QA log below)
+
+## On-Device QA Log — 2026-12-22 (OPPO A74 5G / CPH2197 / API 33)
+
+### Priority tool checklist
+| # | Tool | Device verified | Notes |
+|---|---|---|---|
+| 1 | selective | YES | Add up to 8 points, drag/sample/RGB loupe #F5B800, red mask on drag, per-point brightness scrub, delete point, reset, Apply, Undo/Redo; no AGSL errors |
+| 2 | lensBlur | pending | — |
+| 3 | grainyFilm | pending | — |
+| 4 | tuneImage | pending | — |
+| 5 | glamourGlow | pending | — |
+| 6 | whiteBalance | pending | — |
+| 7 | curves | pending | — |
+| 8 | details | pending | — |
+| 9 | bloom / halation | pending | — |
+| 10 | crop | pending | — |
+| 11 | vignette | pending | — |
+| 12 | full-res export | pending | — |
+
+### Decision & Bug Log
+- **Selective — missing delete-point UI (fixed):** `EditorViewModel.deleteSelectivePoint()` existed but no UI/gesture invoked it. Added a red Delete point action in the active-tool action bar when points exist, wired to the active point; Reset now also clears transient loupe/mask/menu/add-mode state. Regression assertions added in `EditorViewModelTest.selective_activePointParams_maskLoupeAndRadius_stayInSync`. Verified on device: point added, delete removes it, 8 points accepted, 9th rejected.
+- **Pre-existing QA work committed with this pass:** stage gestures (axis-locked 10dp slop, 280dp scrub track, vertical 44dp parameter menu), selective per-point params/sampling/mask/loupe, lensBlur guides/center/pinch, atomic Look selection/toggle with undo/redo reconciliation. JVM tests added in `StageInteractionsTest`, `SelectiveSupportTest`, `LookStackTest`, `EditorViewModelTest`, `ToolShadersBatchBTest`.
 
 ## Release APK Sizes
 - Debug APK: 67,065,395 bytes (~64 MB)

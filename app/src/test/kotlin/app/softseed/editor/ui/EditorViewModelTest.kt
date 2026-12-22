@@ -13,13 +13,16 @@ import app.softseed.editor.engine.math.SizeI
 import app.softseed.editor.engine.model.CanonicalSpecs
 import app.softseed.editor.engine.model.EditLayer
 import app.softseed.editor.engine.model.EditState
+import app.softseed.editor.engine.model.LookStack
 import app.softseed.editor.engine.model.QuickLooks
 import app.softseed.editor.engine.model.ToolCatalog
 import app.softseed.editor.engine.model.TestFixtures
 import app.softseed.editor.engine.model.CurvePoint
 import app.softseed.editor.engine.model.SelectivePoint
 import app.softseed.editor.engine.model.bool
+import app.softseed.editor.engine.model.intOr
 import app.softseed.editor.engine.model.num
+import app.softseed.editor.engine.model.selectivePoints
 import app.softseed.editor.engine.model.str
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -234,7 +237,7 @@ class EditorViewModelTest {
   }
 
   @Test
-  fun quickLooksAndCustomLooks_appendLayersAsUndoableEntries() = runEditorTest { env ->
+  fun looks_replaceToggle_areAtomicAndUndoable() = runEditorTest { env ->
     val vm = env.vm
     vm.loadSample(SamplePhotos.LANDSCAPE)
     advanceUntilIdle()
@@ -246,53 +249,63 @@ class EditorViewModelTest {
     var state = vm.uiState.value
     assertEquals(2, state.layers.size)
     assertEquals(listOf("tuneImage", "details"), state.layers.map { it.tool })
+    assertEquals(LookStack.quickLookId("Pop"), state.activeLookId)
+    assertEquals(state.layers.map { it.id }.toSet(), state.activeLookLayerIds)
     assertTrue(state.canUndo)
     assertFalse(state.canRedo)
+    val popIds = state.layers.map { it.id }.toSet()
     val templateIds = QuickLooks.byName("Pop")!!.layers.map { it.id }.toSet()
     assertTrue(state.layers.none { it.id in templateIds })
-    assertEquals(2, state.layers.map { it.id }.toSet().size)
+    assertEquals(2, popIds.size)
     advanceUntilIdle()
     assertEquals(2, env.engine.requests.last().layers.size)
 
-    assertFalse(vm.saveCustomLook("   "))
+    // Re-tapping the active Look toggles it off in one step (never doubles).
+    assertTrue(vm.applyQuickLook("Pop"))
+    state = vm.uiState.value
+    assertTrue(state.layers.isEmpty())
+    assertNull(state.activeLookId)
+    assertTrue(state.activeLookLayerIds.isEmpty())
+    advanceUntilIdle()
+    assertTrue(env.engine.requests.last().layers.isEmpty())
+
+    // Undo restores the Look layers and redo removes them again.
+    vm.undo()
+    assertEquals(2, vm.uiState.value.layers.size)
+    vm.redo()
+    assertTrue(vm.uiState.value.layers.isEmpty())
+
+    // Clear history back to the empty stack, then apply a fresh Pop.
+    vm.undo()
+    vm.undo()
+    assertTrue(vm.uiState.value.layers.isEmpty())
+    assertFalse(vm.uiState.value.canUndo)
+    advanceUntilIdle()
+    assertTrue(vm.applyQuickLook("Pop"))
+    state = vm.uiState.value
+    assertEquals(LookStack.quickLookId("Pop"), state.activeLookId)
+    val popBeforeSwap = state.layers.map { it.id }.toSet()
+
     assertTrue(vm.saveCustomLook("  My Pop  "))
     state = vm.uiState.value
     assertEquals(listOf("My Pop"), state.customLooks.map { it.name })
     assertNull(state.sheet)
 
+    // Applying a different Look swaps the active Look atomically in one step.
     vm.applySavedLook(state.customLooks.single())
     state = vm.uiState.value
-    assertEquals(4, state.layers.size)
-    assertEquals(4, state.layers.map { it.id }.toSet().size)
-    advanceUntilIdle()
-    assertEquals(4, env.engine.requests.last().layers.size)
-
-    vm.undo()
-    vm.undo()
-    state = vm.uiState.value
-    assertTrue(state.layers.isEmpty())
-    assertFalse(state.canUndo)
-    assertTrue(state.canRedo)
-
-    vm.redo()
-    state = vm.uiState.value
     assertEquals(2, state.layers.size)
-    assertTrue(state.canUndo)
-    assertTrue(state.canRedo)
-
-    vm.redo()
-    state = vm.uiState.value
-    assertEquals(4, state.layers.size)
-    assertFalse(state.canRedo)
+    assertEquals(LookStack.savedLookId("My Pop"), state.activeLookId)
+    assertTrue(state.layers.none { it.id in popBeforeSwap })
+    assertEquals(2, state.layers.map { it.id }.toSet().size)
     advanceUntilIdle()
-    assertEquals(4, env.engine.requests.last().layers.size)
+    assertEquals(2, env.engine.requests.last().layers.size)
 
-    vm.undo()
-    vm.undo()
+    // Toggling the saved Look off removes only its own layers.
+    vm.applySavedLook(state.customLooks.single())
     state = vm.uiState.value
     assertTrue(state.layers.isEmpty())
-    advanceUntilIdle()
-    assertTrue(env.engine.requests.last().layers.isEmpty())
+    assertNull(state.activeLookId)
   }
 
   @Test
@@ -718,22 +731,34 @@ class EditorViewModelTest {
   // ------------------------------------------------------------------
 
   @Test
-  fun dialScrub_appliesMagneticSnapAndUpdatesDraft() = runEditorTest { env ->
+  fun dialScrub_capturesStartValue_uses280dpTrackAndMagneticSnap() = runEditorTest { env ->
     val vm = env.vm
     vm.loadSample(SamplePhotos.PORTRAIT)
     advanceUntilIdle()
     assertTrue(vm.openTool("tuneImage"))
     advanceUntilIdle()
 
-    // Scrub brightness from 0 by +100 units worth of delta (width=1000 -> span/1000 per px)
-    vm.scrubActiveParamBy(dxPx = 250f, canvasWidthPx = 1000f)
+    // 280 dp track at density 1: +70 px is +25% of span (-100..100) = +50.
+    vm.beginActiveParamScrub()
+    vm.scrubActiveParamBy(dxPx = 70f, density = 1f)
     advanceUntilIdle()
     assertEquals(50.0, vm.uiState.value.activeTool!!.params.num("brightness"), 0.0)
 
-    // Scrub back past default (0): magnetic snap pulls to 0
-    vm.scrubActiveParamBy(dxPx = -260f, canvasWidthPx = 1000f)
+    // Cumulative dx is relative to the drag start: finger back at origin restores 0.
+    vm.scrubActiveParamBy(dxPx = 0f, density = 1f)
     advanceUntilIdle()
     assertEquals(0.0, vm.uiState.value.activeTool!!.params.num("brightness"), 0.0)
+
+    // A tiny touch near the default never jumps and magnet-snaps to 0.
+    vm.scrubActiveParamBy(dxPx = 2.8f, density = 1f)
+    assertEquals(0.0, vm.uiState.value.activeTool!!.params.num("brightness"), 0.0)
+
+    // Density scales the track: 140 px at density 2 is the same +25% = +50.
+    vm.scrubActiveParamBy(dxPx = 140f, density = 2f)
+    assertEquals(50.0, vm.uiState.value.activeTool!!.params.num("brightness"), 0.0)
+
+    vm.endActiveParamScrub()
+    advanceUntilIdle()
     assertNull(vm.uiState.value.hudMessage) // HUD cleared after 800 ms (test dispatcher advances)
   }
 
@@ -1060,5 +1085,334 @@ class EditorViewModelTest {
     assertEquals(80, ExportFormat.effectiveQuality(ExportFormat.Format.JPEG, 10))
     assertEquals(100, ExportFormat.effectiveQuality(ExportFormat.Format.JPEG, 200))
     assertEquals(92, ExportFormat.effectiveQuality(ExportFormat.Format.JPEG, 92))
+  }
+
+  // ------------------------------------------------------------------
+  // Fix 2: selective point params, sampling, mask + loupe lifecycle
+  // ------------------------------------------------------------------
+
+  @Test
+  fun selective_activePointParams_maskLoupeAndRadius_stayInSync() = runEditorTest { env ->
+    val vm = env.vm
+    vm.loadSample(SamplePhotos.PORTRAIT)
+    advanceUntilIdle()
+    assertTrue(vm.openTool("selective"))
+    advanceUntilIdle()
+
+    var draft = vm.uiState.value.activeTool!!
+    assertTrue(draft.params.bool("addMode"))
+    assertTrue(draft.params.selectivePoints().isEmpty())
+    assertTrue(vm.uiState.value.selectiveAddMode)
+
+    // Adding samples the source (mid-gray fallback when no bitmap), activates
+    // the newest point, exits add mode and shows the point's values.
+    vm.addSelectivePoint(0.2f, 0.4f)
+    advanceUntilIdle()
+    vm.addSelectivePoint(0.7f, 0.6f)
+    advanceUntilIdle()
+    draft = vm.uiState.value.activeTool!!
+    var points = draft.params.selectivePoints()
+    assertEquals(2, points.size)
+    assertEquals(0.2, points[0].x, 1e-4)
+    assertEquals(0.4, points[0].y, 1e-4)
+    assertEquals(0.7, points[1].x, 1e-4)
+    assertEquals(0.6, points[1].y, 1e-4)
+    assertEquals(0.5, points[0].sampleR, 1e-6)
+    assertEquals(0.5, points[0].sampleG, 1e-6)
+    assertEquals(0.5, points[0].sampleB, 1e-6)
+    assertEquals(0.28, points[0].radius, 1e-9)
+    assertEquals(1, draft.params.intOr("activePoint"))
+    assertFalse(vm.uiState.value.selectiveAddMode)
+    assertFalse(draft.params.bool("addMode"))
+    assertEquals(1.0, draft.params.num("activePoint"), 0.0)
+
+    // Per-point dial edits touch only the active point and mirror top-level.
+    vm.updateDraftParam("brightness", 25.0)
+    vm.updateDraftParam("contrast", -15.0)
+    vm.updateDraftParam("saturation", 10.0)
+    vm.updateDraftParam("structure", 5.0)
+    vm.updateDraftParam("radius", 46.0)
+    draft = vm.uiState.value.activeTool!!
+    points = draft.params.selectivePoints()
+    assertEquals(25.0, points[1].brightness, 0.0)
+    assertEquals(-15.0, points[1].contrast, 0.0)
+    assertEquals(10.0, points[1].saturation, 0.0)
+    assertEquals(5.0, points[1].structure, 0.0)
+    assertEquals(0.46, points[1].radius, 1e-9)
+    assertEquals(0.0, points[0].brightness, 0.0)
+    assertEquals(0.0, points[0].contrast, 0.0)
+    assertEquals(46.0, draft.params.num("radius"), 0.0)
+
+    val spec = vm.catalog.requireTool("selective")
+    val brightnessSpec = spec.params.first { it.id == "brightness" }
+    val radiusSpec = spec.params.first { it.id == "radius" }
+    assertEquals(25.0, vm.activeParamValue(brightnessSpec), 0.0)
+    assertEquals(46.0, vm.activeParamValue(radiusSpec), 1e-6)
+
+    // showMask is mirrored into the draft params the shader binder reads.
+    vm.setSelectiveMaskVisible(true)
+    assertTrue(vm.uiState.value.showSelectiveMask)
+    assertTrue(vm.uiState.value.activeTool!!.params.bool("showMask"))
+    vm.toggleSelectiveMask()
+    advanceUntilIdle()
+    assertFalse(vm.uiState.value.showSelectiveMask)
+    assertFalse(vm.uiState.value.activeTool!!.params.bool("showMask"))
+
+    // Dragging point 0 switches the active point, loupe and mask on; its dial
+    // values now reflect point 0 (0), not the previously active point (25).
+    vm.beginSelectivePointDrag(0)
+    var state = vm.uiState.value
+    assertEquals(0, state.activeTool!!.params.intOr("activePoint"))
+    assertTrue(state.showSelectiveMask)
+    assertTrue(state.activeTool!!.params.bool("showMask"))
+    assertEquals(0.2f, state.loupePosition!!.first, 1e-4f)
+    assertEquals(0.4f, state.loupePosition!!.second, 1e-4f)
+    assertEquals(0.0, state.activeTool!!.params.num("brightness"), 0.0)
+    assertEquals(0.0, vm.activeParamValue(brightnessSpec), 0.0)
+
+    // Moving clamps to the fitted image rect and resamples/writes the point.
+    vm.moveActiveSelectivePointTo(0.5f, 0.25f)
+    vm.moveActiveSelectivePointTo(1.5f, -0.5f)
+    state = vm.uiState.value
+    points = state.activeTool!!.params.selectivePoints()
+    assertEquals(0.98, points[0].x, 1e-6)
+    assertEquals(0.02, points[0].y, 1e-6)
+    assertEquals(0.98f, state.loupePosition!!.first, 1e-4f)
+    assertEquals(0.02f, state.loupePosition!!.second, 1e-4f)
+    assertTrue(state.showSelectiveMask)
+
+    // Radius handle writes clamp to 5..80 raw and stay normalized on the point.
+    vm.setActiveSelectiveRadius(64.0)
+    advanceUntilIdle()
+    state = vm.uiState.value
+    assertEquals(0.64, state.activeTool!!.params.selectivePoints()[0].radius, 1e-9)
+    assertEquals(64.0, state.activeTool!!.params.num("radius"), 1e-9)
+    assertTrue(state.showSelectiveMask)
+    vm.setActiveSelectiveRadius(500.0)
+    assertEquals(0.8, vm.uiState.value.activeTool!!.params.selectivePoints()[0].radius, 1e-9)
+    vm.setActiveSelectiveRadius(1.0)
+    assertEquals(0.05, vm.uiState.value.activeTool!!.params.selectivePoints()[0].radius, 1e-9)
+
+    // Finger lift clears the loupe, mask and showMask flag.
+    vm.endSelectiveDrag()
+    advanceUntilIdle()
+    state = vm.uiState.value
+    assertNull(state.loupePosition)
+    assertFalse(state.showSelectiveMask)
+    assertFalse(state.activeTool!!.params.bool("showMask"))
+
+    // Dragging by id moves relative, selects that point and shows the mask.
+    vm.moveSelectivePoint(points[1].id, dx = 0.05f, dy = -0.05f)
+    advanceUntilIdle()
+    state = vm.uiState.value
+    val moved1 = state.activeTool!!.params.selectivePoints()[1]
+    assertEquals(0.75, moved1.x, 1e-6)
+    assertEquals(0.55, moved1.y, 1e-6)
+    assertEquals(1, state.activeTool!!.params.intOr("activePoint"))
+    assertTrue(state.showSelectiveMask)
+    vm.endSelectiveDrag()
+
+    // Deleting the active point moves activePoint and clears lugging state.
+    vm.beginSelectivePointDrag(1)
+    vm.deleteSelectivePoint(1)
+    advanceUntilIdle()
+    state = vm.uiState.value
+    assertEquals(1, state.activeTool!!.params.selectivePoints().size)
+    assertEquals(0, state.activeTool!!.params.intOr("activePoint"))
+    assertNull(state.loupePosition)
+    assertFalse(state.showSelectiveMask)
+    assertFalse(state.activeTool!!.params.bool("showMask"))
+
+    // Add-mode toggle mirrors into the draft params.
+    vm.setSelectiveAddMode(true)
+    advanceUntilIdle()
+    assertTrue(vm.uiState.value.selectiveAddMode)
+    assertTrue(vm.uiState.value.activeTool!!.params.bool("addMode"))
+    vm.setSelectiveAddMode(false)
+    assertFalse(vm.uiState.value.selectiveAddMode)
+    assertFalse(vm.uiState.value.activeTool!!.params.bool("addMode"))
+
+    // Reset restores defaults and clears transient mask/loupe/menu/add-mode state.
+    vm.beginSelectivePointDrag(0)
+    vm.setSelectiveAddMode(true)
+    vm.openParamMenu()
+    vm.resetActiveTool()
+    advanceUntilIdle()
+    state = vm.uiState.value
+    assertTrue(state.activeTool!!.params.selectivePoints().isEmpty())
+    assertTrue(state.selectiveAddMode)
+    assertFalse(state.showSelectiveMask)
+    assertNull(state.loupePosition)
+    assertFalse(state.showParamMenu)
+  }
+
+  @Test
+  fun selectiveDialScrub_editsOnlyTheActivePointFromItsOwnStart() = runEditorTest { env ->
+    val vm = env.vm
+    vm.loadSample(SamplePhotos.PORTRAIT)
+    advanceUntilIdle()
+    assertTrue(vm.openTool("selective"))
+    advanceUntilIdle()
+    vm.addSelectivePoint(0.3f, 0.3f)
+    vm.addSelectivePoint(0.6f, 0.6f)
+    advanceUntilIdle()
+
+    val spec = vm.catalog.requireTool("selective")
+    val brightnessIndex = spec.params.indexOfFirst { it.id == "brightness" }
+    vm.selectActiveParam(brightnessIndex)
+    vm.beginActiveParamScrub()
+    vm.scrubActiveParamBy(dxPx = 70f, density = 1f) // +25% of 200 = +50
+    vm.endActiveParamScrub()
+    advanceUntilIdle()
+
+    var points = vm.uiState.value.activeTool!!.params.selectivePoints()
+    assertEquals(0.0, points[0].brightness, 0.0)
+    assertEquals(50.0, points[1].brightness, 0.0)
+    assertEquals(50.0, vm.uiState.value.activeTool!!.params.num("brightness"), 0.0)
+
+    // Switching to point 0 starts its scrub from its own value (0), not 50.
+    vm.beginSelectivePointDrag(0)
+    vm.beginActiveParamScrub()
+    vm.scrubActiveParamBy(dxPx = 14f, density = 1f) // +10
+    vm.endActiveParamScrub()
+    advanceUntilIdle()
+    points = vm.uiState.value.activeTool!!.params.selectivePoints()
+    assertEquals(10.0, points[0].brightness, 0.0)
+    assertEquals(50.0, points[1].brightness, 0.0)
+  }
+
+  // ------------------------------------------------------------------
+  // Fix 3: lens-blur center / radius / angle / pinch helpers
+  // ------------------------------------------------------------------
+
+  @Test
+  fun lensBlur_radiusAngleCenterAndPinch_stayWithinRange() = runEditorTest { env ->
+    val vm = env.vm
+    vm.loadSample(SamplePhotos.PORTRAIT)
+    advanceUntilIdle()
+    assertTrue(vm.openTool("lensBlur"))
+    advanceUntilIdle()
+
+    var draft = vm.uiState.value.activeTool!!
+    assertEquals("radial", draft.params.str("mode", "radial"))
+    assertEquals(28.0, draft.params.num("radius"), 0.0)
+
+    vm.moveFocusRingTo(0.7f, 0.2f)
+    advanceUntilIdle()
+    assertEquals(0.7, vm.uiState.value.activeTool!!.params.num("centerX"), 1e-6)
+    assertEquals(0.2, vm.uiState.value.activeTool!!.params.num("centerY"), 1e-6)
+    vm.moveFocusRingTo(2f, -1f)
+    assertEquals(0.95, vm.uiState.value.activeTool!!.params.num("centerX"), 1e-6)
+    assertEquals(0.05, vm.uiState.value.activeTool!!.params.num("centerY"), 1e-6)
+
+    // Radius clamps to the spec range 5..80 (raw percent, normalized by binder).
+    vm.setLensBlurRadius(60.0)
+    assertEquals(60.0, vm.uiState.value.activeTool!!.params.num("radius"), 0.0)
+    vm.setLensBlurRadius(200.0)
+    assertEquals(80.0, vm.uiState.value.activeTool!!.params.num("radius"), 0.0)
+    vm.setLensBlurRadius(1.0)
+    assertEquals(5.0, vm.uiState.value.activeTool!!.params.num("radius"), 0.0)
+
+    // Angle clamps to -90..90 degrees.
+    vm.setLensBlurAngle(45.0)
+    assertEquals(45.0, vm.uiState.value.activeTool!!.params.num("angle"), 0.0)
+    vm.setLensBlurAngle(150.0)
+    assertEquals(90.0, vm.uiState.value.activeTool!!.params.num("angle"), 0.0)
+    vm.setLensBlurAngle(-150.0)
+    assertEquals(-90.0, vm.uiState.value.activeTool!!.params.num("angle"), 0.0)
+
+    // Radial pinch scales radius only and never touches angle.
+    vm.setLensBlurRadius(30.0)
+    vm.setLensBlurAngle(20.0)
+    vm.pinchLensBlur(
+      startRadiusRaw = 30.0,
+      startDistPx = 100f,
+      distPx = 200f,
+      linear = false,
+      startAngleDeg = 20.0,
+      angleDeltaDeg = 30f,
+    )
+    draft = vm.uiState.value.activeTool!!
+    assertEquals(60.0, draft.params.num("radius"), 1e-6)
+    assertEquals(20.0, draft.params.num("angle"), 1e-6)
+
+    // Linear pinch scales radius and rotates the band angle (rounded, clamped).
+    vm.updateDraftParams(mapOf("mode" to "linear"))
+    vm.pinchLensBlur(
+      startRadiusRaw = 30.0,
+      startDistPx = 100f,
+      distPx = 160f,
+      linear = true,
+      startAngleDeg = 10.0,
+      angleDeltaDeg = 30.2f,
+    )
+    draft = vm.uiState.value.activeTool!!
+    assertEquals("linear", draft.params.str("mode", "radial"))
+    assertEquals(48.0, draft.params.num("radius"), 1e-6)
+    assertEquals(40.0, draft.params.num("angle"), 1e-6)
+
+    vm.pinchLensBlur(
+      startRadiusRaw = 70.0,
+      startDistPx = 100f,
+      distPx = 400f,
+      linear = true,
+      startAngleDeg = 80.0,
+      angleDeltaDeg = 45f,
+    )
+    draft = vm.uiState.value.activeTool!!
+    assertEquals(80.0, draft.params.num("radius"), 1e-6)
+    assertEquals(90.0, draft.params.num("angle"), 1e-6)
+
+    // Degenerate pinch start distance keeps the starting radius clamped.
+    vm.pinchLensBlur(28.0, 0f, 100f, linear = false, startAngleDeg = 0.0, angleDeltaDeg = 0f)
+    assertEquals(28.0, vm.uiState.value.activeTool!!.params.num("radius"), 1e-6)
+  }
+
+  // ------------------------------------------------------------------
+  // Fix 5: floating param menu open/select/close from vertical drag
+  // ------------------------------------------------------------------
+
+  @Test
+  fun paramMenu_verticalHelpers_openSelectClampClose() = runEditorTest { env ->
+    val vm = env.vm
+    vm.loadSample(SamplePhotos.PORTRAIT)
+    advanceUntilIdle()
+    assertTrue(vm.openTool("tuneImage"))
+    advanceUntilIdle()
+
+    val count = vm.catalog.requireTool("tuneImage").params.size
+    assertTrue(count >= 2)
+    assertFalse(vm.uiState.value.showParamMenu)
+
+    vm.openParamMenu()
+    assertTrue(vm.uiState.value.showParamMenu)
+    vm.closeParamMenu()
+    assertFalse(vm.uiState.value.showParamMenu)
+
+    vm.toggleParamMenu()
+    assertTrue(vm.uiState.value.showParamMenu)
+    vm.toggleParamMenu()
+    assertFalse(vm.uiState.value.showParamMenu)
+
+    // open/close are idempotent and selectActiveParam clamps within the list.
+    vm.openParamMenu()
+    vm.openParamMenu()
+    assertTrue(vm.uiState.value.showParamMenu)
+    vm.selectActiveParam(1)
+    assertEquals(1, vm.uiState.value.activeParamIndex)
+    // Selection alone leaves the menu visible for the finger-lift commit.
+    assertTrue(vm.uiState.value.showParamMenu)
+    vm.selectActiveParam(999)
+    assertEquals(count - 1, vm.uiState.value.activeParamIndex)
+    vm.selectActiveParam(-5)
+    assertEquals(0, vm.uiState.value.activeParamIndex)
+
+    // closeParamMenu dismisses; opening clears on tool cancel/apply.
+    vm.closeParamMenu()
+    vm.closeParamMenu()
+    assertFalse(vm.uiState.value.showParamMenu)
+    vm.openParamMenu()
+    vm.cancelActiveTool()
+    assertFalse(vm.uiState.value.showParamMenu)
   }
 }

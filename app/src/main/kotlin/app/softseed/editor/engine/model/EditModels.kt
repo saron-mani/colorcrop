@@ -327,6 +327,10 @@ data class EditState(
         return copy(history = history.push(layers + added), activeTool = null)
     }
 
+    /** Replaces the committed stack with [next] as one undoable step. */
+    fun replaceLayers(next: List<EditLayer>): EditState =
+        copy(history = history.push(cloneLayers(next)), activeTool = null)
+
     companion object {
         const val DRAFT_LAYER_ID = "__draft__"
     }
