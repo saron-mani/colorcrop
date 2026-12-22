@@ -18,6 +18,7 @@ import app.softseed.editor.engine.model.QuickLooks
 import app.softseed.editor.engine.model.ToolCatalog
 import app.softseed.editor.engine.model.TestFixtures
 import app.softseed.editor.engine.model.CurvePoint
+import app.softseed.editor.engine.model.CurvePresets
 import app.softseed.editor.engine.model.SelectivePoint
 import app.softseed.editor.engine.model.bool
 import app.softseed.editor.engine.model.intOr
@@ -923,6 +924,87 @@ class EditorViewModelTest {
     val point1 = rPoints!![1] as? CurvePoint
     assertEquals(0.3, point1!!.x, 0.001)
     assertEquals(0.7, point1!!.y, 0.001)
+  }
+
+  @Test
+  fun curvesPointEditing_clampsNeighbours_pinsEndpoints_addRemovePoint() = runEditorTest { env ->
+    val vm = env.vm
+    vm.loadSample(SamplePhotos.PORTRAIT)
+    advanceUntilIdle()
+    assertTrue(vm.openTool("curves"))
+    advanceUntilIdle()
+
+    // Add an internal point at (0.5, 0.5) on the default rgb identity curve.
+    assertTrue(vm.addCurvesPoint(0.5, 0.5))
+    advanceUntilIdle()
+    assertEquals(1, vm.uiState.value.curvesSelectedPoint)
+    var pts = CurvePresets.parseCurvePoints(vm.uiState.value.activeTool!!.params["rgbPoints"])!!
+    assertEquals(3, pts.size)
+    assertEquals(0.5, pts[1].x, 1e-9)
+    assertEquals(0.5, pts[1].y, 1e-9)
+
+    // Moving the internal point clamps x between its neighbours (0.02 gap).
+    vm.moveCurvesPoint(x = -1.0, y = 0.8)
+    advanceUntilIdle()
+    pts = CurvePresets.parseCurvePoints(vm.uiState.value.activeTool!!.params["rgbPoints"])!!
+    assertEquals(0.02, pts[1].x, 1e-9)
+    assertEquals(0.8, pts[1].y, 1e-9)
+    vm.moveCurvesPoint(x = 5.0, y = 0.1)
+    advanceUntilIdle()
+    pts = CurvePresets.parseCurvePoints(vm.uiState.value.activeTool!!.params["rgbPoints"])!!
+    assertEquals(0.98, pts[1].x, 1e-9)
+    assertEquals(0.1, pts[1].y, 1e-9)
+
+    // Endpoints are pinned: selecting and "moving" them keeps x at 0 / 1.
+    vm.selectCurvesPoint(0)
+    vm.moveCurvesPoint(x = 0.7, y = 0.3)
+    advanceUntilIdle()
+    pts = CurvePresets.parseCurvePoints(vm.uiState.value.activeTool!!.params["rgbPoints"])!!
+    assertEquals(0.0, pts[0].x, 1e-9)
+    assertEquals(0.3, pts[0].y, 1e-9)
+    vm.selectCurvesPoint(2)
+    vm.moveCurvesPoint(x = 0.4, y = 0.9)
+    advanceUntilIdle()
+    pts = CurvePresets.parseCurvePoints(vm.uiState.value.activeTool!!.params["rgbPoints"])!!
+    assertEquals(1.0, pts[2].x, 1e-9)
+    assertEquals(0.9, pts[2].y, 1e-9)
+
+    // Endpoints cannot be removed; the internal point can.
+    vm.selectCurvesPoint(0)
+    assertFalse(vm.removeSelectedCurvesPoint())
+    vm.selectCurvesPoint(2)
+    assertFalse(vm.removeSelectedCurvesPoint())
+    vm.selectCurvesPoint(1)
+    assertTrue(vm.removeSelectedCurvesPoint())
+    advanceUntilIdle()
+    pts = CurvePresets.parseCurvePoints(vm.uiState.value.activeTool!!.params["rgbPoints"])!!
+    assertEquals(2, pts.size)
+    assertEquals(-1, vm.uiState.value.curvesSelectedPoint)
+
+    // Max 10 points per channel (web parity).
+    repeat(8) { assertTrue(vm.addCurvesPoint(0.1 + it * 0.1, 0.5)) }
+    advanceUntilIdle()
+    assertFalse(vm.addCurvesPoint(0.55, 0.5))
+  }
+
+  @Test
+  fun curvesParsing_acceptsJsonMapsAndTypedPoints() {
+    val jsonMaps: List<Any?> = listOf(
+      linkedMapOf<String, Any?>("x" to 0.0, "y" to 0.0),
+      linkedMapOf<String, Any?>("x" to 1.2, "y" to -0.5), // clamped to 1.0 / 0.0
+    )
+    val fromMaps = CurvePresets.parseCurvePoints(jsonMaps)!!
+    assertEquals(2, fromMaps.size)
+    assertEquals(1.0, fromMaps[1].x, 1e-9)
+    assertEquals(0.0, fromMaps[1].y, 1e-9)
+
+    val typed = listOf(CurvePoint(0.25, 0.75), CurvePoint(1.0, 1.0))
+    val fromTyped = CurvePresets.parseCurvePoints(typed)!!
+    assertEquals(0.25, fromTyped[0].x, 1e-9)
+    assertEquals(0.75, fromTyped[0].y, 1e-9)
+
+    // Malformed entries are dropped, not fatal.
+    assertEquals(1, CurvePresets.parseCurvePoints(listOf(mapOf("x" to 0.5), CurvePoint(0.0, 0.0)))!!.size)
   }
 
   // ------------------------------------------------------------------

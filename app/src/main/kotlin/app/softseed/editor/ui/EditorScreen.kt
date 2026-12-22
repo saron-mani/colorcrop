@@ -1571,7 +1571,17 @@ private fun ActiveToolOverlay(
         }
       }
       "brush", "healing" -> {
-        val strokes = (params["strokes"] as? List<BrushStroke>) ?: emptyList()
+        // Strokes are stored as canonical JSON maps in params; accept typed
+        // BrushStroke values too so the overlay never casts a List<Map> to
+        // List<BrushStroke> (ClassCastException in release builds).
+        val rawStrokes = params["strokes"] as? List<*> ?: emptyList<Any?>()
+        val strokes = rawStrokes.mapNotNull { item ->
+          when (item) {
+            is BrushStroke -> item
+            is Map<*, *> -> BrushStroke.fromJson(item)
+            else -> null
+          }
+        }
         strokes.forEach { stroke: BrushStroke ->
           if (stroke.points.isNotEmpty()) {
             val path = androidx.compose.ui.graphics.Path()
@@ -1617,7 +1627,7 @@ private fun ActiveToolOverlay(
           "b" -> "bPoints"
           else -> "rgbPoints"
         }
-        val points = (params[key] as? List<CurvePoint>) ?: emptyList()
+        val points = CurvePresets.parseCurvePoints(params[key]) ?: emptyList()
         if (points.size >= 2) {
           val graphWidth = widthPx * 0.6f
           val graphHeight = heightPx * 0.3f
@@ -1649,30 +1659,19 @@ private fun ActiveToolOverlay(
           )
           // Draw curve as line segments between points
           points.forEachIndexed { i: Int, p: CurvePoint ->
+            val px = graphX + (p.x.toFloat() * graphWidth)
+            val py = graphY + graphHeight - (p.y.toFloat() * graphHeight)
             if (i > 0) {
               val prev = points[i - 1]
               val p1x = graphX + (prev.x.toFloat() * graphWidth)
               val p1y = graphY + graphHeight - (prev.y.toFloat() * graphHeight)
-              val p2x = graphX + (p.x.toFloat() * graphWidth)
-              val p2y = graphY + graphHeight - (p.y.toFloat() * graphHeight)
               drawLine(
                 color = SsAccent,
                 start = Offset(p1x, p1y),
-                end = Offset(p2x, p2y),
+                end = Offset(px, py),
                 strokeWidth = 2f,
               )
             }
-          }
-          val selectedIdx = state.curvesSelectedPoint
-          if (selectedIdx >= 0 && selectedIdx < points.size) {
-            val p = points[selectedIdx]
-            val spx = graphX + (p.x.toFloat() * graphWidth)
-            val spy = graphY + graphHeight - (p.y.toFloat() * graphHeight)
-            drawCircle(
-              color = SsAccent,
-              center = Offset(spx, spy),
-              radius = 6f,
-            )
           }
         }
       }

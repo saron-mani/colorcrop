@@ -23,6 +23,7 @@ import app.softseed.editor.engine.model.CurvePoint
 import app.softseed.editor.engine.model.CurvePresets
 import app.softseed.editor.engine.model.EditLayer
 import app.softseed.editor.engine.model.EditState
+import app.softseed.editor.engine.model.JsonMap
 import app.softseed.editor.engine.model.LookStack
 import app.softseed.editor.engine.model.ParamSpec
 import app.softseed.editor.engine.model.Point2D
@@ -866,14 +867,32 @@ class EditorViewModel(
 
   // -- `curves`: channel tab, preset, spline point ---------------------
 
+  private fun curvesKey(channel: String): String? = when (channel) {
+    "rgb" -> "rgbPoints"
+    "r" -> "rPoints"
+    "g" -> "gPoints"
+    "b" -> "bPoints"
+    else -> null
+  }
+
+  private fun curvesPointsFor(params: JsonMap, channel: String): List<CurvePoint> {
+    val key = curvesKey(channel) ?: return emptyList()
+    return CurvePresets.parseCurvePoints(params[key])
+      ?: listOf(CurvePoint(0.0, 0.0), CurvePoint(1.0, 1.0))
+  }
+
+  private fun writeCurvesPoints(channel: String, points: List<CurvePoint>) {
+    val key = curvesKey(channel) ?: return
+    updateDraftParams(linkedMapOf(key to points.toList()))
+  }
+
   /** Selects the curves channel tab (rgb / r / g / b). */
   fun setCurvesChannel(channel: String) {
     val state = _uiState.value
     if (state.edit.activeTool?.tool != "curves") return
-    val valid = listOf("rgb", "r", "g", "b")
-    if (channel !in valid) return
+    if (curvesKey(channel) == null) return
     if (channel == state.curvesChannel) return
-    updateState { it.copy(curvesChannel = channel) }
+    updateState { it.copy(curvesChannel = channel, curvesSelectedPoint = -1) }
   }
 
   /** Applies a curves preset index (0..6) and rewrites the four spline arrays. */
@@ -884,7 +903,7 @@ class EditorViewModel(
     val next = index.coerceIn(0, CanonicalSpecs.CURVE_PRESET_COUNT - 1)
     val params = CurvePresets.applyToParams(draft.params.toMutableMap(), next)
     updateDraftParams(params)
-    updateState { it.copy(curvesChannel = "rgb") }
+    updateState { it.copy(curvesChannel = "rgb", curvesSelectedPoint = -1) }
     showHud("Curves preset ${CurvePresets.presetName(next)}")
   }
 
@@ -892,32 +911,75 @@ class EditorViewModel(
   fun selectCurvesPoint(index: Int) {
     val state = _uiState.value
     if (state.edit.activeTool?.tool != "curves") return
-    val clamped = index.coerceIn(-1, 7)
+    val clamped = index.coerceIn(-1, 9)
     if (clamped == state.curvesSelectedPoint) return
     updateState { it.copy(curvesSelectedPoint = clamped) }
   }
 
-  /** Moves the selected curves point on the current channel to (x, y). */
+  /**
+   * Moves the selected curves point on the current channel to (x, y). The x
+   * coordinate stays between its neighbours (as in the web editor), endpoints
+   * keep their pinned x, and y is clamped to 0..1.
+   */
   fun moveCurvesPoint(x: Double, y: Double) {
     val state = _uiState.value
     val draft = state.edit.activeTool ?: return
     if (draft.tool != "curves") return
     val channel = state.curvesChannel
     val idx = state.curvesSelectedPoint
-    if (idx < 0) return
-    val key = when (channel) {
-      "rgb" -> "rgbPoints"
-      "r" -> "rPoints"
-      "g" -> "gPoints"
-      "b" -> "bPoints"
-      else -> return
-    }
-    val points = (draft.params[key] as? List<*>)?.mapNotNull { it as? Map<*, *> }
-        ?.map { CurvePoint((it["x"] as? Number)?.toDouble() ?: 0.0, (it["y"] as? Number)?.toDouble() ?: 0.0) }
-        ?: emptyList()
+    if (idx < 0 || curvesKey(channel) == null) return
+    val points = curvesPointsFor(draft.params, channel)
     if (idx !in points.indices) return
-    val next = points.toMutableList().apply { set(idx, CurvePoint(x.coerceIn(0.0, 1.0), y.coerceIn(0.0, 1.0))) }
-    updateDraftParams(linkedMapOf(key to next))
+    val isFirst = idx == 0
+    val isLast = idx == points.lastIndex
+    val minX = if (isFirst) 0.0 else points[idx - 1].x + 0.02
+    val maxX = if (isLast) 1.0 else points[idx + 1].x - 0.02
+    val nx = when {
+      isFirst -> 0.0
+      isLast -> 1.0
+      else -> x.coerceIn(minX, maxX)
+    }
+    val next = points.toMutableList().apply {
+      set(idx, CurvePoint(nx, y.coerceIn(0.0, 1.0)))
+    }
+    writeCurvesPoints(channel, next)
+  }
+
+  /**
+   * Adds a control point at (x, y) on the active channel (max 10 points,
+   * matching the web editor), sorts by x and selects the new point.
+   */
+  fun addCurvesPoint(x: Double, y: Double): Boolean {
+    val state = _uiState.value
+    val draft = state.edit.activeTool ?: return false
+    if (draft.tool != "curves") return false
+    val channel = state.curvesChannel
+    if (curvesKey(channel) == null) return false
+    val points = curvesPointsFor(draft.params, channel)
+    if (points.size >= 10) return false
+    val px = x.coerceIn(0.0, 1.0)
+    val py = y.coerceIn(0.0, 1.0)
+    val next = (points + CurvePoint(px, py)).sortedBy { it.x }
+    val newIndex = next.indexOfFirst { it.x == px && it.y == py }.coerceAtLeast(0)
+    writeCurvesPoints(channel, next)
+    updateState { it.copy(curvesSelectedPoint = newIndex) }
+    return true
+  }
+
+  /** Removes the selected internal curve point; endpoints are pinned. */
+  fun removeSelectedCurvesPoint(): Boolean {
+    val state = _uiState.value
+    val draft = state.edit.activeTool ?: return false
+    if (draft.tool != "curves") return false
+    val channel = state.curvesChannel
+    if (curvesKey(channel) == null) return false
+    val idx = state.curvesSelectedPoint
+    val points = curvesPointsFor(draft.params, channel)
+    if (idx <= 0 || idx >= points.lastIndex) return false
+    val next = points.toMutableList().apply { removeAt(idx) }
+    writeCurvesPoints(channel, next)
+    updateState { it.copy(curvesSelectedPoint = -1) }
+    return true
   }
 
   // -- `selective`: max-8 points, mask, add mode ----------------------

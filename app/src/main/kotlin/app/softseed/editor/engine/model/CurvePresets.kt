@@ -88,13 +88,25 @@ object CurvePresets {
     fun pointsToJson(points: List<CurvePoint>): List<JsonMap> =
         points.map { linkedMapOf<String, Any?>("x" to it.x, "y" to it.y) }
 
+    /**
+     * Parses curve points from either canonical JSON maps (`{x, y}`) or typed
+     * [CurvePoint] values, clamping both axes to [0, 1].
+     */
     fun parseCurvePoints(value: Any?): List<CurvePoint>? {
         val list = value as? List<*> ?: return null
         val points = list.mapNotNull { item ->
-            val m = item as? Map<*, *> ?: return@mapNotNull null
-            val x = (m["x"] as? Number)?.toDouble() ?: return@mapNotNull null
-            val y = (m["y"] as? Number)?.toDouble() ?: return@mapNotNull null
-            CurvePoint(x.coerceIn(0.0, 1.0), y.coerceIn(0.0, 1.0))
+            when (item) {
+                is CurvePoint -> CurvePoint(
+                    item.x.coerceIn(0.0, 1.0),
+                    item.y.coerceIn(0.0, 1.0),
+                )
+                is Map<*, *> -> {
+                    val x = (item["x"] as? Number)?.toDouble() ?: return@mapNotNull null
+                    val y = (item["y"] as? Number)?.toDouble() ?: return@mapNotNull null
+                    CurvePoint(x.coerceIn(0.0, 1.0), y.coerceIn(0.0, 1.0))
+                }
+                else -> null
+            }
         }
         return points.takeIf { it.isNotEmpty() }
     }

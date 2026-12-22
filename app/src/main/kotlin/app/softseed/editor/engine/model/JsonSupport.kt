@@ -31,6 +31,7 @@ object JsonSupport {
         is Boolean -> value
         is String -> value
         is SelectivePoint -> normalize(value.toJsonMap())
+        is CurvePoint -> normalize(linkedMapOf<String, Any?>("x" to value.x, "y" to value.y))
         is Map<*, *> -> {
             val out = LinkedHashMap<String, Any?>()
             for ((k, v) in value) out[k.toString()] = normalize(v)
@@ -78,6 +79,7 @@ object JsonSupport {
         is Boolean -> value
         is String -> value
         is SelectivePoint -> toOrgJson(value.toJsonMap())
+        is CurvePoint -> toOrgJson(linkedMapOf<String, Any?>("x" to value.x, "y" to value.y))
         is Number -> numberToJson(value.toDouble())
         else -> value.toString()
     }
