@@ -1,0 +1,1128 @@
+package app.softseed.editor.ui.components
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Colorize
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Flip
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Rotate90DegreesCw
+import androidx.compose.material.icons.outlined.SwapHoriz
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import app.softseed.editor.engine.model.CanonicalSpecs
+import app.softseed.editor.engine.model.CurvePresets
+import app.softseed.editor.engine.model.JsonMap
+import app.softseed.editor.engine.model.QuickLooks
+import app.softseed.editor.engine.model.bool
+import app.softseed.editor.engine.model.intOr
+import app.softseed.editor.engine.model.selectivePoints
+import app.softseed.editor.engine.model.str
+import app.softseed.editor.ui.EditorUiState
+import app.softseed.editor.ui.EditorViewModel
+import app.softseed.editor.ui.theme.SsAccent
+import app.softseed.editor.ui.theme.SsAccentSoft
+import app.softseed.editor.ui.theme.SsBg
+import app.softseed.editor.ui.theme.SsBorderActive
+import app.softseed.editor.ui.theme.SsBorderClose
+import app.softseed.editor.ui.theme.SsBorderHud
+import app.softseed.editor.ui.theme.SsBorderPill
+import app.softseed.editor.ui.theme.SsBorderSoft
+import app.softseed.editor.ui.theme.SsDanger
+import app.softseed.editor.ui.theme.SsDialBg
+import app.softseed.editor.ui.theme.SsDimens
+import app.softseed.editor.ui.theme.SsHudBg
+import app.softseed.editor.ui.theme.SsSuccess
+import app.softseed.editor.ui.theme.SsSuccessBg
+import app.softseed.editor.ui.theme.SsSurfaceCard
+import app.softseed.editor.ui.theme.SsSurfaceChip
+import app.softseed.editor.ui.theme.SsSurfaceClose
+import app.softseed.editor.ui.theme.SsTextLabel
+import app.softseed.editor.ui.theme.SsTextMuted
+import app.softseed.editor.ui.theme.SsTextPrimary
+import app.softseed.editor.ui.theme.SsTintTickMajor
+import app.softseed.editor.ui.theme.SsType
+import kotlin.math.roundToInt
+// ===========================================================================
+// Floating vertical parameter menu (UI_REF_SPEC §3)
+// Width ~75-80% of screen, 52 dp rows, 4 dp amber bar on the active row,
+// #2A2A2A active row surface, right-aligned live value.
+// ===========================================================================
+
+val ParamMenuRowHeight = 52.dp
+
+private fun formatParamValue(param: app.softseed.editor.engine.model.ParamSpec, value: Double): String {
+  val rounded = value.roundToInt()
+  val sign = if (rounded > 0 && param.min < 0.0) "+" else ""
+  return "$sign$rounded${param.unit ?: ""}"
+}
+
+@Composable
+fun ParamMenuOverlay(
+  state: EditorUiState,
+  viewModel: EditorViewModel,
+  modifier: Modifier = Modifier,
+) {
+  val activeTool = state.activeTool ?: return
+  val spec = viewModel.catalog.tool(activeTool.tool) ?: return
+  val params = spec.params
+  if (params.isEmpty()) return
+  val activeIndex = state.activeParamIndex.coerceIn(0, params.lastIndex)
+  val scrollState = rememberScrollState()
+  val density = LocalDensity.current
+  LaunchedEffect(activeIndex, params.size) {
+    val rowPx = with(density) { ParamMenuRowHeight.toPx() }
+    val target = ((activeIndex - 1).coerceAtLeast(0) * rowPx).toInt()
+    scrollState.animateScrollTo(target.coerceAtMost(scrollState.maxValue))
+  }
+  val shape = RoundedCornerShape(12.dp)
+  Column(
+    modifier = modifier
+      .fillMaxWidth(0.8f)
+      .widthIn(min = 280.dp, max = 320.dp)
+      .heightIn(max = 440.dp)
+      .clip(shape)
+      .background(UiRefColors.Panel)
+      .border(1.dp, UiRefColors.Divider, shape)
+      // Hit-test only: keeps touches on the menu from reaching the stage.
+      .pointerInput(Unit) {
+        awaitPointerEventScope {
+          while (true) awaitPointerEvent()
+        }
+      }
+      .verticalScroll(scrollState),
+  ) {
+    params.forEachIndexed { index: Int, param ->
+      val isActive = index == activeIndex
+      val value = viewModel.activeParamValue(param, activeTool)
+      val edited = value != param.default
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .height(ParamMenuRowHeight)
+          .background(if (isActive) UiRefColors.RowSelected else UiRefColors.Panel)
+          .clickable(role = Role.Button) {
+            viewModel.selectActiveParam(index)
+            viewModel.closeParamMenu()
+          },
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Box(
+          modifier = Modifier
+            .width(4.dp)
+            .fillMaxHeight()
+            .background(if (isActive) UiRefColors.Accent else Color.Transparent),
+        )
+        Spacer(modifier = Modifier.width(12.dp))
+        Text(
+          text = param.label,
+          style = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.Normal),
+          color = if (isActive) UiRefColors.TextPrimary else UiRefColors.Text,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+          modifier = Modifier.weight(1f),
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+          text = formatParamValue(param, value),
+          style = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.Medium),
+          color = when {
+            isActive -> UiRefColors.TextPrimary
+            edited -> UiRefColors.TextPrimary
+            else -> UiRefColors.TextSecondary
+          },
+          maxLines = 1,
+        )
+        Spacer(modifier = Modifier.width(16.dp))
+      }
+      if (index < params.lastIndex) {
+        Box(
+          modifier = Modifier
+            .fillMaxWidth()
+            .height(0.5.dp)
+            .background(UiRefColors.Divider),
+        )
+      }
+    }
+  }
+}
+
+// ===========================================================================
+// Top live param value bar + DialSlider scrub ruler (UI_REF_SPEC §3)
+// 280 dp track, 4 dp #333333 rail, amber fill, 16 dp white/amber thumb.
+// ===========================================================================
+
+@Composable
+private fun ActiveParamValueBar(
+  state: EditorUiState,
+  viewModel: EditorViewModel,
+) {
+  val activeTool = state.activeTool ?: return
+  val spec = viewModel.catalog.tool(activeTool.tool) ?: return
+  val params = spec.params
+  if (params.isEmpty()) return
+  val index = state.activeParamIndex.coerceIn(0, params.lastIndex)
+  val param = params[index]
+  val current = viewModel.activeParamValue(param, activeTool)
+  val edited = current != param.default
+  Row(
+    modifier = Modifier
+      .fillMaxWidth()
+      .height(36.dp)
+      .padding(horizontal = 16.dp),
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    Text(
+      text = param.label,
+      style = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.Medium),
+      color = UiRefColors.Text,
+      maxLines = 1,
+      overflow = TextOverflow.Ellipsis,
+      modifier = Modifier.weight(1f),
+    )
+    Text(
+      text = formatParamValue(param, current),
+      style = TextStyle(fontSize = 16.sp, fontWeight = FontWeight.SemiBold),
+      color = if (edited) UiRefColors.Accent else UiRefColors.TextSecondary,
+      maxLines = 1,
+    )
+  }
+}
+
+@Composable
+private fun DialSlider(
+  state: EditorUiState,
+  viewModel: EditorViewModel,
+) {
+  val activeTool = state.activeTool ?: return
+  val spec = viewModel.catalog.tool(activeTool.tool) ?: return
+  val params = spec.params
+  if (params.isEmpty()) return
+  val index = state.activeParamIndex.coerceIn(0, params.lastIndex)
+  val param = params[index]
+  val current = viewModel.activeParamValue(param, activeTool)
+  val span = param.max - param.min
+  val pct = if (span > 0.0) ((current - param.min) / span).coerceIn(0.0, 1.0) else 0.0
+  val density = LocalDensity.current
+  val densityScale = density.density
+
+  Column(modifier = Modifier.fillMaxWidth()) {
+    Box(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 16.dp, vertical = 2.dp),
+      contentAlignment = Alignment.Center,
+    ) {
+      Canvas(
+        modifier = Modifier
+          .widthIn(max = 280.dp)
+          .fillMaxWidth()
+          .height(32.dp)
+          .pointerInput(activeTool.tool, param.id, state.activeParamIndex, densityScale) {
+            val insetPx = 8.dp.toPx()
+            val trackWidthPx = size.width.toFloat()
+            awaitEachGesture {
+              val down = awaitFirstDown(requireUnconsumed = false)
+              if (down.isConsumed) return@awaitEachGesture
+              down.consume()
+              val startValue = viewModel.uiState.value
+              val activeDraft = startValue.edit.activeTool
+              val activeParamSpec = activeDraft?.let {
+                viewModel.catalog.tool(it.tool)?.params?.getOrNull(
+                  startValue.activeParamIndex.coerceIn(0, (viewModel.catalog.tool(it.tool)?.params?.size ?: 1) - 1),
+                )
+              }
+              viewModel.setScrubbing(true)
+              viewModel.beginActiveParamScrub()
+              var moved = false
+              try {
+                while (true) {
+                  val event = awaitPointerEvent()
+                  val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                  if (!change.pressed) {
+                    change.consume()
+                    break
+                  }
+                  val dx = change.position.x - down.position.x
+                  if (kotlin.math.abs(dx) > 2f * densityScale) moved = true
+                  if (dx != 0f) viewModel.scrubActiveParamBy(dx, densityScale)
+                  change.consume()
+                }
+              } finally {
+                viewModel.setScrubbing(false)
+                viewModel.endActiveParamScrub()
+              }
+              if (!moved && activeParamSpec != null && trackWidthPx > 2f * insetPx) {
+                val localPct = ((down.position.x - insetPx) / (trackWidthPx - 2f * insetPx)).coerceIn(0f, 1f)
+                val raw = activeParamSpec.min + localPct * (activeParamSpec.max - activeParamSpec.min)
+                val snapped = activeParamSpec.snap(raw)
+                viewModel.updateDraftParam(activeParamSpec.id, snapped.value)
+              }
+            }
+          },
+      ) {
+        val centerY = size.height / 2f
+        val inset = 8.dp.toPx()
+        val trackStart = inset
+        val trackEnd = size.width - inset
+        val trackW = (trackEnd - trackStart).coerceAtLeast(1f)
+        val trackH = 4.dp.toPx()
+        val thumbX = trackStart + pct.toFloat() * trackW
+
+        // Ticks: minor every step, major every 5th, 1 dp #666666.
+        for (i in 0 until 41) {
+          val tickX = trackStart + (i / 40f) * trackW
+          val isMajor = i % 5 == 0
+          drawLine(
+            color = Color(0xFF666666).copy(alpha = if (isMajor) 1f else 0.55f),
+            start = Offset(tickX, centerY + 8.dp.toPx()),
+            end = Offset(tickX, centerY + (if (isMajor) 13.dp.toPx() else 11.dp.toPx())),
+            strokeWidth = 1.dp.toPx(),
+          )
+        }
+        drawRoundRect(
+          color = UiRefColors.Divider,
+          topLeft = Offset(trackStart, centerY - trackH / 2f),
+          size = Size(trackW, trackH),
+          cornerRadius = CornerRadius(trackH / 2f),
+        )
+        drawRoundRect(
+          color = UiRefColors.Accent,
+          topLeft = Offset(trackStart, centerY - trackH / 2f),
+          size = Size((thumbX - trackStart).coerceAtLeast(0f), trackH),
+          cornerRadius = CornerRadius(trackH / 2f),
+        )
+        drawCircle(
+          color = Color.White,
+          center = Offset(thumbX, centerY),
+          radius = 8.dp.toPx(),
+        )
+        drawCircle(
+          color = UiRefColors.Accent,
+          center = Offset(thumbX, centerY),
+          radius = 3.dp.toPx(),
+        )
+      }
+    }
+
+    state.hudMessage?.let { message ->
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
+      ) {
+        Box(
+          modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(UiRefColors.PanelRaised)
+            .border(1.dp, UiRefColors.Divider, RoundedCornerShape(50))
+            .padding(horizontal = 12.dp, vertical = 3.dp),
+        ) {
+          Text(
+            text = message,
+            style = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Medium),
+            color = UiRefColors.Text,
+          )
+        }
+      }
+    }
+  }
+}
+
+// ===========================================================================
+// Option strips (P4.4) — hidden-param chips for each tool
+// ===========================================================================
+
+@Composable
+private fun OptionStrips(
+  state: EditorUiState,
+  viewModel: EditorViewModel,
+  onPickSecondImage: (() -> Unit)?,
+) {
+  val activeTool = state.activeTool ?: return
+  val toolId = activeTool.tool
+  val params = activeTool.params
+
+  when (toolId) {
+    "color" -> ColorBandStrips(state, viewModel, params)
+    "colorGrade" -> ColorGradeZoneStrips(state, viewModel, params)
+    "crop" -> CropAspectStrips(viewModel, params)
+    "curves" -> CurvesStrips(state, viewModel, params)
+    "lensBlur" -> FillModeStrips(
+      title = "Mode",
+      items = CanonicalSpecs.LENS_BLUR_MODES,
+      selected = params.str("mode", "radial"),
+      onSelect = { viewModel.setLensBlurMode(it) },
+    )
+    "grainyFilm" -> FillModeStrips(
+      title = "Style",
+      items = CanonicalSpecs.GRAINY_FILM_STYLE_NAMES,
+      selected = CanonicalSpecs.GRAINY_FILM_STYLE_NAMES.getOrElse(params.intOr("style")) {
+        CanonicalSpecs.GRAINY_FILM_STYLE_NAMES.first()
+      },
+      onSelect = { label ->
+        viewModel.setGrainyFilmStyle(CanonicalSpecs.GRAINY_FILM_STYLE_NAMES.indexOf(label))
+      },
+    )
+    "perspective" -> FillModeStrips(
+      title = "Fill mode",
+      items = CanonicalSpecs.PERSPECTIVE_FILL_MODES.keys.toList(),
+      selected = params.str("fillMode"),
+      onSelect = { viewModel.updateDraftParams(linkedMapOf("fillMode" to it)) },
+    )
+    "expand" -> FillModeStrips(
+      title = "Fill mode",
+      items = CanonicalSpecs.EXPAND_FILL_MODES.keys.toList(),
+      selected = params.str("fillMode"),
+      onSelect = { viewModel.updateDraftParams(linkedMapOf("fillMode" to it)) },
+    )
+    "brush" -> BrushStrips(state, viewModel, params)
+    "healing" -> HealingStrips(state, viewModel, params)
+    "text" -> TextStrips(state, viewModel, params)
+    "doubleExposure" -> DoubleExposureStrips(state, viewModel, params, onPickSecondImage)
+    else -> Unit
+  }
+}
+
+@Composable
+private fun ColorBandStrips(
+  state: EditorUiState,
+  viewModel: EditorViewModel,
+  params: app.softseed.editor.engine.model.JsonMap,
+) {
+  Row(
+    modifier = Modifier
+      .fillMaxWidth()
+      .horizontalScroll(rememberScrollState())
+      .padding(horizontal = SsDimens.Space10, vertical = SsDimens.Space6),
+    horizontalArrangement = Arrangement.spacedBy(SsDimens.Space6),
+  ) {
+    (0 until CanonicalSpecs.COLOR_BAND_COUNT).forEach { band ->
+      val selected = state.activeColorBand == band
+      val centerDeg = (CanonicalSpecs.COLOR_BAND_CENTERS[band] * 360).toInt()
+      Box(
+        modifier = Modifier
+          .clip(RoundedCornerShape(SsDimens.RadiusPill))
+          .background(if (selected) SsAccent else SsSurfaceChip)
+          .border(1.dp, if (selected) SsAccent else SsBorderSoft, RoundedCornerShape(SsDimens.RadiusPill))
+          .clickable(role = Role.Button) { viewModel.setColorBand(band) }
+          .padding(horizontal = SsDimens.Space10, vertical = SsDimens.Space6),
+      ) {
+        Text(
+          text = "$centerDeg°",
+          style = SsType.BodyStrong,
+          color = if (selected) SsBg else SsTextLabel,
+        )
+      }
+    }
+  }
+}
+
+@Composable
+private fun CropAspectStrips(
+  viewModel: EditorViewModel,
+  params: app.softseed.editor.engine.model.JsonMap,
+) {
+  val selected = params.str("aspect", "free")
+  Column(modifier = Modifier.fillMaxWidth()) {
+    Text(
+      text = "Aspect ratio",
+      style = SsType.Body,
+      color = SsTextMuted,
+      modifier = Modifier.padding(horizontal = SsDimens.Space10).padding(top = SsDimens.Space8),
+    )
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .horizontalScroll(rememberScrollState())
+        .padding(horizontal = SsDimens.Space10, vertical = SsDimens.Space6),
+      horizontalArrangement = Arrangement.spacedBy(SsDimens.Space6),
+    ) {
+      CanonicalSpecs.CROP_ASPECTS.forEach { aspect ->
+        val isSelected = aspect == selected
+        Box(
+          modifier = Modifier
+            .height(32.dp)
+            .clip(RoundedCornerShape(SsDimens.RadiusPill))
+            .background(if (isSelected) SsAccent else SsSurfaceChip)
+            .border(1.dp, if (isSelected) SsAccent else SsBorderSoft, RoundedCornerShape(SsDimens.RadiusPill))
+            .clickable(role = Role.Button) { viewModel.setCropAspect(aspect) }
+            .padding(horizontal = SsDimens.Space12),
+          contentAlignment = Alignment.Center,
+        ) {
+          Text(
+            text = when (aspect) {
+              "free" -> "Free"
+              "original" -> "Original"
+              else -> aspect
+            },
+            style = SsType.BodyStrong,
+            color = if (isSelected) SsBg else SsTextMuted,
+            maxLines = 1,
+          )
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun ColorGradeZoneStrips(
+  state: EditorUiState,
+  viewModel: EditorViewModel,
+  params: app.softseed.editor.engine.model.JsonMap,
+) {
+  Row(
+    modifier = Modifier
+      .fillMaxWidth()
+      .padding(horizontal = SsDimens.Space10, vertical = SsDimens.Space6),
+    horizontalArrangement = Arrangement.spacedBy(SsDimens.Space6),
+  ) {
+    listOf("shadows", "midtones", "highlights").forEach { zone ->
+      val selected = state.colorGradeZone == zone
+      Box(
+        modifier = Modifier
+          .clip(RoundedCornerShape(SsDimens.RadiusPill))
+          .background(if (selected) SsAccent else SsSurfaceChip)
+          .border(1.dp, if (selected) SsAccent else SsBorderSoft, RoundedCornerShape(SsDimens.RadiusPill))
+          .clickable(role = Role.Button) { viewModel.setColorGradeZone(zone) }
+          .padding(horizontal = SsDimens.Space10, vertical = SsDimens.Space6),
+      ) {
+        Text(
+          text = zone.replaceFirstChar { it.uppercase() },
+          style = SsType.BodyStrong,
+          color = if (selected) SsBg else SsTextLabel,
+        )
+      }
+    }
+  }
+}
+
+@Composable
+private fun CurvesStrips(
+  state: EditorUiState,
+  viewModel: EditorViewModel,
+  params: app.softseed.editor.engine.model.JsonMap,
+) {
+  Column(modifier = Modifier.fillMaxWidth()) {
+    // Preset chips (0..6)
+    Text(text = "Preset", style = SsType.Body, color = SsTextMuted, modifier = Modifier.padding(horizontal = SsDimens.Space10).padding(top = SsDimens.Space8))
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .horizontalScroll(rememberScrollState())
+        .padding(horizontal = SsDimens.Space10, vertical = SsDimens.Space6),
+      horizontalArrangement = Arrangement.spacedBy(SsDimens.Space6),
+    ) {
+      (0 until CanonicalSpecs.CURVE_PRESET_COUNT).forEach { preset ->
+        val selected = params.intOr("preset") == preset
+        Box(
+          modifier = Modifier
+            .clip(RoundedCornerShape(SsDimens.RadiusPill))
+            .background(if (selected) SsAccent else SsSurfaceChip)
+            .border(1.dp, if (selected) SsAccent else SsBorderSoft, RoundedCornerShape(SsDimens.RadiusPill))
+            .clickable(role = Role.Button) { viewModel.setCurvesPreset(preset) }
+            .padding(horizontal = SsDimens.Space10, vertical = SsDimens.Space6),
+        ) {
+          Text(
+            text = CurvePresets.presetName(preset),
+            style = SsType.BodyStrong,
+            color = if (selected) SsBg else SsTextLabel,
+            maxLines = 1,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+          )
+        }
+      }
+    }
+
+    // Channel tabs
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = SsDimens.Space10, vertical = SsDimens.Space6),
+      horizontalArrangement = Arrangement.spacedBy(SsDimens.Space6),
+    ) {
+      listOf("rgb", "r", "g", "b").forEach { channel ->
+        val selected = state.curvesChannel == channel
+        Box(
+          modifier = Modifier
+            .clip(RoundedCornerShape(SsDimens.RadiusPill))
+            .background(if (selected) SsAccent else SsSurfaceChip)
+            .border(1.dp, if (selected) SsAccent else SsBorderSoft, RoundedCornerShape(SsDimens.RadiusPill))
+            .clickable(role = Role.Button) { viewModel.setCurvesChannel(channel) }
+            .padding(horizontal = SsDimens.Space10, vertical = SsDimens.Space6),
+        ) {
+          Text(
+            text = channel.uppercase(),
+            style = SsType.BodyStrong,
+            color = if (selected) SsBg else SsTextLabel,
+          )
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun FillModeStrips(
+  title: String,
+  items: List<String>,
+  selected: String,
+  onSelect: (String) -> Unit,
+) {
+  Column(modifier = Modifier.fillMaxWidth()) {
+    Text(text = title, style = SsType.Body, color = SsTextMuted, modifier = Modifier.padding(horizontal = SsDimens.Space10).padding(top = SsDimens.Space8))
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .horizontalScroll(rememberScrollState())
+        .padding(horizontal = SsDimens.Space10, vertical = SsDimens.Space6),
+      horizontalArrangement = Arrangement.spacedBy(SsDimens.Space6),
+    ) {
+      items.forEach { item ->
+        val isSelected = item == selected
+        Box(
+          modifier = Modifier
+            .clip(RoundedCornerShape(SsDimens.RadiusPill))
+            .background(if (isSelected) SsAccent else SsSurfaceChip)
+            .border(1.dp, if (isSelected) SsAccent else SsBorderSoft, RoundedCornerShape(SsDimens.RadiusPill))
+            .clickable(role = Role.Button) { onSelect(item) }
+            .padding(horizontal = SsDimens.Space10, vertical = SsDimens.Space6),
+        ) {
+          Text(
+            text = item.replaceFirstChar { it.uppercase() },
+            style = SsType.BodyStrong,
+            color = if (isSelected) SsBg else SsTextLabel,
+          )
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun BrushStrips(
+  state: EditorUiState,
+  viewModel: EditorViewModel,
+  params: app.softseed.editor.engine.model.JsonMap,
+) {
+  Column(modifier = Modifier.fillMaxWidth()) {
+    Text(text = "Mode", style = SsType.Body, color = SsTextMuted, modifier = Modifier.padding(horizontal = SsDimens.Space10).padding(top = SsDimens.Space8))
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = SsDimens.Space10, vertical = SsDimens.Space6),
+      horizontalArrangement = Arrangement.spacedBy(SsDimens.Space6),
+    ) {
+      CanonicalSpecs.BRUSH_MODES.forEach { mode ->
+        val selected = params.str("mode") == mode
+        Box(
+          modifier = Modifier
+            .clip(RoundedCornerShape(SsDimens.RadiusPill))
+            .background(if (selected) SsAccent else SsSurfaceChip)
+            .border(1.dp, if (selected) SsAccent else SsBorderSoft, RoundedCornerShape(SsDimens.RadiusPill))
+            .clickable(role = Role.Button) { viewModel.setBrushMode(mode) }
+            .padding(horizontal = SsDimens.Space10, vertical = SsDimens.Space6),
+        ) {
+          Text(
+            text = mode.replaceFirstChar { it.uppercase() },
+            style = SsType.BodyStrong,
+            color = if (selected) SsBg else SsTextLabel,
+          )
+        }
+      }
+    }
+
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = SsDimens.Space10, vertical = SsDimens.Space6),
+      horizontalArrangement = Arrangement.spacedBy(SsDimens.Space6),
+    ) {
+      val eraser = params.bool("eraser")
+      Box(
+        modifier = Modifier
+          .clip(RoundedCornerShape(SsDimens.RadiusPill))
+          .background(if (eraser) SsAccent else SsSurfaceChip)
+          .border(1.dp, if (eraser) SsAccent else SsBorderSoft, RoundedCornerShape(SsDimens.RadiusPill))
+          .clickable(role = Role.Button) { viewModel.toggleBrushEraser() }
+          .padding(horizontal = SsDimens.Space10, vertical = SsDimens.Space6),
+      ) {
+        Text(
+          text = "Eraser",
+          style = SsType.BodyStrong,
+          color = if (eraser) SsBg else SsTextLabel,
+        )
+      }
+      val showMask = params.bool("showMask")
+      Box(
+        modifier = Modifier
+          .clip(RoundedCornerShape(SsDimens.RadiusPill))
+          .background(if (showMask) SsAccent else SsSurfaceChip)
+          .border(1.dp, if (showMask) SsAccent else SsBorderSoft, RoundedCornerShape(SsDimens.RadiusPill))
+          .clickable(role = Role.Button) { viewModel.toggleBrushShowMask() }
+          .padding(horizontal = SsDimens.Space10, vertical = SsDimens.Space6),
+      ) {
+        Text(
+          text = "Show Mask",
+          style = SsType.BodyStrong,
+          color = if (showMask) SsBg else SsTextLabel,
+        )
+      }
+    }
+  }
+}
+
+@Composable
+private fun HealingStrips(
+  state: EditorUiState,
+  viewModel: EditorViewModel,
+  params: app.softseed.editor.engine.model.JsonMap,
+) {
+  Column(modifier = Modifier.fillMaxWidth()) {
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = SsDimens.Space10, vertical = SsDimens.Space6),
+      horizontalArrangement = Arrangement.spacedBy(SsDimens.Space6),
+    ) {
+      val strokeCount = (params["strokes"] as? List<*>)?.size ?: 0
+      Box(
+        modifier = Modifier
+          .clip(RoundedCornerShape(SsDimens.RadiusPill))
+          .background(SsSurfaceChip)
+          .border(1.dp, SsBorderSoft, RoundedCornerShape(SsDimens.RadiusPill))
+          .clickable(role = Role.Button, enabled = strokeCount > 0, onClick = { viewModel.healingUndoLastStroke() })
+          .padding(horizontal = SsDimens.Space10, vertical = SsDimens.Space6),
+      ) {
+        Text(
+          text = "Undo stroke ($strokeCount)",
+          style = SsType.BodyStrong,
+          color = if (strokeCount > 0) SsTextLabel else SsTextMuted,
+        )
+      }
+      Box(
+        modifier = Modifier
+          .clip(RoundedCornerShape(SsDimens.RadiusPill))
+          .background(SsSurfaceClose)
+          .border(1.dp, SsBorderClose, RoundedCornerShape(SsDimens.RadiusPill))
+          .clickable(role = Role.Button, enabled = strokeCount > 0, onClick = { viewModel.healingClearStrokes() })
+          .padding(horizontal = SsDimens.Space10, vertical = SsDimens.Space6),
+      ) {
+        Text(
+          text = "Clear",
+          style = SsType.BodyStrong,
+          color = if (strokeCount > 0) SsDanger else SsTextMuted,
+        )
+      }
+    }
+  }
+}
+
+@Composable
+private fun TextStrips(
+  state: EditorUiState,
+  viewModel: EditorViewModel,
+  params: app.softseed.editor.engine.model.JsonMap,
+) {
+  Column(modifier = Modifier.fillMaxWidth()) {
+    Text(text = "Font", style = SsType.Body, color = SsTextMuted, modifier = Modifier.padding(horizontal = SsDimens.Space10).padding(top = SsDimens.Space8))
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .horizontalScroll(rememberScrollState())
+        .padding(horizontal = SsDimens.Space10, vertical = SsDimens.Space6),
+      horizontalArrangement = Arrangement.spacedBy(SsDimens.Space6),
+    ) {
+      CanonicalSpecs.TEXT_FONTS.forEach { font ->
+        val selected = params.str("font") == font
+        Box(
+          modifier = Modifier
+            .clip(RoundedCornerShape(SsDimens.RadiusPill))
+            .background(if (selected) SsAccent else SsSurfaceChip)
+            .border(1.dp, if (selected) SsAccent else SsBorderSoft, RoundedCornerShape(SsDimens.RadiusPill))
+            .clickable(role = Role.Button) { viewModel.setTextParam("font", font) }
+            .padding(horizontal = SsDimens.Space10, vertical = SsDimens.Space6),
+        ) {
+          Text(
+            text = font,
+            style = SsType.BodyStrong,
+            color = if (selected) SsBg else SsTextLabel,
+            maxLines = 1,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+          )
+        }
+      }
+    }
+
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = SsDimens.Space10, vertical = SsDimens.Space6),
+      horizontalArrangement = Arrangement.spacedBy(SsDimens.Space6),
+    ) {
+      (0 until CanonicalSpecs.TEXT_STYLE_COUNT).forEach { style ->
+        val selected = params.intOr("style") == style
+        Box(
+          modifier = Modifier
+            .clip(RoundedCornerShape(SsDimens.RadiusPill))
+            .background(if (selected) SsAccent else SsSurfaceChip)
+            .border(1.dp, if (selected) SsAccent else SsBorderSoft, RoundedCornerShape(SsDimens.RadiusPill))
+            .clickable(role = Role.Button) { viewModel.setTextParam("style", style.toDouble()) }
+            .padding(horizontal = SsDimens.Space10, vertical = SsDimens.Space6),
+        ) {
+          Text(
+            text = "Style $style",
+            style = SsType.BodyStrong,
+            color = if (selected) SsBg else SsTextLabel,
+          )
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun DoubleExposureStrips(
+  state: EditorUiState,
+  viewModel: EditorViewModel,
+  params: app.softseed.editor.engine.model.JsonMap,
+  onPickSecondImage: (() -> Unit)?,
+) {
+  Column(modifier = Modifier.fillMaxWidth()) {
+    // Blend mode chips
+    Text(text = "Blend mode", style = SsType.Body, color = SsTextMuted, modifier = Modifier.padding(horizontal = SsDimens.Space10).padding(top = SsDimens.Space8))
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = SsDimens.Space10, vertical = SsDimens.Space6),
+      horizontalArrangement = Arrangement.spacedBy(SsDimens.Space6),
+    ) {
+      CanonicalSpecs.DOUBLE_EXPOSURE_BLEND_MODES.forEach { mode ->
+        val selected = params.str("blendMode") == mode
+        Box(
+          modifier = Modifier
+            .clip(RoundedCornerShape(SsDimens.RadiusPill))
+            .background(if (selected) SsAccent else SsSurfaceChip)
+            .border(1.dp, if (selected) SsAccent else SsBorderSoft, RoundedCornerShape(SsDimens.RadiusPill))
+            .clickable(role = Role.Button) { viewModel.setBlendMode(mode) }
+            .padding(horizontal = SsDimens.Space10, vertical = SsDimens.Space6),
+        ) {
+          Text(
+            text = mode.replaceFirstChar { it.uppercase() },
+            style = SsType.BodyStrong,
+            color = if (selected) SsBg else SsTextLabel,
+          )
+        }
+      }
+    }
+
+    // Second image picker
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = SsDimens.Space10, vertical = SsDimens.Space6),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Box(
+        modifier = Modifier
+          .clip(RoundedCornerShape(SsDimens.RadiusPill))
+          .background(SsSurfaceChip)
+          .border(1.dp, SsBorderSoft, RoundedCornerShape(SsDimens.RadiusPill))
+          .clickable(role = Role.Button, enabled = onPickSecondImage != null, onClick = { onPickSecondImage?.invoke() })
+          .padding(horizontal = SsDimens.Space10, vertical = SsDimens.Space6),
+      ) {
+        Text(
+          text = if (state.secondImageRef != null) "Second image: set" else "Pick second image",
+          style = SsType.BodyStrong,
+          color = if (state.secondImageRef != null) SsSuccess else SsTextLabel,
+        )
+      }
+    }
+  }
+}
+
+// ===========================================================================
+// ActiveToolDock — top param value bar, DialSlider, option strips, action bar
+// ===========================================================================
+
+@Composable
+fun ActiveToolDock(
+  state: EditorUiState,
+  viewModel: EditorViewModel,
+  onPickSecondImage: (() -> Unit)? = null,
+) {
+  val activeTool = state.activeTool ?: return
+
+  Column(
+    modifier = Modifier
+      .fillMaxWidth()
+      .background(UiRefColors.Bg)
+      .navigationBarsPadding(),
+  ) {
+    Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(UiRefColors.Divider.copy(alpha = 0.55f)))
+    // Live value bar pinned above the scrub ruler.
+    ActiveParamValueBar(state = state, viewModel = viewModel)
+    // DialSlider: 280 dp ruler
+    DialSlider(state = state, viewModel = viewModel)
+
+    // Option strips for hidden params (color bands, curves presets, etc.)
+    OptionStrips(state = state, viewModel = viewModel, onPickSecondImage = onPickSecondImage)
+
+    // Action bar — 56 dp, cancel #9E9E9E left, tool controls center, apply amber right.
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .height(56.dp)
+        .padding(horizontal = 12.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+      Box(
+        modifier = Modifier
+          .size(48.dp)
+          .clip(CircleShape)
+          .clickable(role = Role.Button, onClick = viewModel::cancelActiveTool),
+        contentAlignment = Alignment.Center,
+      ) {
+        Icon(
+          imageVector = Icons.Outlined.Close,
+          contentDescription = "Cancel tool",
+          tint = UiRefColors.TextSecondary,
+          modifier = Modifier.size(24.dp),
+        )
+      }
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(
+          if (activeTool.tool == "crop") SsDimens.Space6 else SsDimens.CenterActionsGap,
+        ),
+      ) {
+        if (activeTool.tool == "crop") {
+          ActionCircleButton(
+            icon = Icons.Outlined.Rotate90DegreesCw,
+            contentDescription = "Rotate 90°",
+            background = SsSurfaceCard,
+            tint = SsTextPrimary,
+            size = SsDimens.CenterPill,
+            iconSize = SsDimens.CenterPillIconSize,
+            onClick = viewModel::rotateCrop90,
+          )
+          val flipH = activeTool.params.bool("flipH", false)
+          ActionCircleButton(
+            icon = Icons.Outlined.Flip,
+            contentDescription = if (flipH) "Flip horizontal (on)" else "Flip horizontal",
+            background = if (flipH) SsAccent else SsSurfaceCard,
+            tint = if (flipH) SsBg else SsTextPrimary,
+            size = SsDimens.CenterPill,
+            iconSize = SsDimens.CenterPillIconSize,
+            onClick = { viewModel.flipCrop(horizontal = true, vertical = false) },
+          )
+          val flipV = activeTool.params.bool("flipV", false)
+          ActionCircleButton(
+            icon = Icons.Outlined.Flip,
+            contentDescription = if (flipV) "Flip vertical (on)" else "Flip vertical",
+            background = if (flipV) SsAccent else SsSurfaceCard,
+            tint = if (flipV) SsBg else SsTextPrimary,
+            size = SsDimens.CenterPill,
+            iconSize = SsDimens.CenterPillIconSize,
+            iconRotation = 90f,
+            onClick = { viewModel.flipCrop(horizontal = false, vertical = true) },
+          )
+          ActionCircleButton(
+            icon = Icons.Outlined.SwapHoriz,
+            contentDescription = "Swap aspect ratio",
+            background = SsSurfaceCard,
+            tint = SsTextPrimary,
+            size = SsDimens.CenterPill,
+            iconSize = SsDimens.CenterPillIconSize,
+            onClick = viewModel::swapCropRatio,
+          )
+          ActionCircleButton(
+            icon = Icons.Outlined.Refresh,
+            contentDescription = "Reset tool",
+            background = SsSurfaceCard,
+            tint = SsTextPrimary,
+            size = SsDimens.CenterPill,
+            iconSize = SsDimens.CenterPillIconSize,
+            onClick = viewModel::resetActiveTool,
+          )
+        } else {
+          ActionCircleButton(
+            icon = Icons.Outlined.KeyboardArrowUp,
+            contentDescription = "Parameter list",
+            background = SsSurfaceCard,
+            tint = SsTextPrimary,
+            size = SsDimens.CenterPill,
+            iconSize = SsDimens.CenterPillIconSize,
+            onClick = viewModel::toggleParamMenu,
+          )
+          if (activeTool.tool == "whiteBalance") {
+            ActionCircleButton(
+              icon = Icons.Outlined.AutoAwesome,
+              contentDescription = "Auto white balance",
+              background = SsSurfaceCard,
+              tint = SsTextPrimary,
+              size = SsDimens.CenterPill,
+              iconSize = SsDimens.CenterPillIconSize,
+              onClick = viewModel::autoWhiteBalanceActiveTool,
+            )
+            ActionCircleButton(
+              icon = Icons.Outlined.Colorize,
+              contentDescription = if (state.eyedropperActive) "Cancel eyedropper" else "Pick neutral color",
+              background = if (state.eyedropperActive) SsAccent else SsSurfaceCard,
+              tint = if (state.eyedropperActive) SsBg else SsTextPrimary,
+              size = SsDimens.CenterPill,
+              iconSize = SsDimens.CenterPillIconSize,
+              onClick = viewModel::toggleWhiteBalancePickMode,
+            )
+          } else {
+            val wandParams = QuickLooks.autoWandParams(activeTool.tool)
+            if (wandParams != null) {
+              ActionCircleButton(
+                icon = Icons.Outlined.AutoAwesome,
+                contentDescription = "Auto enhance",
+                background = SsSurfaceCard,
+                tint = SsTextPrimary,
+                size = SsDimens.CenterPill,
+                iconSize = SsDimens.CenterPillIconSize,
+                onClick = viewModel::autoWandActiveTool,
+              )
+            }
+          }
+          if (activeTool.tool == "selective") {
+            val points = activeTool.params.selectivePoints()
+            ActionCircleButton(
+              icon = Icons.Outlined.Add,
+              contentDescription = "Add point",
+              background = SsSuccessBg,
+              tint = SsSuccess,
+              size = SsDimens.CenterPill,
+              iconSize = SsDimens.CenterPillIconSize,
+              onClick = { viewModel.setSelectiveAddMode(true) },
+            )
+            if (points.isNotEmpty()) {
+              val activeIndex = activeTool.params.intOr("activePoint").coerceIn(0, points.lastIndex)
+              ActionCircleButton(
+                icon = Icons.Outlined.Delete,
+                contentDescription = "Delete point",
+                background = SsSurfaceClose,
+                tint = SsDanger,
+                size = SsDimens.CenterPill,
+                iconSize = SsDimens.CenterPillIconSize,
+                onClick = { viewModel.deleteSelectivePoint(activeIndex) },
+              )
+            }
+          }
+          ActionCircleButton(
+            icon = Icons.Outlined.Refresh,
+            contentDescription = "Reset tool",
+            background = SsSurfaceCard,
+            tint = SsTextPrimary,
+            size = SsDimens.CenterPill,
+            iconSize = SsDimens.CenterPillIconSize,
+            onClick = viewModel::resetActiveTool,
+          )
+        }
+      }
+      Box(
+        modifier = Modifier
+          .size(48.dp)
+          .clip(CircleShape)
+          .clickable(role = Role.Button) { viewModel.applyActiveTool() },
+        contentAlignment = Alignment.Center,
+      ) {
+        Icon(
+          imageVector = Icons.Outlined.Check,
+          contentDescription = "Apply tool",
+          tint = UiRefColors.Accent,
+          modifier = Modifier.size(24.dp),
+        )
+      }
+    }
+  }
+}
+
+@Composable
+private fun ActionCircleButton(
+  icon: ImageVector,
+  contentDescription: String,
+  background: Color,
+  tint: Color,
+  onClick: () -> Unit,
+  size: Dp = SsDimens.ActionCircle,
+  iconSize: Dp = SsDimens.ActionIconSize,
+  iconRotation: Float = 0f,
+) {
+  Box(
+    modifier = Modifier
+      .size(size)
+      .clip(CircleShape)
+      .background(background)
+      .clickable(role = Role.Button, onClick = onClick),
+    contentAlignment = Alignment.Center,
+  ) {
+    Icon(
+      imageVector = icon,
+      contentDescription = contentDescription,
+      tint = tint,
+      modifier = Modifier.size(iconSize).rotate(iconRotation),
+    )
+  }
+}

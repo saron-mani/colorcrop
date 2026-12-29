@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -59,13 +60,17 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import app.softseed.editor.engine.export.ExportFormat
 import app.softseed.editor.engine.model.EditLayer
 import app.softseed.editor.engine.model.ToolCatalog
 import app.softseed.editor.engine.model.ToolSpec
+import app.softseed.editor.ui.components.UiRefColors
 import app.softseed.editor.ui.theme.SsAccent
 import app.softseed.editor.ui.theme.SsAccentDim
 import app.softseed.editor.ui.theme.SsBg
@@ -154,9 +159,10 @@ private fun BottomSheet(
     modifier = modifier
       .fillMaxWidth()
       .clip(shape)
-      .background(SsSurface)
-      .border(1.dp, SsBorder, shape)
+      .background(UiRefColors.Panel)
+      .border(1.dp, UiRefColors.Divider, shape)
       .consumeSheetClicks()
+      .navigationBarsPadding()
       .padding(
         top = SsDimens.SheetPaddingTop,
         bottom = SsDimens.SheetPaddingBottom,
@@ -173,18 +179,19 @@ private fun SheetHeader(
   Row(
     modifier = Modifier
       .fillMaxWidth()
-      .padding(start = SsDimens.Space16, end = SsDimens.Space10, bottom = SsDimens.Space8),
+      .height(56.dp)
+      .padding(start = 16.dp, end = 4.dp),
     verticalAlignment = Alignment.CenterVertically,
   ) {
     Text(
       text = title,
-      style = SsType.SectionHeading,
-      color = SsTextPrimary,
+      style = TextStyle(fontSize = 16.sp, fontWeight = FontWeight.Medium),
+      color = UiRefColors.TextPrimary,
       modifier = Modifier.weight(1f),
     )
     Box(
       modifier = Modifier
-        .size(SsDimens.TopIconHit)
+        .size(48.dp)
         .clip(CircleShape)
         .clickable(role = Role.Button, onClick = onClose),
       contentAlignment = Alignment.Center,
@@ -192,8 +199,8 @@ private fun SheetHeader(
       Icon(
         imageVector = Icons.Outlined.Close,
         contentDescription = "Close",
-        tint = SsTextLabel,
-        modifier = Modifier.size(20.dp),
+        tint = UiRefColors.TextSecondary,
+        modifier = Modifier.size(24.dp),
       )
     }
   }
@@ -209,104 +216,64 @@ private fun ToolsSheet(
   viewModel: EditorViewModel,
 ) {
   var category by remember { mutableStateOf("ALL") }
-  var searchQuery by remember { mutableStateOf("") }
-  BottomSheet(modifier = Modifier.fillMaxHeight(SsDimens.SheetMaxHeightFraction)) {
+  BottomSheet(modifier = Modifier.fillMaxHeight(0.82f)) {
     SheetHeader(title = "Tools", onClose = viewModel::closeSheet)
-    val tabs = listOf("ALL", "REFINE", "FIX", "STYLE")
+    val tabs = listOf(
+      "ALL" to "All",
+      "REFINE" to "Refine",
+      "FIX" to "Fix",
+      "STYLE" to "Style",
+    )
     Row(
       modifier = Modifier
         .fillMaxWidth()
         .horizontalScroll(rememberScrollState())
-        .padding(horizontal = SsDimens.SheetFilterPaddingH),
-      horizontalArrangement = Arrangement.spacedBy(SsDimens.Space8),
+        .padding(horizontal = 16.dp),
+      horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-      tabs.forEach { tab ->
-        val selected = category == tab
-        val pill = RoundedCornerShape(SsDimens.RadiusPill)
-        Box(
+      tabs.forEach { (value, label) ->
+        val selected = category == value
+        Column(
           modifier = Modifier
-            .clip(pill)
-            .background(if (selected) SsAccent else SsSurfaceRaised)
-            .border(1.dp, if (selected) SsAccent else SsBorderSoft, pill)
-            .clickable(role = Role.Button) { category = tab }
-            .padding(
-              horizontal = SsDimens.ToolTabPillPaddingH,
-              vertical = SsDimens.ToolTabPillPaddingV,
-            ),
+            .height(32.dp)
+            .clip(RoundedCornerShape(6.dp))
+            .clickable(role = Role.Button) { category = value }
+            .padding(horizontal = 12.dp),
+          horizontalAlignment = Alignment.CenterHorizontally,
+          verticalArrangement = Arrangement.Center,
         ) {
           Text(
-            text = tab,
-            style = SsType.TabLabel,
-            color = if (selected) SsBg else SsTextTabAlt,
+            text = label,
+            style = TextStyle(
+              fontSize = 12.sp,
+              fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+            ),
+            color = if (selected) UiRefColors.Accent else UiRefColors.TextSecondary,
+            maxLines = 1,
+          )
+          Spacer(modifier = Modifier.height(3.dp))
+          Box(
+            modifier = Modifier
+              .width(20.dp)
+              .height(2.dp)
+              .background(if (selected) UiRefColors.Accent else Color.Transparent),
           )
         }
       }
     }
-    Spacer(modifier = Modifier.height(SsDimens.SheetFilterPaddingBottom))
-    // Live search bar filtering by tool name or id.
-    Row(
-      modifier = Modifier
-        .fillMaxWidth()
-        .padding(horizontal = SsDimens.SheetFilterPaddingH, vertical = SsDimens.Space4),
-    ) {
-      BasicTextField(
-        value = searchQuery,
-        onValueChange = { searchQuery = it },
-        singleLine = true,
-        textStyle = SsType.DialogInput.copy(color = SsTextPrimary),
-        cursorBrush = SolidColor(SsAccent),
-        modifier = Modifier
-          .fillMaxWidth()
-          .clip(RoundedCornerShape(SsDimens.Radius8))
-          .background(SsSurfacePromptInput)
-          .border(1.dp, SsBorderChip, RoundedCornerShape(SsDimens.Radius8))
-          .padding(horizontal = SsDimens.Space12, vertical = SsDimens.Space10),
-        decorationBox = { innerField ->
-          Column(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.Center,
-          ) {
-            innerField()
-            if (searchQuery.isNotEmpty()) {
-              Row(
-                modifier = Modifier
-                  .fillMaxWidth()
-                  .padding(end = SsDimens.Space8)
-                  .clickable(role = Role.Button, onClick = { searchQuery = "" }),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically,
-              ) {
-                Icon(
-                  imageVector = Icons.Outlined.Close,
-                  contentDescription = "Clear search",
-                  tint = SsTextMuted,
-                  modifier = Modifier.size(16.dp),
-                )
-              }
-            }
-          }
-        },
-      )
-    }
-    Spacer(modifier = Modifier.height(SsDimens.SheetFilterPaddingBottom))
-    val allTools = when (category) {
+    Spacer(modifier = Modifier.height(8.dp))
+    val tools = when (category) {
       "ALL" -> catalog.tools
       else -> catalog.toolsInCategory(category)
     }
-    val tools = remember(allTools, searchQuery) {
-      val q = searchQuery.lowercase()
-      if (q.isEmpty()) allTools
-      else allTools.filter { spec ->
-        spec.id.lowercase().contains(q) || spec.name.lowercase().contains(q)
-      }
-    }
     LazyVerticalGrid(
-      columns = GridCells.Fixed(SsDimens.ToolGridColumns),
+      columns = GridCells.Fixed(3),
       modifier = Modifier
         .fillMaxWidth()
         .weight(1f)
-        .padding(horizontal = SsDimens.ToolGridPaddingH),
-      contentPadding = PaddingValues(bottom = SsDimens.ToolGridPaddingBottom),
+        .padding(horizontal = 16.dp),
+      contentPadding = PaddingValues(bottom = 16.dp),
+      verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
       items(tools, key = { it.id }) { spec ->
         ToolGridCell(spec = spec, onClick = { viewModel.openTool(spec.id) })
@@ -323,34 +290,34 @@ private fun ToolGridCell(
   Column(
     modifier = Modifier
       .fillMaxWidth()
-      .clickable(role = Role.Button, onClick = onClick)
-      .padding(
-        vertical = SsDimens.ToolGridCellPaddingV,
-        horizontal = SsDimens.ToolGridCellPaddingH,
-      ),
+      .height(124.dp)
+      .clip(RoundedCornerShape(12.dp))
+      .clickable(role = Role.Button, onClick = onClick),
     horizontalAlignment = Alignment.CenterHorizontally,
+    verticalArrangement = Arrangement.Center,
   ) {
     Box(
       modifier = Modifier
-        .size(SsDimens.ToolIconCircle)
-        .clip(CircleShape)
-        .background(SsSurfaceInput),
+        .size(48.dp)
+        .clip(RoundedCornerShape(12.dp))
+        .background(UiRefColors.PanelRaised),
       contentAlignment = Alignment.Center,
     ) {
       ToolIcon(
         toolId = spec.id,
-        size = SsDimens.ToolIconSize,
-        tint = SsTextPrimary,
+        size = 24.dp,
+        tint = UiRefColors.TextPrimary,
       )
     }
-    Spacer(modifier = Modifier.height(SsDimens.ToolIconMarginBottom))
+    Spacer(modifier = Modifier.height(2.dp))
     Text(
       text = spec.name,
-      style = SsType.CellLabel,
-      color = SsTextLabel,
+      style = TextStyle(fontSize = 12.sp, lineHeight = 14.sp),
+      color = UiRefColors.Text,
       textAlign = TextAlign.Center,
       maxLines = 2,
       overflow = TextOverflow.Ellipsis,
+      modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
     )
   }
 }

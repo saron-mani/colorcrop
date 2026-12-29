@@ -1,9 +1,9 @@
 ﻿## Current Handoff State
-- **Last Updated:** 2026-12-29 (Crop tool rebuilt end-to-end with 11 aspect presets, interactive overlay, rotate/flip/swap, uncropped live preview, exact apply/export; JVM tests + release build green; on-device QA pending — no device attached)
+- **Last Updated:** 2026-12-29 (Core UI shell modularized into `ui/components/` with UI_REF_SPEC parity: IDLE top/bottom chrome, Tools sheet grid/tabs, active-tool value bar + 280 dp scrub rail + floating 52 dp parameter menu; Crop overlay untouched; JVM tests + release build green; on-device QA pending — no device attached)
 - **Active Phase:** Phase 5 on-device QA & polish on OPPO A74 5G (CPH2197, API 33)
 - **Next Exact Task ID:** QA priority queue item 7 - `curves` on-device re-check (install release APK `f8d4a84`+curves fix, enter Curves, verify no crash + preset/channel/point editing), then item 8 `details`, and item 10 `crop` on-device verification (implementation complete, JVM-verified)
 - **Last Verified Command & Result (2026-12-29):** `.\gradlew.bat :app:testDebugUnitTest --console=plain` -> BUILD SUCCESSFUL (313 tests, 0 failed); `.\gradlew.bat :app:assembleRelease --console=plain` -> BUILD SUCCESSFUL (not installed: `adb devices` reported no attached devices)
-- **Git HEAD:** this commit (Crop rebuild on top of `3d24e69`)
+- **Git HEAD:** this commit (Core UI shell & active-tool gestures rebuild on top of `94f2909`)
 
 ## On-Device QA Log — 2026-12-22 (OPPO A74 5G / CPH2197 / API 33)
 
@@ -24,6 +24,12 @@
 | 12 | full-res export | pending | — |
 
 ### Decision & Bug Log
+- **Core UI shell & active-tool gestures — UI_REF_SPEC rebuild (JVM-verified, on-device pending, 2026-12-29):** Scope limited to shell chrome + active-tool gestures; `CropOverlay.kt`, `CropMath.kt`, and tool shaders untouched.
+  - Extracted `ui/components/EditorTopBar.kt` (56 dp bars, status-bar inset, 48 dp icon targets, 24 dp icons, active tool back/title/info), `EditorBottomChrome.kt` (56 dp bottom tabs, Looks strip with Original/None first + 56 dp square chips / 2 dp amber ring / 10 sp captions, quick tools strip, navigation-bar inset), and `ActiveToolDock.kt` (live top param value bar, 280 dp DialSlider rail with 4 dp `#333333` track / amber fill / 16 dp thumb / ticks, option strips, 56 dp action bar, floating parameter menu).
+  - Surfaces/typography pinned to UI_REF_SPEC: `#131313` global, `#1A1A1A` menu/sheet, `#2A2A2A` active menu row, `#333333` dividers, `#9E9E9E` secondary, `#E0E0E0` text, amber `SsAccent` (`#F5B800`) active accents; 48 dp minimum touch targets on top/bottom chrome and tool actions.
+  - Tools sheet: 56 dp header with 48 dp close target, 32 dp underline category tabs (12 sp, amber active underline, gray inactive), 3-column grid (`GridCells.Fixed(3)`), 124 dp cells, 48 dp rounded-square icon containers, 12 sp centered labels 2 dp below icon, 16 dp grid spacing/padding.
+  - Floating parameter menu: 80% screen width (280–320 dp clamp), 52 dp rows, 4 dp amber bar on the selected row left edge, `#2A2A2A` selected row, right-aligned live values (white active/edited, gray default), 0.5 dp `#333333` dividers, vertical scroll with active-row follow. Vertical stage drag locks after 10 dp slop, tracks rows at 52 dp travel with haptic ticks, commits selection live and dismisses on lift; horizontal stage drag locks horizontal for the full drag, anchors at the slop boundary, scrubs on the 280 dp density-scaled track from the captured start value (no 0→100 jump), and updates the top value bar live. `CropOverlay` touch handling is unchanged.
+  - Verification: `.\gradlew.bat :app:testDebugUnitTest --console=plain` -> BUILD SUCCESSFUL (313 tests, 0 failed); `.\gradlew.bat :app:assembleRelease --console=plain` -> BUILD SUCCESSFUL. On-device QA pending (`adb devices` empty).
 - **crop — full rebuild (JVM-verified, on-device pending, 2026-12-29):** Scope limited to Crop only.
   - `engine/math/CropMath.kt`: pure math for all 11 aspect presets (`free`, `original`, `1:1`, `4:3`, `3:4`, `3:2`, `2:3`, `16:9`, `9:16`, `4:5`, `5:4`), largest centered rect in the post-rotate90 frame, `original` frame lock, `free` lock = none, locked/free corner+edge resize anchored on the opposite corner/edge with 0.05 min span, pan clamp, 40 dp hit testing with corner priority, `rotateRect90Cw`, free-rect aspect swap, `mirrorRect` for flipped previews, `uncroppedParams`, output size, and crop UV mapping matching the AGSL shader.
   - `CanonicalSpecs.CROP_ASPECTS` expanded to the 11 labels; `ToolSpecTest` updated. No changes to `ToolShadersBatchC` crop shader (already correct) or `StackGeometry` (already handles crop rotate90 + spans).
