@@ -157,7 +157,11 @@ class ToolSpecTest {
         assertTrue(CanonicalSpecs.TEXT_FONTS.contains(catalog.requireTool("text").createDefaultParams().str("font")))
         assertEquals(5, CanonicalSpecs.TEXT_FONT_COUNT)
         assertEquals(5, CanonicalSpecs.TEXT_STYLE_COUNT)
-        assertEquals(6, CanonicalSpecs.CROP_ASPECTS.size)
+        assertEquals(11, CanonicalSpecs.CROP_ASPECTS.size)
+        assertEquals(
+            listOf("free", "original", "1:1", "4:3", "3:4", "3:2", "2:3", "16:9", "9:16", "4:5", "5:4"),
+            CanonicalSpecs.CROP_ASPECTS,
+        )
         assertEquals(8, CanonicalSpecs.COLOR_BAND_CENTERS.size)
         assertEquals(8, CanonicalSpecs.COLOR_BAND_WIDTHS.size)
         assertEquals(4, CanonicalSpecs.BRUSH_MODES.size)

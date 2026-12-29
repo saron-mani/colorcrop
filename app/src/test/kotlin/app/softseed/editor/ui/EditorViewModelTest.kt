@@ -5,10 +5,13 @@ import app.softseed.editor.engine.export.ExportFormat
 import app.softseed.editor.engine.gpu.PreviewEngine
 import app.softseed.editor.engine.gpu.PreviewFrame
 import app.softseed.editor.engine.gpu.PreviewRequest
+import app.softseed.editor.engine.gpu.StackGeometry
 import app.softseed.editor.engine.io.ImageSource
 import app.softseed.editor.engine.io.SamplePhoto
 import app.softseed.editor.engine.io.SamplePhotos
+import app.softseed.editor.engine.math.CropHandle
 import app.softseed.editor.engine.math.CropMath
+import app.softseed.editor.engine.math.CropRect
 import app.softseed.editor.engine.math.SizeI
 import app.softseed.editor.engine.model.CanonicalSpecs
 import app.softseed.editor.engine.model.EditLayer
@@ -858,7 +861,7 @@ class EditorViewModelTest {
   }
 
   // ------------------------------------------------------------------
-  // P4.4: Crop ratios / rotate 90 / flip
+  // Crop ratios / rect resize+pan / rotate 90 / flip / apply+export
   // ------------------------------------------------------------------
 
   @Test
@@ -888,6 +891,330 @@ class EditorViewModelTest {
     // CropMath helpers are pure
     assertEquals(SizeI(3000, 4000), CropMath.rotatedSize(4000, 3000, 1))
     assertEquals(SizeI(4000, 3000), CropMath.rotatedSize(4000, 3000, 2))
+  }
+
+  @Test
+  fun crop_allElevenAspects_recomputeLockedRectWithoutShrinkingPreview() = runEditorTest { env ->
+    val vm = env.vm
+    vm.loadSample(SamplePhotos.PORTRAIT)
+    advanceUntilIdle()
+    assertTrue(vm.openTool("crop"))
+    advanceUntilIdle()
+
+    // Opening Crop renders the full uncropped frame (draft override clamped to [0,1]).
+    val openLayer = env.engine.requests.last().layers.last()
+    assertEquals("crop", openLayer.tool)
+    assertEquals(CropRect.FULL, CropMath.rectFromParams(openLayer.params))
+    env.engine.requests.clear()
+
+    val sourceW = 4000
+    val sourceH = 3000
+    val frameRatio = sourceW.toDouble() / sourceH
+    assertEquals(11, CanonicalSpecs.CROP_ASPECTS.size)
+    for (aspect in CanonicalSpecs.CROP_ASPECTS) {
+      vm.setCropAspect(aspect)
+      advanceUntilIdle()
+      val params = vm.uiState.value.activeTool!!.params
+      assertEquals(aspect, params.str("aspect"))
+      val rect = CropMath.rectFromParams(params)
+      assertEquals("aspect $aspect rect", CropMath.rectForAspect(sourceW, sourceH, 0, aspect), rect)
+      val physical = (rect.width * sourceW) / (rect.height * sourceH)
+      val expected = if (aspect == "free" || aspect == "original") frameRatio else CropMath.targetAspect(aspect)!!
+      assertEquals("aspect $aspect physical ratio", expected, physical, 1e-9)
+      assertTrue(rect.left >= 0.0 && rect.top >= 0.0 && rect.right <= 1.0 && rect.bottom <= 1.0)
+    }
+    // Changing only the overlay rect must not trigger GPU preview re-renders.
+    assertTrue(env.engine.requests.isEmpty())
+
+    // Straighten / flip re-render, but the draft crop layer stays at full frame
+    // so the stage never shrinks or double-crops while handles move.
+    vm.setCropAspect("16:9")
+    advanceUntilIdle()
+    vm.updateDraftParam("straighten", 7.5)
+    advanceUntilIdle()
+    val straightened = env.engine.requests.last().layers.last()
+    assertEquals(CropRect.FULL, CropMath.rectFromParams(straightened.params))
+    assertEquals(7.5, straightened.params.num("straighten"), 0.0)
+    assertEquals("16:9", straightened.params.str("aspect"))
+  }
+
+  @Test
+  fun crop_rotate90_swapsPairedAspectAndRotatesRect_flipIsMirroredInOverlay() = runEditorTest { env ->
+    val vm = env.vm
+    vm.loadSample(SamplePhotos.PORTRAIT)
+    advanceUntilIdle()
+    assertTrue(vm.openTool("crop"))
+    advanceUntilIdle()
+
+    vm.setCropAspect("3:4")
+    advanceUntilIdle()
+    val before = CropMath.rectFromParams(vm.uiState.value.activeTool!!.params)
+    assertEquals(CropMath.rectForAspect(4000, 3000, 0, "3:4"), before)
+    env.engine.requests.clear()
+
+    vm.rotateCrop90()
+    advanceUntilIdle()
+    val rotatedParams = vm.uiState.value.activeTool!!.params
+    assertEquals(1.0, rotatedParams.num("rotate90"), 0.0)
+    assertEquals("4:3", rotatedParams.str("aspect"))
+    val rotatedRect = CropMath.rectFromParams(rotatedParams)
+    assertEquals(CropMath.rotateRect90Cw(before), rotatedRect)
+    assertEquals(CropMath.rectForAspect(4000, 3000, 1, "4:3"), rotatedRect)
+    val rotateRequestLayer = env.engine.requests.last().layers.last()
+    assertEquals(CropRect.FULL, CropMath.rectFromParams(rotateRequestLayer.params))
+    assertEquals(1.0, rotateRequestLayer.params.num("rotate90"), 0.0)
+
+    // Full cycle returns to the original rotation, rect and aspect label.
+    repeat(3) {
+      vm.rotateCrop90()
+      advanceUntilIdle()
+    }
+    val fullCycle = vm.uiState.value.activeTool!!.params
+    assertEquals(0.0, fullCycle.num("rotate90"), 0.0)
+    assertEquals("3:4", fullCycle.str("aspect"))
+    assertEquals(before, CropMath.rectFromParams(fullCycle))
+
+    // Flip mirrors the preview overlay only; stored rect params stay in the
+    // post-rotate frame and the preview override remains uncropped.
+    vm.flipCrop(horizontal = true, vertical = false)
+    advanceUntilIdle()
+    val flipHParams = vm.uiState.value.activeTool!!.params
+    assertTrue(flipHParams.bool("flipH"))
+    assertFalse(flipHParams.bool("flipV"))
+    assertEquals(before, CropMath.rectFromParams(flipHParams))
+    val flipRequestLayer = env.engine.requests.last().layers.last()
+    assertEquals(CropRect.FULL, CropMath.rectFromParams(flipRequestLayer.params))
+    assertTrue(flipRequestLayer.params.bool("flipH"))
+    val displayed = CropMath.mirrorRect(CropMath.rectFromParams(flipHParams), true, false)
+    assertEquals(1.0 - displayed.right, CropMath.rectFromParams(flipHParams).left, 1e-9)
+    assertEquals(1.0 - displayed.left, CropMath.rectFromParams(flipHParams).right, 1e-9)
+
+    vm.flipCrop(horizontal = false, vertical = true)
+    advanceUntilIdle()
+    val bothFlips = vm.uiState.value.activeTool!!.params
+    assertTrue(bothFlips.bool("flipH"))
+    assertTrue(bothFlips.bool("flipV"))
+    vm.flipCrop(horizontal = true, vertical = false)
+    advanceUntilIdle()
+    val vOnly = vm.uiState.value.activeTool!!.params
+    assertFalse(vOnly.bool("flipH"))
+    assertTrue(vOnly.bool("flipV"))
+
+    // Overlay drags are computed on the mirrored display rect and written back
+    // mirrored; updateCropRect does not need a GPU render.
+    env.engine.requests.clear()
+    vm.updateCropRect(CropRect(0.1, 0.2, 0.4, 0.6))
+    advanceUntilIdle()
+    assertEquals(CropRect(0.1, 0.2, 0.4, 0.6), CropMath.rectFromParams(vm.uiState.value.activeTool!!.params))
+    assertTrue(env.engine.requests.isEmpty())
+  }
+
+  @Test
+  fun crop_resizeAndPan_keepAspectLockClampInsideFrameAndSwapRatio() = runEditorTest { env ->
+    val vm = env.vm
+    vm.loadSample(SamplePhotos.PORTRAIT)
+    advanceUntilIdle()
+    assertTrue(vm.openTool("crop"))
+    advanceUntilIdle()
+
+    vm.setCropAspect("1:1")
+    advanceUntilIdle()
+    val square = CropMath.rectFromParams(vm.uiState.value.activeTool!!.params)
+    val lockedSquare = CropMath.lockedAspect("1:1", 4000, 3000, 0)!!
+    val frameAspect = 4000.0 / 3000.0
+
+    // Locked corner resize keeps 1:1 physical ratio.
+    val corner = CropMath.resizeRect(square, CropHandle.BOTTOM_RIGHT, -0.1, -0.05, lockedSquare, frameAspect)
+    vm.updateCropRect(corner)
+    advanceUntilIdle()
+    val afterCorner = CropMath.rectFromParams(vm.uiState.value.activeTool!!.params)
+    assertEquals(corner, afterCorner)
+    assertEquals(1.0, (afterCorner.width * 4000.0) / (afterCorner.height * 3000.0), 1e-9)
+
+    // Locked edge resize keeps 1:1 and centers the perpendicular axis.
+    val edge = CropMath.resizeRect(afterCorner, CropHandle.LEFT, -0.05, 0.0, lockedSquare, frameAspect)
+    vm.updateCropRect(edge)
+    advanceUntilIdle()
+    val afterEdge = CropMath.rectFromParams(vm.uiState.value.activeTool!!.params)
+    assertEquals(edge, afterEdge)
+    assertEquals(1.0, (afterEdge.width * 4000.0) / (afterEdge.height * 3000.0), 1e-9)
+
+    // Pan clamps against frame edges without changing size.
+    vm.setCropAspect("free")
+    advanceUntilIdle()
+    vm.updateCropRect(CropRect(0.2, 0.3, 0.5, 0.5))
+    advanceUntilIdle()
+    vm.updateCropRect(CropMath.panRect(CropRect(0.2, 0.3, 0.5, 0.5), 0.9, 0.9))
+    advanceUntilIdle()
+    assertEquals(CropRect(0.7, 0.8, 1.0, 1.0), CropMath.rectFromParams(vm.uiState.value.activeTool!!.params))
+    vm.updateCropRect(CropMath.panRect(CropRect(0.2, 0.3, 0.5, 0.5), -0.9, -0.9))
+    advanceUntilIdle()
+    assertEquals(CropRect(0.0, 0.0, 0.3, 0.2), CropMath.rectFromParams(vm.uiState.value.activeTool!!.params))
+
+    // Out-of-bounds rects are clamped to [0,1] with minimum span.
+    vm.updateCropRect(CropRect(-0.4, 0.9, 0.2, 1.6))
+    advanceUntilIdle()
+    val clamped = CropMath.rectFromParams(vm.uiState.value.activeTool!!.params)
+    assertEquals(0.0, clamped.left, 0.0)
+    assertEquals(1.0, clamped.bottom, 0.0)
+    assertEquals(0.2, clamped.right, 1e-9)
+    assertTrue(clamped.top >= 0.0 && clamped.top <= 1.0)
+
+    // Swap Ratio toggles paired aspect labels and recomputes the locked rect.
+    vm.setCropAspect("4:3")
+    advanceUntilIdle()
+    vm.setCropAspect("3:4")
+    advanceUntilIdle()
+    vm.swapCropRatio()
+    advanceUntilIdle()
+    var params = vm.uiState.value.activeTool!!.params
+    assertEquals("4:3", params.str("aspect"))
+    assertEquals(CropMath.rectForAspect(4000, 3000, 0, "4:3"), CropMath.rectFromParams(params))
+    vm.swapCropRatio()
+    advanceUntilIdle()
+    params = vm.uiState.value.activeTool!!.params
+    assertEquals("3:4", params.str("aspect"))
+    assertEquals(CropMath.rectForAspect(4000, 3000, 0, "3:4"), CropMath.rectFromParams(params))
+
+    // Free aspect swap exchanges physical width/height around the center.
+    vm.setCropAspect("free")
+    advanceUntilIdle()
+    vm.updateCropRect(CropRect(0.2, 0.2, 0.5, 0.5))
+    advanceUntilIdle()
+    vm.swapCropRatio()
+    advanceUntilIdle()
+    val swapped = CropMath.rectFromParams(vm.uiState.value.activeTool!!.params)
+    assertEquals(0.2375, swapped.left, 1e-9)
+    assertEquals(0.15, swapped.top, 1e-9)
+    assertEquals(0.4625, swapped.right, 1e-9)
+    assertEquals(0.55, swapped.bottom, 1e-9)
+
+    // Original aspect keeps its frame ratio when swapping.
+    vm.setCropAspect("original")
+    advanceUntilIdle()
+    env.engine.requests.clear()
+    vm.swapCropRatio()
+    advanceUntilIdle()
+    params = vm.uiState.value.activeTool!!.params
+    assertEquals("original", params.str("aspect"))
+    assertEquals(CropRect.FULL, CropMath.rectFromParams(params))
+    assertTrue(env.engine.requests.isEmpty())
+  }
+
+  @Test
+  fun crop_applyReopenAndExport_commitExactRectAndOutputDimensions() =
+    runEditorTest(withExportRunner = true) { env ->
+      val vm = env.vm
+      val runner = env.exportRunner!!
+      vm.loadSample(SamplePhotos.PORTRAIT)
+      advanceUntilIdle()
+      assertTrue(vm.openTool("crop"))
+      advanceUntilIdle()
+
+      vm.updateDraftParam("straighten", 5.0)
+      vm.rotateCrop90()
+      advanceUntilIdle()
+      val editedRect = CropRect(0.2, 0.1, 0.8, 0.6)
+      vm.updateCropRect(editedRect)
+      vm.flipCrop(horizontal = true, vertical = true)
+      advanceUntilIdle()
+
+      val draft = vm.uiState.value.activeTool!!.params
+      assertEquals(editedRect, CropMath.rectFromParams(draft))
+      assertEquals(1.0, draft.num("rotate90"), 0.0)
+      assertEquals(5.0, draft.num("straighten"), 0.0)
+      assertTrue(draft.bool("flipH"))
+      assertTrue(draft.bool("flipV"))
+
+      assertTrue(vm.applyActiveTool())
+      advanceUntilIdle()
+      val state = vm.uiState.value
+      assertNull(state.activeTool)
+      val committed = state.layers.single()
+      assertEquals("crop", committed.tool)
+      assertEquals(editedRect, CropMath.rectFromParams(committed.params))
+      assertEquals(1.0, committed.params.num("rotate90"), 0.0)
+      assertEquals(5.0, committed.params.num("straighten"), 0.0)
+      assertTrue(committed.params.bool("flipH"))
+      assertTrue(committed.params.bool("flipV"))
+
+      // IDLE preview requests the committed crop rect, not the draft override.
+      val idleLayer = env.engine.requests.last().layers.single()
+      assertEquals(editedRect, CropMath.rectFromParams(idleLayer.params))
+      assertEquals(1.0, idleLayer.params.num("rotate90"), 0.0)
+      assertEquals(5.0, idleLayer.params.num("straighten"), 0.0)
+
+      // Output dimensions: 4000x3000 rotated to 3000x4000, spans 0.6 x 0.5.
+      val expected = CropMath.cropOutputSize(4000, 3000, 1, editedRect)
+      assertEquals(SizeI(1800, 2000), expected)
+      assertEquals(expected, StackGeometry.computeOutputDimensions(4000, 3000, state.layers))
+
+      // Full-resolution export uses the same committed stack and dimensions.
+      vm.runExport(ExportAction.SAVE)
+      advanceUntilIdle()
+      val save = runner.saves.single()
+      assertEquals("crop", save.layers.single().tool)
+      assertEquals(editedRect, CropMath.rectFromParams(save.layers.single().params))
+      assertEquals(
+        expected,
+        StackGeometry.computeOutputDimensions(save.photo.sourceWidth, save.photo.sourceHeight, save.layers),
+      )
+      assertEquals(ExportUiState.Success("Photo saved to your library."), vm.uiState.value.export)
+
+      // Reopening the crop layer previews the uncropped frame again while
+      // remembering the exact committed rect + transforms.
+      env.engine.requests.clear()
+      assertTrue(vm.reopenLayer(0))
+      advanceUntilIdle()
+      val reopened = vm.uiState.value.activeTool!!
+      assertEquals("crop", reopened.tool)
+      assertEquals(editedRect, CropMath.rectFromParams(reopened.params))
+      val reopenedPreview = env.engine.requests.last().layers.single()
+      assertEquals(CropRect.FULL, CropMath.rectFromParams(reopenedPreview.params))
+      assertEquals(1.0, reopenedPreview.params.num("rotate90"), 0.0)
+      assertTrue(reopenedPreview.params.bool("flipH"))
+
+      // Cancel discards draft changes and restores the committed crop preview.
+      vm.updateCropRect(CropRect(0.0, 0.0, 1.0, 1.0))
+      advanceUntilIdle()
+      vm.cancelActiveTool()
+      advanceUntilIdle()
+      val cancelledLayer = env.engine.requests.last().layers.single()
+      assertEquals(editedRect, CropMath.rectFromParams(cancelledLayer.params))
+      assertEquals(1, vm.uiState.value.layers.size)
+    }
+
+  @Test
+  fun crop_secondCropAfterCommittedCrop_usesCurrentStackDimensions() = runEditorTest { env ->
+    val vm = env.vm
+    vm.loadSample(SamplePhotos.PORTRAIT)
+    advanceUntilIdle()
+    assertTrue(vm.openTool("crop"))
+    advanceUntilIdle()
+    vm.setCropAspect("3:4")
+    advanceUntilIdle()
+    assertTrue(vm.applyActiveTool())
+    advanceUntilIdle()
+    // First crop: 4000x3000 -> width 0.5625 -> 2250x3000.
+    assertEquals(SizeI(2250, 3000), StackGeometry.computeOutputDimensions(4000, 3000, vm.uiState.value.layers))
+
+    assertTrue(vm.openTool("crop"))
+    advanceUntilIdle()
+    assertEquals(SizeI(2250, 3000), vm.cropInputSize())
+    vm.setCropAspect("1:1")
+    advanceUntilIdle()
+    val secondRect = CropMath.rectFromParams(vm.uiState.value.activeTool!!.params)
+    assertEquals(CropMath.rectForAspect(2250, 3000, 0, "1:1"), secondRect)
+    // The cropped frame is portrait (0.75), so a 1:1 square fills the width
+    // (w = 1) and trims equal bands from the top and bottom (h = 0.75).
+    assertEquals(CropRect(0.0, 0.125, 1.0, 0.875), secondRect)
+
+    // The live preview stack keeps the committed first crop + uncropped draft.
+    val request = env.engine.requests.last()
+    assertEquals(2, request.layers.size)
+    assertEquals("crop", request.layers[0].tool)
+    assertEquals(CropMath.rectForAspect(4000, 3000, 0, "3:4"), CropMath.rectFromParams(request.layers[0].params))
+    assertEquals(CropRect.FULL, CropMath.rectFromParams(request.layers[1].params))
   }
 
   // ------------------------------------------------------------------

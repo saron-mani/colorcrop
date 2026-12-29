@@ -223,4 +223,342 @@ class CropMathTest {
         assertEquals(0.3, tiny.x, 1e-9)
         assertEquals(0.7, tiny.y, 1e-9)
     }
+
+    @Test
+    fun allAspectPresetsCoverElevenLabels() {
+        assertEquals(
+            listOf("free", "original", "1:1", "4:3", "3:4", "3:2", "2:3", "16:9", "9:16", "4:5", "5:4"),
+            app.softseed.editor.engine.model.CanonicalSpecs.CROP_ASPECTS,
+        )
+        assertEquals(3.0 / 4.0, CropMath.targetAspect("3:4")!!, eps)
+        assertEquals(2.0 / 3.0, CropMath.targetAspect("2:3")!!, eps)
+        assertEquals(9.0 / 16.0, CropMath.targetAspect("9:16")!!, eps)
+        assertEquals(5.0 / 4.0, CropMath.targetAspect("5:4")!!, eps)
+        assertEquals(null, CropMath.targetAspect("original"))
+        assertEquals(null, CropMath.targetAspect("bogus"))
+    }
+
+    @Test
+    fun rectForAspectMatchesPhysicalRatioForAllPresetsAndRotations() {
+        val aspects = app.softseed.editor.engine.model.CanonicalSpecs.CROP_ASPECTS
+        for ((srcW, srcH) in listOf(4000 to 3000, 3000 to 4000, 1080 to 2400)) {
+            for (rot in 0..3) {
+                val base = CropMath.rotatedSize(srcW, srcH, rot)
+                val frameRatio = base.width.toDouble() / base.height.toDouble()
+                for (aspect in aspects) {
+                    val rect = CropMath.rectForAspect(srcW, srcH, rot, aspect)
+                    val msg = "aspect=$aspect src=${srcW}x$srcH rot=$rot"
+                    assertTrue("$msg bounds", rect.left >= -eps && rect.top >= -eps &&
+                        rect.right <= 1.0 + eps && rect.bottom <= 1.0 + eps)
+                    assertTrue("$msg ordered", rect.left <= rect.right && rect.top <= rect.bottom)
+                    assertEquals("$msg centerX", 0.5, (rect.left + rect.right) / 2.0, 1e-9)
+                    assertEquals("$msg centerY", 0.5, (rect.top + rect.bottom) / 2.0, 1e-9)
+                    if (aspect == "free" || aspect == "original") {
+                        assertEquals(CropRect.FULL, rect)
+                    }
+                    val expectedRatio = if (aspect == "free" || aspect == "original") {
+                        frameRatio
+                    } else {
+                        CropMath.targetAspect(aspect)!!
+                    }
+                    val physical = (rect.width * base.width) / (rect.height * base.height)
+                    assertEquals("$msg ratio", expectedRatio, physical, 1e-9)
+
+                    // Export geometry agrees with CropMath's own output size formula.
+                    val layer = app.softseed.editor.engine.model.EditLayer(
+                        id = "crop",
+                        tool = "crop",
+                        params = linkedMapOf(
+                            "left" to rect.left,
+                            "top" to rect.top,
+                            "right" to rect.right,
+                            "bottom" to rect.bottom,
+                            "rotate90" to rot.toDouble(),
+                        ),
+                    )
+                    val stackDims = app.softseed.editor.engine.gpu.StackGeometry
+                        .computeOutputDimensions(srcW, srcH, listOf(layer))
+                    assertEquals(
+                        "$msg output size",
+                        CropMath.cropOutputSize(srcW, srcH, rot, rect),
+                        stackDims,
+                    )
+                }
+            }
+        }
+    }
+
+    @Test
+    fun lockedAspectAndSwapAspect() {
+        assertEquals(null, CropMath.lockedAspect("free", 4000, 3000, 0))
+        assertEquals(4.0 / 3.0, CropMath.lockedAspect("original", 4000, 3000, 0)!!, eps)
+        assertEquals(3.0 / 4.0, CropMath.lockedAspect("original", 4000, 3000, 1)!!, eps)
+        assertEquals(16.0 / 9.0, CropMath.lockedAspect("16:9", 4000, 3000, 1)!!, eps)
+        assertEquals(9.0 / 16.0, CropMath.lockedAspect("9:16", 4000, 3000, 0)!!, eps)
+
+        assertEquals("3:4", CropMath.swapAspect("4:3"))
+        assertEquals("4:3", CropMath.swapAspect("3:4"))
+        assertEquals("2:3", CropMath.swapAspect("3:2"))
+        assertEquals("3:2", CropMath.swapAspect("2:3"))
+        assertEquals("9:16", CropMath.swapAspect("16:9"))
+        assertEquals("16:9", CropMath.swapAspect("9:16"))
+        assertEquals("5:4", CropMath.swapAspect("4:5"))
+        assertEquals("4:5", CropMath.swapAspect("5:4"))
+        assertEquals("1:1", CropMath.swapAspect("1:1"))
+        assertEquals("free", CropMath.swapAspect("free"))
+        assertEquals("original", CropMath.swapAspect("original"))
+    }
+
+    @Test
+    fun panRectClampsInsideFrameAndPreservesSize() {
+        val start = CropRect(0.2, 0.3, 0.5, 0.5)
+        val moved = CropMath.panRect(start, 0.4, 0.2)
+        assertEquals(0.6, moved.left, eps)
+        assertEquals(0.5, moved.top, eps)
+        assertEquals(0.9, moved.right, eps)
+        assertEquals(0.7, moved.bottom, eps)
+        assertEquals(start.width, moved.width, eps)
+        assertEquals(start.height, moved.height, eps)
+
+        val clampedRight = CropMath.panRect(start, 5.0, 5.0)
+        assertEquals(0.7, clampedRight.left, eps)
+        assertEquals(0.8, clampedRight.top, eps)
+        assertEquals(1.0, clampedRight.right, eps)
+        assertEquals(1.0, clampedRight.bottom, eps)
+
+        val clampedLeft = CropMath.panRect(start, -5.0, -5.0)
+        assertEquals(0.0, clampedLeft.left, eps)
+        assertEquals(0.0, clampedLeft.top, eps)
+        assertEquals(0.3, clampedLeft.right, eps)
+        assertEquals(0.2, clampedLeft.bottom, eps)
+    }
+
+    @Test
+    fun hitTestUses40dpZonesWithCornerPriority() {
+        assertEquals(40f, CropMath.HANDLE_HIT_DP, 0f)
+        val rect = CropRect(0.2, 0.2, 0.8, 0.8)
+        val w = 1000f
+        val h = 800f
+        val hit = CropMath.HANDLE_HIT_DP * 0.5f
+        assertEquals(CropHandle.MOVE, CropMath.hitTest(rect, 500f, 400f, w, h, hit))
+        assertEquals(CropHandle.TOP_LEFT, CropMath.hitTest(rect, 215f, 175f, w, h, hit))
+        assertEquals(CropHandle.TOP_LEFT, CropMath.hitTest(rect, 181f, 141f, w, h, hit))
+        assertEquals(CropHandle.TOP_RIGHT, CropMath.hitTest(rect, 819f, 141f, w, h, hit))
+        assertEquals(CropHandle.BOTTOM_LEFT, CropMath.hitTest(rect, 181f, 659f, w, h, hit))
+        assertEquals(CropHandle.BOTTOM_RIGHT, CropMath.hitTest(rect, 819f, 659f, w, h, hit))
+        assertEquals(CropHandle.TOP, CropMath.hitTest(rect, 500f, 175f, w, h, hit))
+        assertEquals(CropHandle.BOTTOM, CropMath.hitTest(rect, 500f, 625f, w, h, hit))
+        assertEquals(CropHandle.LEFT, CropMath.hitTest(rect, 215f, 400f, w, h, hit))
+        assertEquals(CropHandle.RIGHT, CropMath.hitTest(rect, 785f, 400f, w, h, hit))
+        // Corner wins over adjacent edge.
+        assertEquals(CropHandle.TOP_LEFT, CropMath.hitTest(rect, 205f, 165f, w, h, hit))
+        // Scrim outside the frame is inert.
+        assertEquals(CropHandle.NONE, CropMath.hitTest(rect, 80f, 80f, w, h, hit))
+    }
+
+    @Test
+    fun resizeRectFreeHandlesAndClamping() {
+        val start = CropRect(0.2, 0.2, 0.6, 0.6)
+        val br = CropMath.resizeRect(start, CropHandle.BOTTOM_RIGHT, 0.1, 0.2, null, 1.0)
+        assertEquals(CropRect(0.2, 0.2, 0.7, 0.8), br)
+
+        val tl = CropMath.resizeRect(start, CropHandle.TOP_LEFT, -0.1, -0.1, null, 1.0)
+        assertEquals(CropRect(0.1, 0.1, 0.6, 0.6), tl)
+
+        val brClamp = CropMath.resizeRect(start, CropHandle.BOTTOM_RIGHT, 5.0, 5.0, null, 1.0)
+        assertEquals(1.0, brClamp.right, eps)
+        assertEquals(1.0, brClamp.bottom, eps)
+        assertEquals(0.2, brClamp.left, eps)
+        assertEquals(0.2, brClamp.top, eps)
+
+        val tlClamp = CropMath.resizeRect(start, CropHandle.TOP_LEFT, -5.0, -5.0, null, 1.0)
+        assertEquals(0.0, tlClamp.left, eps)
+        assertEquals(0.0, tlClamp.top, eps)
+        assertEquals(0.6, tlClamp.right, eps)
+        assertEquals(0.6, tlClamp.bottom, eps)
+
+        val tlMin = CropMath.resizeRect(start, CropHandle.TOP_LEFT, 5.0, 5.0, null, 1.0)
+        assertEquals(0.55, tlMin.left, eps)
+        assertEquals(0.55, tlMin.top, eps)
+        assertEquals(0.6, tlMin.right, eps)
+        assertEquals(0.6, tlMin.bottom, eps)
+
+        val right = CropMath.resizeRect(start, CropHandle.RIGHT, -5.0, 0.0, null, 1.0)
+        assertEquals(0.25, right.right, eps)
+        assertEquals(0.2, right.top, eps)
+        assertEquals(0.6, right.bottom, eps)
+        val left = CropMath.resizeRect(start, CropHandle.LEFT, -5.0, 0.0, null, 1.0)
+        assertEquals(0.0, left.left, eps)
+        val top = CropMath.resizeRect(start, CropHandle.TOP, 0.0, -5.0, null, 1.0)
+        assertEquals(0.0, top.top, eps)
+        val bottom = CropMath.resizeRect(start, CropHandle.BOTTOM, 0.0, -5.0, null, 1.0)
+        assertEquals(0.25, bottom.bottom, eps)
+
+        // MOVE delegates to pan.
+        assertEquals(
+            CropMath.panRect(start, 0.1, -0.1),
+            CropMath.resizeRect(start, CropHandle.MOVE, 0.1, -0.1, null, 1.0),
+        )
+    }
+
+    @Test
+    fun resizeRectLockedAspectCornersAndEdges() {
+        val frameAspect = 4.0 / 3.0 // 4000x3000 source
+        val squareNormRatio = 1.0 / frameAspect // physical 1:1 on a 4:3 frame
+        val start = CropRect(0.2, 0.25, 0.6, 0.7) // .4 x .45
+
+        fun assertLocked(rect: CropRect, lockedPhysical: Double, msg: String) {
+            assertTrue("$msg bounds: $rect", rect.left >= -eps && rect.top >= -eps &&
+                rect.right <= 1.0 + eps && rect.bottom <= 1.0 + eps)
+            assertTrue("$msg ordered: $rect", rect.right > rect.left && rect.bottom > rect.top)
+            val physical = (rect.width * 4000.0) / (rect.height * 3000.0)
+            assertEquals("$msg aspect: $rect", lockedPhysical, physical, 1e-9)
+        }
+
+        // 1:1 lock on 4:3 frame => normalized ratio .75.
+        val lockedSquare = CropMath.lockedAspect("1:1", 4000, 3000, 0)!!
+        val br = CropMath.resizeRect(start, CropHandle.BOTTOM_RIGHT, 0.1, 0.05, lockedSquare, frameAspect)
+        assertLocked(br, 1.0, "bottom-right")
+        assertEquals(0.2, br.left, eps)
+        assertEquals(0.25, br.top, eps)
+
+        val tl = CropMath.resizeRect(start, CropHandle.TOP_LEFT, -0.1, -0.05, lockedSquare, frameAspect)
+        assertLocked(tl, 1.0, "top-left")
+        assertEquals(0.6, tl.right, eps)
+        assertEquals(0.7, tl.bottom, eps)
+
+        // 4:3 lock on 4:3 frame => normalized ratio 1.0 for easy exact checks.
+        val locked43 = CropMath.lockedAspect("4:3", 4000, 3000, 0)!!
+        assertEquals(1.0, locked43 / frameAspect, eps)
+        val br43 = CropMath.resizeRect(start, CropHandle.BOTTOM_RIGHT, 0.1, 0.05, locked43, frameAspect)
+        assertEquals(CropRect(0.2, 0.25, 0.7, 0.75), br43)
+        val tl43 = CropMath.resizeRect(start, CropHandle.TOP_LEFT, -0.1, -0.05, locked43, frameAspect)
+        assertEquals(0.1, tl43.left, eps)
+        assertEquals(0.2, tl43.top, eps)
+        assertEquals(0.6, tl43.right, eps)
+        assertEquals(0.7, tl43.bottom, eps)
+
+        val leftEdge = CropMath.resizeRect(start, CropHandle.LEFT, -0.1, 0.0, locked43, frameAspect)
+        assertEquals(0.1, leftEdge.left, eps)
+        assertEquals(0.6, leftEdge.right, eps)
+        assertEquals(0.5, leftEdge.width, eps)
+        assertEquals(0.5, leftEdge.height, eps)
+        assertEquals(0.225, leftEdge.top, eps)
+        assertEquals(0.725, leftEdge.bottom, eps)
+
+        val topEdge = CropMath.resizeRect(start, CropHandle.TOP, 0.0, -0.05, locked43, frameAspect)
+        assertEquals(0.15, topEdge.left, eps)
+        assertEquals(0.65, topEdge.right, eps)
+        assertEquals(0.2, topEdge.top, eps)
+        assertEquals(0.7, topEdge.bottom, eps)
+
+        val rightEdge = CropMath.resizeRect(start, CropHandle.RIGHT, 0.1, 0.0, locked43, frameAspect)
+        assertEquals(0.2, rightEdge.left, eps)
+        assertEquals(0.7, rightEdge.right, eps)
+        assertEquals(0.225, rightEdge.top, eps)
+        assertEquals(0.725, rightEdge.bottom, eps)
+
+        val bottomEdge = CropMath.resizeRect(start, CropHandle.BOTTOM, 0.0, 0.05, locked43, frameAspect)
+        assertEquals(0.25, bottomEdge.top, eps)
+        assertEquals(0.75, bottomEdge.bottom, eps)
+        assertEquals(0.5, bottomEdge.width, eps)
+
+        // 16:9 lock stays exact and clamps inside the frame.
+        val locked169 = CropMath.lockedAspect("16:9", 4000, 3000, 0)!!
+        val wide = CropMath.resizeRect(start, CropHandle.BOTTOM_RIGHT, 5.0, 5.0, locked169, frameAspect)
+        assertLocked(wide, 16.0 / 9.0, "16:9 clamped")
+        assertEquals(0.2, wide.left, eps)
+        assertEquals(0.25, wide.top, eps)
+        assertTrue(wide.right <= 1.0 + eps && wide.bottom <= 1.0 + eps)
+
+        // Min span enforcement (both axes >= 0.05).
+        val tiny = CropMath.resizeRect(start, CropHandle.BOTTOM_RIGHT, -5.0, -5.0, locked43, frameAspect)
+        assertEquals(0.25, tiny.right, eps)
+        assertEquals(0.3, tiny.bottom, eps)
+        assertLocked(tiny, 4.0 / 3.0, "min span")
+
+        // Left edge on a full-height rect centers vertically inside the frame.
+        val tallStart = CropRect(0.2, 0.0, 0.4, 1.0)
+        val centered = CropMath.resizeRect(tallStart, CropHandle.LEFT, -5.0, 0.0, locked43, frameAspect)
+        assertEquals(0.0, centered.left, eps)
+        assertEquals(0.4, centered.right, eps)
+        assertEquals(0.4, centered.height, eps)
+        assertEquals(0.3, centered.top, eps)
+        assertEquals(0.7, centered.bottom, eps)
+        assertTrue(squareNormRatio > 0.0)
+    }
+
+    @Test
+    fun rotateMirrorSwapRectAndUncroppedParams() {
+        val rect = CropRect(0.1, 0.2, 0.4, 0.7)
+        val rotated = CropMath.rotateRect90Cw(rect)
+        assertEquals(0.3, rotated.left, eps)
+        assertEquals(0.1, rotated.top, eps)
+        assertEquals(0.8, rotated.right, eps)
+        assertEquals(0.4, rotated.bottom, eps)
+        var four = rect
+        repeat(4) { four = CropMath.rotateRect90Cw(four) }
+        assertEquals(rect.left, four.left, eps)
+        assertEquals(rect.top, four.top, eps)
+        assertEquals(rect.right, four.right, eps)
+        assertEquals(rect.bottom, four.bottom, eps)
+
+        val flipH = CropMath.mirrorRect(rect, true, false)
+        assertEquals(0.6, flipH.left, eps)
+        assertEquals(0.9, flipH.right, eps)
+        assertEquals(0.2, flipH.top, eps)
+        assertEquals(0.7, flipH.bottom, eps)
+        val flipV = CropMath.mirrorRect(rect, false, true)
+        assertEquals(0.1, flipV.left, eps)
+        assertEquals(0.3, flipV.top, eps)
+        assertEquals(0.8, flipV.bottom, eps)
+        val both = CropMath.mirrorRect(rect, true, true)
+        assertEquals(0.6, both.left, eps)
+        assertEquals(0.3, both.top, eps)
+        val backH = CropMath.mirrorRect(flipH, true, false)
+        assertEquals(rect.left, backH.left, eps)
+        assertEquals(rect.top, backH.top, eps)
+        assertEquals(rect.right, backH.right, eps)
+        assertEquals(rect.bottom, backH.bottom, eps)
+        val backBoth = CropMath.mirrorRect(both, true, true)
+        assertEquals(rect.left, backBoth.left, eps)
+        assertEquals(rect.top, backBoth.top, eps)
+        assertEquals(rect.right, backBoth.right, eps)
+        assertEquals(rect.bottom, backBoth.bottom, eps)
+
+        val swapped = CropMath.swapRectRatio(CropRect(0.1, 0.2, 0.5, 0.4), 4.0 / 3.0)
+        assertEquals(0.15, swapped.width, 1e-9)
+        assertEquals(0.4 * 4.0 / 3.0, swapped.height, 1e-9)
+        assertEquals(0.3, (swapped.left + swapped.right) / 2.0, 1e-9)
+        assertEquals(0.3, (swapped.top + swapped.bottom) / 2.0, 1e-9)
+        assertTrue(swapped.left >= 0.0 && swapped.top >= 0.0 && swapped.right <= 1.0 && swapped.bottom <= 1.0)
+
+        val params = linkedMapOf<String, Any?>(
+            "left" to 0.1,
+            "top" to 0.2,
+            "right" to 0.8,
+            "bottom" to 0.9,
+            "aspect" to "16:9",
+            "rotate90" to 3.0,
+            "straighten" to -4.0,
+            "flipH" to true,
+            "flipV" to false,
+        )
+        val uncropped = CropMath.uncroppedParams(params)
+        assertEquals(0.0, (uncropped["left"] as Number).toDouble(), eps)
+        assertEquals(0.0, (uncropped["top"] as Number).toDouble(), eps)
+        assertEquals(1.0, (uncropped["right"] as Number).toDouble(), eps)
+        assertEquals(1.0, (uncropped["bottom"] as Number).toDouble(), eps)
+        assertEquals("16:9", uncropped["aspect"])
+        assertEquals(3.0, (uncropped["rotate90"] as Number).toDouble(), eps)
+        assertEquals(-4.0, (uncropped["straighten"] as Number).toDouble(), eps)
+        assertEquals(true, uncropped["flipH"])
+        assertEquals(false, uncropped["flipV"])
+        // Input map is untouched.
+        assertEquals(0.1, (params["left"] as Number).toDouble(), eps)
+
+        val roundTrip = CropMath.rectFromParams(CropMath.rectPatch(CropRect(0.15, 0.25, 0.65, 0.85)))
+        assertEquals(CropRect(0.15, 0.25, 0.65, 0.85), roundTrip)
+        assertEquals(CropRect.FULL, CropMath.rectFromParams(emptyMap()))
+    }
 }

@@ -107,7 +107,9 @@ object CanonicalSpecs {
     val TEXT_FONTS = listOf("Inter", "Playfair Display", "Space Mono", "Caveat", "Bebas Neue")
     val TEXT_FONT_COUNT = TEXT_FONTS.size
     val TEXT_STYLE_COUNT = 5
-    val CROP_ASPECTS = listOf("free", "1:1", "4:3", "3:2", "16:9", "4:5")
+    val CROP_ASPECTS = listOf(
+        "free", "original", "1:1", "4:3", "3:4", "3:2", "2:3", "16:9", "9:16", "4:5", "5:4",
+    )
 
     val QUICK_STRIP_TOOLS = listOf(
         "tuneImage", "grainyFilm", "selective", "crop", "healing",

@@ -49,12 +49,15 @@ import androidx.compose.material.icons.outlined.Colorize
 import androidx.compose.material.icons.outlined.Compare
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.DragHandle
+import androidx.compose.material.icons.outlined.Flip
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.RemoveRedEye
+import androidx.compose.material.icons.outlined.Rotate90DegreesCw
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -70,6 +73,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
@@ -117,6 +121,7 @@ import app.softseed.editor.engine.model.intOr
 import app.softseed.editor.engine.model.num
 import app.softseed.editor.engine.model.selectivePoints
 import app.softseed.editor.engine.model.str
+import app.softseed.editor.ui.overlays.CropOverlay
 import app.softseed.editor.ui.theme.SsAccent
 import app.softseed.editor.ui.theme.SsAccentDim
 import app.softseed.editor.ui.theme.SsBg
@@ -1343,6 +1348,21 @@ private fun ActiveToolOverlay(
     }
   }
 
+  if (toolId == "crop") {
+    val cropInput = viewModel.cropInputSize(state)
+    CropOverlay(
+      params = params,
+      inputWidth = cropInput?.width ?: state.photo?.sourceWidth ?: 1,
+      inputHeight = cropInput?.height ?: state.photo?.sourceHeight ?: 1,
+      widthPx = widthPx,
+      heightPx = heightPx,
+      density = densityD,
+      onRectChange = { rect -> viewModel.updateCropRect(rect) },
+      modifier = Modifier.fillMaxSize(),
+    )
+    return
+  }
+
   Canvas(modifier = Modifier.fillMaxSize().then(overlayPointerModifier)) {
     when (toolId) {
       "lensBlur" -> {
@@ -1504,69 +1524,6 @@ private fun ActiveToolOverlay(
             start = Offset(loupePos.x, loupePos.y - loupeRadius * 0.35f),
             end = Offset(loupePos.x, loupePos.y + loupeRadius * 0.35f),
             strokeWidth = 1.5f * densityD,
-          )
-        }
-      }
-      "crop" -> {
-        val left = params.num("left", 0.0).toFloat()
-        val top = params.num("top", 0.0).toFloat()
-        val right = params.num("right", 1.0).toFloat()
-        val bottom = params.num("bottom", 1.0).toFloat()
-        val rectLeft = left * widthPx
-        val rectTop = top * heightPx
-        val rectRight = right * widthPx
-        val rectBottom = bottom * heightPx
-        drawLine(
-          color = SsAccent.copy(alpha = 0.6f),
-          start = Offset(rectLeft, rectTop),
-          end = Offset(rectRight, rectTop),
-          strokeWidth = 2f,
-        )
-        drawLine(
-          color = SsAccent.copy(alpha = 0.6f),
-          start = Offset(rectRight, rectTop),
-          end = Offset(rectRight, rectBottom),
-          strokeWidth = 2f,
-        )
-        drawLine(
-          color = SsAccent.copy(alpha = 0.6f),
-          start = Offset(rectRight, rectBottom),
-          end = Offset(rectLeft, rectBottom),
-          strokeWidth = 2f,
-        )
-        drawLine(
-          color = SsAccent.copy(alpha = 0.6f),
-          start = Offset(rectLeft, rectBottom),
-          end = Offset(rectLeft, rectTop),
-          strokeWidth = 2f,
-        )
-        (1..2).forEach { i ->
-          val x = left + (right - left) * i / 3.0f
-          val y = top + (bottom - top) * i / 3.0f
-          drawLine(
-            color = SsAccent.copy(alpha = 0.5f),
-            start = Offset(x * widthPx, rectTop),
-            end = Offset(x * widthPx, rectBottom),
-            strokeWidth = 1f,
-          )
-          drawLine(
-            color = SsAccent.copy(alpha = 0.5f),
-            start = Offset(rectLeft, y * heightPx),
-            end = Offset(rectRight, y * heightPx),
-            strokeWidth = 1f,
-          )
-        }
-        val handleSize = 12f
-        listOf(
-          Offset(rectLeft, rectTop),
-          Offset(rectRight - handleSize, rectTop),
-          Offset(rectLeft, rectBottom - handleSize),
-          Offset(rectRight - handleSize, rectBottom - handleSize),
-        ).forEach { corner ->
-          drawRect(
-            color = SsAccent,
-            topLeft = corner,
-            size = androidx.compose.ui.geometry.Size(handleSize, handleSize),
           )
         }
       }
@@ -2228,6 +2185,7 @@ private fun OptionStrips(
   when (toolId) {
     "color" -> ColorBandStrips(state, viewModel, params)
     "colorGrade" -> ColorGradeZoneStrips(state, viewModel, params)
+    "crop" -> CropAspectStrips(viewModel, params)
     "curves" -> CurvesStrips(state, viewModel, params)
     "lensBlur" -> FillModeStrips(
       title = "Mode",
@@ -2294,6 +2252,54 @@ private fun ColorBandStrips(
           style = SsType.BodyStrong,
           color = if (selected) SsBg else SsTextLabel,
         )
+      }
+    }
+  }
+}
+
+@Composable
+private fun CropAspectStrips(
+  viewModel: EditorViewModel,
+  params: app.softseed.editor.engine.model.JsonMap,
+) {
+  val selected = params.str("aspect", "free")
+  Column(modifier = Modifier.fillMaxWidth()) {
+    Text(
+      text = "Aspect ratio",
+      style = SsType.Body,
+      color = SsTextMuted,
+      modifier = Modifier.padding(horizontal = SsDimens.Space10).padding(top = SsDimens.Space8),
+    )
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .horizontalScroll(rememberScrollState())
+        .padding(horizontal = SsDimens.Space10, vertical = SsDimens.Space6),
+      horizontalArrangement = Arrangement.spacedBy(SsDimens.Space6),
+    ) {
+      CanonicalSpecs.CROP_ASPECTS.forEach { aspect ->
+        val isSelected = aspect == selected
+        Box(
+          modifier = Modifier
+            .height(32.dp)
+            .clip(RoundedCornerShape(SsDimens.RadiusPill))
+            .background(if (isSelected) SsAccent else SsSurfaceChip)
+            .border(1.dp, if (isSelected) SsAccent else SsBorderSoft, RoundedCornerShape(SsDimens.RadiusPill))
+            .clickable(role = Role.Button) { viewModel.setCropAspect(aspect) }
+            .padding(horizontal = SsDimens.Space12),
+          contentAlignment = Alignment.Center,
+        ) {
+          Text(
+            text = when (aspect) {
+              "free" -> "Free"
+              "original" -> "Original"
+              else -> aspect
+            },
+            style = SsType.BodyStrong,
+            color = if (isSelected) SsBg else SsTextMuted,
+            maxLines = 1,
+          )
+        }
       }
     }
   }
@@ -2717,83 +2723,136 @@ private fun ActiveToolBottom(
       )
       Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(SsDimens.CenterActionsGap),
+        horizontalArrangement = Arrangement.spacedBy(
+          if (activeTool.tool == "crop") SsDimens.Space6 else SsDimens.CenterActionsGap,
+        ),
       ) {
-        ActionCircleButton(
-          icon = Icons.Outlined.KeyboardArrowUp,
-          contentDescription = "Parameter list",
-          background = SsSurfaceCard,
-          tint = SsTextPrimary,
-          size = SsDimens.CenterPill,
-          iconSize = SsDimens.CenterPillIconSize,
-          onClick = viewModel::toggleParamMenu,
-        )
-        if (activeTool.tool == "whiteBalance") {
+        if (activeTool.tool == "crop") {
           ActionCircleButton(
-            icon = Icons.Outlined.AutoAwesome,
-            contentDescription = "Auto white balance",
+            icon = Icons.Outlined.Rotate90DegreesCw,
+            contentDescription = "Rotate 90°",
             background = SsSurfaceCard,
             tint = SsTextPrimary,
             size = SsDimens.CenterPill,
             iconSize = SsDimens.CenterPillIconSize,
-            onClick = viewModel::autoWhiteBalanceActiveTool,
+            onClick = viewModel::rotateCrop90,
           )
+          val flipH = activeTool.params.bool("flipH", false)
           ActionCircleButton(
-            icon = Icons.Outlined.Colorize,
-            contentDescription = if (state.eyedropperActive) "Cancel eyedropper" else "Pick neutral color",
-            background = if (state.eyedropperActive) SsAccent else SsSurfaceCard,
-            tint = if (state.eyedropperActive) SsBg else SsTextPrimary,
+            icon = Icons.Outlined.Flip,
+            contentDescription = if (flipH) "Flip horizontal (on)" else "Flip horizontal",
+            background = if (flipH) SsAccent else SsSurfaceCard,
+            tint = if (flipH) SsBg else SsTextPrimary,
             size = SsDimens.CenterPill,
             iconSize = SsDimens.CenterPillIconSize,
-            onClick = viewModel::toggleWhiteBalancePickMode,
+            onClick = { viewModel.flipCrop(horizontal = true, vertical = false) },
+          )
+          val flipV = activeTool.params.bool("flipV", false)
+          ActionCircleButton(
+            icon = Icons.Outlined.Flip,
+            contentDescription = if (flipV) "Flip vertical (on)" else "Flip vertical",
+            background = if (flipV) SsAccent else SsSurfaceCard,
+            tint = if (flipV) SsBg else SsTextPrimary,
+            size = SsDimens.CenterPill,
+            iconSize = SsDimens.CenterPillIconSize,
+            iconRotation = 90f,
+            onClick = { viewModel.flipCrop(horizontal = false, vertical = true) },
+          )
+          ActionCircleButton(
+            icon = Icons.Outlined.SwapHoriz,
+            contentDescription = "Swap aspect ratio",
+            background = SsSurfaceCard,
+            tint = SsTextPrimary,
+            size = SsDimens.CenterPill,
+            iconSize = SsDimens.CenterPillIconSize,
+            onClick = viewModel::swapCropRatio,
+          )
+          ActionCircleButton(
+            icon = Icons.Outlined.Refresh,
+            contentDescription = "Reset tool",
+            background = SsSurfaceCard,
+            tint = SsTextPrimary,
+            size = SsDimens.CenterPill,
+            iconSize = SsDimens.CenterPillIconSize,
+            onClick = viewModel::resetActiveTool,
           )
         } else {
-          val wandParams = QuickLooks.autoWandParams(activeTool.tool)
-          if (wandParams != null) {
+          ActionCircleButton(
+            icon = Icons.Outlined.KeyboardArrowUp,
+            contentDescription = "Parameter list",
+            background = SsSurfaceCard,
+            tint = SsTextPrimary,
+            size = SsDimens.CenterPill,
+            iconSize = SsDimens.CenterPillIconSize,
+            onClick = viewModel::toggleParamMenu,
+          )
+          if (activeTool.tool == "whiteBalance") {
             ActionCircleButton(
               icon = Icons.Outlined.AutoAwesome,
-              contentDescription = "Auto enhance",
+              contentDescription = "Auto white balance",
               background = SsSurfaceCard,
               tint = SsTextPrimary,
               size = SsDimens.CenterPill,
               iconSize = SsDimens.CenterPillIconSize,
-              onClick = viewModel::autoWandActiveTool,
+              onClick = viewModel::autoWhiteBalanceActiveTool,
             )
-          }
-        }
-        if (activeTool.tool == "selective") {
-          val points = activeTool.params.selectivePoints()
-          ActionCircleButton(
-            icon = Icons.Outlined.Add,
-            contentDescription = "Add point",
-            background = SsSuccessBg,
-            tint = SsSuccess,
-            size = SsDimens.CenterPill,
-            iconSize = SsDimens.CenterPillIconSize,
-            onClick = { viewModel.setSelectiveAddMode(true) },
-          )
-          if (points.isNotEmpty()) {
-            val activeIndex = activeTool.params.intOr("activePoint").coerceIn(0, points.lastIndex)
             ActionCircleButton(
-              icon = Icons.Outlined.Delete,
-              contentDescription = "Delete point",
-              background = SsSurfaceClose,
-              tint = SsDanger,
+              icon = Icons.Outlined.Colorize,
+              contentDescription = if (state.eyedropperActive) "Cancel eyedropper" else "Pick neutral color",
+              background = if (state.eyedropperActive) SsAccent else SsSurfaceCard,
+              tint = if (state.eyedropperActive) SsBg else SsTextPrimary,
               size = SsDimens.CenterPill,
               iconSize = SsDimens.CenterPillIconSize,
-              onClick = { viewModel.deleteSelectivePoint(activeIndex) },
+              onClick = viewModel::toggleWhiteBalancePickMode,
             )
+          } else {
+            val wandParams = QuickLooks.autoWandParams(activeTool.tool)
+            if (wandParams != null) {
+              ActionCircleButton(
+                icon = Icons.Outlined.AutoAwesome,
+                contentDescription = "Auto enhance",
+                background = SsSurfaceCard,
+                tint = SsTextPrimary,
+                size = SsDimens.CenterPill,
+                iconSize = SsDimens.CenterPillIconSize,
+                onClick = viewModel::autoWandActiveTool,
+              )
+            }
           }
+          if (activeTool.tool == "selective") {
+            val points = activeTool.params.selectivePoints()
+            ActionCircleButton(
+              icon = Icons.Outlined.Add,
+              contentDescription = "Add point",
+              background = SsSuccessBg,
+              tint = SsSuccess,
+              size = SsDimens.CenterPill,
+              iconSize = SsDimens.CenterPillIconSize,
+              onClick = { viewModel.setSelectiveAddMode(true) },
+            )
+            if (points.isNotEmpty()) {
+              val activeIndex = activeTool.params.intOr("activePoint").coerceIn(0, points.lastIndex)
+              ActionCircleButton(
+                icon = Icons.Outlined.Delete,
+                contentDescription = "Delete point",
+                background = SsSurfaceClose,
+                tint = SsDanger,
+                size = SsDimens.CenterPill,
+                iconSize = SsDimens.CenterPillIconSize,
+                onClick = { viewModel.deleteSelectivePoint(activeIndex) },
+              )
+            }
+          }
+          ActionCircleButton(
+            icon = Icons.Outlined.Refresh,
+            contentDescription = "Reset tool",
+            background = SsSurfaceCard,
+            tint = SsTextPrimary,
+            size = SsDimens.CenterPill,
+            iconSize = SsDimens.CenterPillIconSize,
+            onClick = viewModel::resetActiveTool,
+          )
         }
-        ActionCircleButton(
-          icon = Icons.Outlined.Refresh,
-          contentDescription = "Reset tool",
-          background = SsSurfaceCard,
-          tint = SsTextPrimary,
-          size = SsDimens.CenterPill,
-          iconSize = SsDimens.CenterPillIconSize,
-          onClick = viewModel::resetActiveTool,
-        )
       }
       ActionCircleButton(
         icon = Icons.Outlined.Check,
@@ -2815,6 +2874,7 @@ private fun ActionCircleButton(
   onClick: () -> Unit,
   size: Dp = SsDimens.ActionCircle,
   iconSize: Dp = SsDimens.ActionIconSize,
+  iconRotation: Float = 0f,
 ) {
   Box(
     modifier = Modifier
@@ -2828,7 +2888,7 @@ private fun ActionCircleButton(
       imageVector = icon,
       contentDescription = contentDescription,
       tint = tint,
-      modifier = Modifier.size(iconSize),
+      modifier = Modifier.size(iconSize).rotate(iconRotation),
     )
   }
 }

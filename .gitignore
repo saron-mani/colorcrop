@@ -13,3 +13,7 @@
 .externalNativeBuild
 .cxx
 local.properties
+
+# Reference assets (visual spec only, not part of build)
+references/
+UI_REF_SPEC.md

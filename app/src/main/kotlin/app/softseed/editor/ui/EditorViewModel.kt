@@ -11,9 +11,12 @@ import app.softseed.editor.engine.gpu.HardwarePreviewEngine
 import app.softseed.editor.engine.gpu.PreviewEngine
 import app.softseed.editor.engine.gpu.PreviewFrame
 import app.softseed.editor.engine.gpu.PreviewRequest
+import app.softseed.editor.engine.gpu.StackGeometry
 import app.softseed.editor.engine.io.ImageSource
 import app.softseed.editor.engine.io.SamplePhoto
 import app.softseed.editor.engine.math.CropMath
+import app.softseed.editor.engine.math.CropRect
+import app.softseed.editor.engine.math.SizeI
 import app.softseed.editor.engine.math.WhiteBalanceMath
 import app.softseed.editor.engine.model.ActiveToolDraft
 import app.softseed.editor.engine.model.BrushStroke
@@ -162,6 +165,35 @@ class EditorViewModel(
   }
 
   /**
+   * Layers fed to the live preview. While the Crop tool is active the draft
+   * crop layer keeps its rotate90 / straighten / flip transforms but renders
+   * the full [0,1] frame, so the stage never shrinks or double-crops as the
+   * crop rect changes. Apply/export still use the committed rect params.
+   */
+  private fun previewLayersFor(state: EditorUiState): List<EditLayer> {
+    val edit = state.edit
+    if (edit.compareOriginal) return emptyList()
+    val draft = edit.activeTool
+    if (draft != null && draft.tool == "crop") {
+      val params = CropMath.uncroppedParams(draft.params)
+      val idx = draft.editingIndex
+      return if (idx != null && idx in edit.layers.indices) {
+        edit.layers.mapIndexed { i, layer ->
+          if (i == idx) layer.copy(tool = draft.tool, params = params) else layer
+        }
+      } else {
+        edit.layers + EditLayer(
+          id = EditState.DRAFT_LAYER_ID,
+          tool = draft.tool,
+          params = params,
+          enabled = true,
+        )
+      }
+    }
+    return edit.previewLayers
+  }
+
+  /**
    * Applies [transform]. When [render] is true, bumps the request sequence
    * before mutating so an in-flight frame for the old state cannot be posted
    * over the new one, then queues a conflated latest-wins render request.
@@ -176,7 +208,7 @@ class EditorViewModel(
       sourceKey = "${photo.source}#${state.sourceVersion}",
       sourceWidth = photo.previewWidth,
       sourceHeight = photo.previewHeight,
-      layers = state.edit.previewLayers,
+      layers = previewLayersFor(state),
       scrubbing = state.isScrubbing,
       splitCompareX = state.splitX,
     )
@@ -1206,27 +1238,104 @@ class EditorViewModel(
     }
   }
 
-  // -- `crop`: aspect ratios, 90° rotate, flip -------------------------
+  // -- `crop`: aspect ratios, rect drags, 90° rotate, flips -----------
 
-  /** Sets the crop aspect ratio ("free", "1:1", "4:3", "3:2", "16:9", "4:5"). */
+  /**
+   * Pixel dimensions fed into the active crop draft: the output of all layers
+   * before it. For a new crop layer that is the current stack output; when
+   * reopening an existing crop layer it is the layer's original input size.
+   */
+  fun cropInputSize(state: EditorUiState = _uiState.value): SizeI? {
+    val photo = state.photo ?: return null
+    val draft = state.edit.activeTool ?: return null
+    if (draft.tool != "crop") return null
+    val layers = state.edit.layers
+    val idx = draft.editingIndex
+    val before = if (idx != null && idx in layers.indices) layers.take(idx) else layers
+    return StackGeometry.computeOutputDimensions(photo.sourceWidth, photo.sourceHeight, before)
+  }
+
+  private fun updateCropDraftParams(patch: Map<String, Any?>, render: Boolean): Boolean {
+    val state = _uiState.value
+    val draft = state.edit.activeTool ?: return false
+    if (draft.tool != "crop") return false
+    updateState(render = render) { s ->
+      if (s.edit.activeTool?.tool != "crop") s
+      else s.copy(edit = s.edit.updateDraftParams(patch))
+    }
+    return true
+  }
+
+  /**
+   * Sets the crop aspect ratio (`free`, `original`, `1:1`, `4:3`, `3:4`,
+   * `3:2`, `2:3`, `16:9`, `9:16`, `4:5`, `5:4`) and recomputes the largest
+   * centered rect in the post-rotate90 frame. Locked ratios apply while resizing.
+   */
   fun setCropAspect(aspect: String) {
     val state = _uiState.value
     val draft = state.edit.activeTool ?: return
     if (draft.tool != "crop") return
-    val valid = CanonicalSpecs.CROP_ASPECTS
-    if (aspect !in valid) return
-    if (aspect == state.edit.activeTool.params.str("aspect")) return
-    updateDraftParams(linkedMapOf("aspect" to aspect))
+    if (aspect !in CanonicalSpecs.CROP_ASPECTS) return
+    if (aspect == draft.params.str("aspect", "free")) return
+    val input = cropInputSize(state) ?: return
+    val rot = (draft.params["rotate90"] as? Number)?.toInt() ?: 0
+    val rect = CropMath.rectForAspect(input.width, input.height, rot, aspect)
+    val patch = CropMath.rectPatch(rect).apply { put("aspect", aspect) }
+    // Only the overlay rect changes; the active-crop live preview is always
+    // uncropped, so no GPU render is needed.
+    updateCropDraftParams(patch, render = false)
   }
 
-  /** Cycles crop rotate90 by 90° clockwise. */
+  /** Updates the normalized crop rect (0..1 in the post-rotate90 frame). */
+  fun updateCropRect(rect: CropRect) {
+    val state = _uiState.value
+    val draft = state.edit.activeTool ?: return
+    if (draft.tool != "crop") return
+    val clamped = CropMath.clampRect(rect)
+    val current = CropMath.rectFromParams(draft.params)
+    if (rectsNear(clamped, current)) return
+    updateCropDraftParams(CropMath.rectPatch(clamped), render = false)
+  }
+
+  /** Cycles crop rotate90 by 90° clockwise, rotating the frame + crop rect. */
   fun rotateCrop90() {
     val state = _uiState.value
     val draft = state.edit.activeTool ?: return
     if (draft.tool != "crop") return
     val rot = (draft.params["rotate90"] as? Number)?.toInt() ?: 0
     val next = CropMath.nextRotate90(rot)
-    updateDraftParams(linkedMapOf("rotate90" to next.toDouble()))
+    val aspect = draft.params.str("aspect", "free")
+    val rect = CropMath.rotateRect90Cw(CropMath.rectFromParams(draft.params))
+    val patch = CropMath.rectPatch(rect).apply {
+      put("rotate90", next.toDouble())
+      put("aspect", CropMath.swapAspect(aspect))
+    }
+    updateCropDraftParams(patch, render = true)
+  }
+
+  /** Swaps the crop ratio orientation (e.g. 4:3 ↔ 3:4, 16:9 ↔ 9:16). */
+  fun swapCropRatio() {
+    val state = _uiState.value
+    val draft = state.edit.activeTool ?: return
+    if (draft.tool != "crop") return
+    val input = cropInputSize(state) ?: return
+    val aspect = draft.params.str("aspect", "free")
+    val rot = (draft.params["rotate90"] as? Number)?.toInt() ?: 0
+    when (aspect) {
+      "free" -> {
+        val frameAspect = CropMath.frameAspect(input.width, input.height, rot)
+        val swapped = CropMath.swapRectRatio(CropMath.rectFromParams(draft.params), frameAspect)
+        updateCropDraftParams(CropMath.rectPatch(swapped), render = false)
+      }
+      "original" -> Unit
+      else -> {
+        val nextAspect = CropMath.swapAspect(aspect)
+        if (nextAspect == aspect) return
+        val rect = CropMath.rectForAspect(input.width, input.height, rot, nextAspect)
+        val patch = CropMath.rectPatch(rect).apply { put("aspect", nextAspect) }
+        updateCropDraftParams(patch, render = false)
+      }
+    }
   }
 
   /** Flips the crop horizontally and/or vertically. */
@@ -1237,8 +1346,14 @@ class EditorViewModel(
     val patch = linkedMapOf<String, Any?>()
     if (horizontal) patch["flipH"] = !(draft.params["flipH"] as? Boolean ?: false)
     if (vertical) patch["flipV"] = !(draft.params["flipV"] as? Boolean ?: false)
-    if (patch.isNotEmpty()) updateDraftParams(patch)
+    if (patch.isNotEmpty()) updateCropDraftParams(patch, render = true)
   }
+
+  private fun rectsNear(a: CropRect, b: CropRect): Boolean =
+    kotlin.math.abs(a.left - b.left) < 1e-9 &&
+      kotlin.math.abs(a.top - b.top) < 1e-9 &&
+      kotlin.math.abs(a.right - b.right) < 1e-9 &&
+      kotlin.math.abs(a.bottom - b.bottom) < 1e-9
 
   // -- `brush`: modes, eraser, showMask --------------------------------
 
