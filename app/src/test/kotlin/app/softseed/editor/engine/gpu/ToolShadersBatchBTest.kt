@@ -541,6 +541,21 @@ class ToolShadersBatchBTest {
     }
 
     @Test
+    fun selective_shaderHasEarlyOutGuards() {
+        val source = spec("selective").assemble()
+        // Loop early-outs must use the actual uniform (uCount), not a point
+        // count alias, and must break instead of skipping via a nested if.
+        assertTrue(source.contains("if (i >= uCount) break;"))
+        assertFalse(source.contains("if (i < uCount)"))
+        // blurDisc12 / detail only run when some point has structure.
+        assertTrue(source.contains("if (anyStructure) {"))
+        assertTrue(source.contains("vec3 blurC = blurDisc12(uv, max(4.0, min(uSize.x, uSize.y) * 0.014));"))
+        // chromatic-adaptation pow() math only runs when a point has a
+        // nonzero temperature/tint adjustment.
+        assertTrue(source.contains("if (abs(adjT) >= 0.001 || abs(adjTi) >= 0.001) {"))
+    }
+
+    @Test
     fun selective_shaderDoesNotRedeclareLocalInSameScope() {
         val source = spec("selective").assemble()
         val duplicates = duplicateLocalDeclarations(source)

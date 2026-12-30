@@ -61,7 +61,6 @@ object ToolShaders {
 
         const val BODY = """
         float3 c = base.rgb;
-        float3 blur = blurDisc8(uv, max(8.0, min(uSize.x, uSize.y) * 0.045));
 
         // Brightness (smooth exposure-like lift)
         if (abs(uBrightness) > 1e-4) {
@@ -87,6 +86,7 @@ object ToolShaders {
 
         // Ambiance: luminous local contrast
         if (abs(uAmbiance) > 1e-4) {
+            float3 blur = blurDisc8(uv, max(8.0, min(uSize.x, uSize.y) * 0.045));
             float blurLum = clamp(getLuma(blur), 0.0, 1.0);
             float curLum = clamp(getLuma(c), 0.0, 1.0);
             float localDetail = (curLum - blurLum) / (1.0 + abs(curLum - blurLum) * 3.0);

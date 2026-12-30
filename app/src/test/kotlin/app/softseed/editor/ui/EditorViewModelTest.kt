@@ -338,10 +338,14 @@ class EditorViewModelTest {
     assertEquals(1, effective.size)
     assertEquals(EditState.DRAFT_LAYER_ID, effective.single().id)
     assertEquals(35.0, effective.single().params.num("brightness"), 0.0)
+    // Live path active: the brightness update must not queue a redundant
+    // offscreen render; only the transition request (draft layer, default
+    // params) stands.
+    assertEquals(2, env.engine.requests.size)
     val draftRequest = env.engine.requests.last()
     assertEquals(1, draftRequest.layers.size)
     assertEquals(EditState.DRAFT_LAYER_ID, draftRequest.layers.single().id)
-    assertEquals(35.0, draftRequest.layers.single().params.num("brightness"), 0.0)
+    assertEquals(0.0, draftRequest.layers.single().params.num("brightness"), 0.0)
 
     vm.resetActiveTool()
     assertEquals(0.0, vm.uiState.value.activeTool!!.params.num("brightness"), 0.0)
@@ -539,13 +543,11 @@ class EditorViewModelTest {
     advanceUntilIdle()
 
     assertEquals(30.0, vm.uiState.value.activeTool!!.params.num("brightness"), 0.0)
-    val rendered = env.engine.requests
-    assertTrue("expected coalesced renders, got ${rendered.size}", rendered.size in 1..2)
-    assertEquals(30.0, rendered.last().layers.single().params.num("brightness"), 0.0)
-    assertTrue(rendered.last().layers.single().id == EditState.DRAFT_LAYER_ID)
-    // Only the newest frame (brightness 30) is posted into UI state. A stale
-    // frame from the first request would have width 1010 instead of 1030.
-    assertEquals(1030, vm.uiState.value.preview?.width)
+    // Live path active: rapid draft param updates must not queue redundant
+    // offscreen renders (zero redundant renders during live scrubbing).
+    assertTrue(env.engine.requests.isEmpty())
+    // Only the transition frame (draft layer, default params) was rendered.
+    assertEquals(640, vm.uiState.value.preview?.width)
   }
 
   @Test

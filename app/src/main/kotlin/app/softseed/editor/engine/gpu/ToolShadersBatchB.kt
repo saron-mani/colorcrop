@@ -756,55 +756,67 @@ object ToolShadersBatchB {
         const val BODY = """
         if (uCount > 0) {
             vec3 c = base.rgb;
-            vec3 blurC = blurDisc12(uv, max(4.0, min(uSize.x, uSize.y) * 0.014));
             float l = getLuma(c);
-            float lBlur = getLuma(blurC);
-            float detail = (l - lBlur) / (1.0 + abs(l - lBlur) * 4.0);
             float activeOverlay = 0.0;
             float minDim = max(1.0, min(uSize.x, uSize.y));
+            bool anyStructure = false;
 
             for (int i = 0; i < 8; i++) {
-                if (i < uCount) {
-                    vec2 center = vec2(uPointPosRad[i * 4 + 0], uPointPosRad[i * 4 + 1]);
-                    float radius = max(0.03, uPointPosRad[i * 4 + 2]);
-                    // Aspect-corrected circular falloff in min-dimension units.
-                    vec2 deltaPx = fragCoord - center * uSize;
-                    float distNorm = length(deltaPx) / max(4.0, radius * minDim);
-                    float wSpatial = smoothstep(1.0, 0.0, distNorm);
+                if (i >= uCount) break;
+                if (abs(uPointAdj[i * 6 + 2]) >= 0.001) anyStructure = true;
+            }
 
-                    vec3 target = vec3(uPointColor[i * 3 + 0], uPointColor[i * 3 + 1], uPointColor[i * 3 + 2]);
-                    float dL = abs(getLuma(c) - getLuma(target));
-                    float dCb = abs(selectiveCb(c) - selectiveCb(target));
-                    float dCr = abs(selectiveCr(c) - selectiveCr(target));
-                    float colorDist = sqrt((dL * 1.35) * (dL * 1.35) + (dCb * 2.4) * (dCb * 2.4) + (dCr * 2.4) * (dCr * 2.4));
-                    float wColor = smoothstep(0.38, 0.06, colorDist);
-                    float w = wSpatial * wColor;
+            float detail = 0.0;
+            if (anyStructure) {
+                vec3 blurC = blurDisc12(uv, max(4.0, min(uSize.x, uSize.y) * 0.014));
+                float lBlur = getLuma(blurC);
+                detail = (l - lBlur) / (1.0 + abs(l - lBlur) * 4.0);
+            }
 
-                    if (i == uShowMaskIndex) {
-                        activeOverlay = w;
-                    }
+            for (int i = 0; i < 8; i++) {
+                if (i >= uCount) break;
+                vec2 center = vec2(uPointPosRad[i * 4 + 0], uPointPosRad[i * 4 + 1]);
+                float radius = max(0.03, uPointPosRad[i * 4 + 2]);
+                // Aspect-corrected circular falloff in min-dimension units.
+                vec2 deltaPx = fragCoord - center * uSize;
+                float distNorm = length(deltaPx) / max(4.0, radius * minDim);
+                float wSpatial = smoothstep(1.0, 0.0, distNorm);
 
-                    float adjB = uPointAdj[i * 6 + 0];
-                    float adjC = uPointAdj[i * 6 + 1];
-                    float adjD = uPointAdj[i * 6 + 2];
-                    float adjS = uPointAdj[i * 6 + 3];
-                    float adjT = uPointAdj[i * 6 + 4];
-                    float adjTi = uPointAdj[i * 6 + 5];
-                    vec3 ed = c;
-                    ed += vec3(adjB * 0.42);
-                    ed = (ed - 0.5) * (adjC >= 0.0 ? 1.0 + adjC * 0.92 : 1.0 + adjC * 0.55) + 0.5;
-                    float lEd = getLuma(ed);
-                    ed = mix(vec3(lEd), ed, adjS >= 0.0 ? 1.0 + adjS * 0.95 : 1.0 + adjS);
-                    ed += vec3(detail * adjD * 0.95);
-                    // Temperature and Tint: chromatic adaptation, the same model
-                    // whiteBalance uses (gains normalized so exposure is stable).
+                vec3 target = vec3(uPointColor[i * 3 + 0], uPointColor[i * 3 + 1], uPointColor[i * 3 + 2]);
+                float dL = abs(getLuma(c) - getLuma(target));
+                float dCb = abs(selectiveCb(c) - selectiveCb(target));
+                float dCr = abs(selectiveCr(c) - selectiveCr(target));
+                float colorDist = sqrt((dL * 1.35) * (dL * 1.35) + (dCb * 2.4) * (dCb * 2.4) + (dCr * 2.4) * (dCr * 2.4));
+                float wColor = smoothstep(0.38, 0.06, colorDist);
+                float w = wSpatial * wColor;
+
+                if (i == uShowMaskIndex) {
+                    activeOverlay = w;
+                }
+
+                float adjB = uPointAdj[i * 6 + 0];
+                float adjC = uPointAdj[i * 6 + 1];
+                float adjD = uPointAdj[i * 6 + 2];
+                float adjS = uPointAdj[i * 6 + 3];
+                float adjT = uPointAdj[i * 6 + 4];
+                float adjTi = uPointAdj[i * 6 + 5];
+                vec3 ed = c;
+                ed += vec3(adjB * 0.42);
+                ed = (ed - 0.5) * (adjC >= 0.0 ? 1.0 + adjC * 0.92 : 1.0 + adjC * 0.55) + 0.5;
+                float lEd = getLuma(ed);
+                ed = mix(vec3(lEd), ed, adjS >= 0.0 ? 1.0 + adjS * 0.95 : 1.0 + adjS);
+                ed += vec3(detail * adjD * 0.95);
+                // Temperature and Tint: chromatic adaptation, the same model
+                // whiteBalance uses (gains normalized so exposure is stable).
+                // Skipped when this point has no temperature/tint adjustment.
+                if (abs(adjT) >= 0.001 || abs(adjTi) >= 0.001) {
                     float tAdjR = pow(2.0, adjT * 0.36 + adjTi * 0.14);
                     float tAdjG = pow(2.0, -adjTi * 0.24);
                     float tAdjB = pow(2.0, -adjT * 0.36 + adjTi * 0.14);
                     float wbNorm = 1.0 / (0.2126 * tAdjR + 0.7152 * tAdjG + 0.0722 * tAdjB);
                     ed *= vec3(tAdjR, tAdjG, tAdjB) * wbNorm;
-                    c = mix(c, clamp(ed, 0.0, 1.0), w);
                 }
+                c = mix(c, clamp(ed, 0.0, 1.0), w);
             }
 
             if (uShowMaskIndex >= 0 && activeOverlay > 0.01) {

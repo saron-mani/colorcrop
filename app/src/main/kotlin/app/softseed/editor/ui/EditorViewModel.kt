@@ -198,11 +198,21 @@ class EditorViewModel(
    * before mutating so an in-flight frame for the old state cannot be posted
    * over the new one, then queues a conflated latest-wins render request.
    */
+  private var liveMode = false
+
   private fun updateState(render: Boolean = false, transform: (EditorUiState) -> EditorUiState) {
     val seq = if (render) latestRenderSeq.incrementAndGet() else 0L
     _uiState.update(transform)
     if (!render) return
     val state = _uiState.value
+    // While the live zero-copy RenderEffect path is active, param updates
+    // must not queue redundant offscreen preview renders (Step 2/3: zero
+    // redundant renders while live). Only the transition into / out of the
+    // live mode queues a render.
+    val wasLive = liveMode
+    val nowLive = LiveToolSupport.isLiveActive(state)
+    liveMode = nowLive
+    if (nowLive && wasLive) return
     val photo = state.photo ?: return
     val request = PreviewRequest(
       sourceKey = "${photo.source}#${state.sourceVersion}",

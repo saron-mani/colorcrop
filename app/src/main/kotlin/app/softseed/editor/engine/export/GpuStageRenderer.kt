@@ -13,6 +13,7 @@ import android.hardware.HardwareBuffer
 import android.media.Image
 import android.media.ImageReader
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.max
 
 /**
@@ -25,9 +26,11 @@ import kotlin.math.max
  * pixel copy happens here; intermediate stage outputs stay in hardware memory
  * and are drawn straight into the next stage's `RenderNode`.
  *
- * Threading: must be called from a background thread; each call creates and
- * destroys its own `HardwareRenderer` so all framework calls are thread-confined
- * and GPU resources are released deterministically.
+ * Threading: must be called from a background thread; the `ImageReader`,
+ * `HardwareRenderer` and `RenderNode` are pooled per thread and reused
+ * across calls (instead of being recreated per frame). A pool is created for
+ * the first requested size and reused while the size is unchanged; a size
+ * change disposes the old pool and creates a new one.
  */
 object GpuStageRenderer {
 
@@ -35,6 +38,41 @@ object GpuStageRenderer {
 
     private val READER_USAGE: Long =
         HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE or HardwareBuffer.USAGE_GPU_COLOR_OUTPUT
+
+    /** One pooled reader + renderer + render node for a fixed output size. */
+    private class StagePool(
+        val width: Int,
+        val height: Int,
+        val reader: ImageReader,
+        val renderer: HardwareRenderer,
+        val node: RenderNode,
+    ) {
+        fun dispose() {
+            try {
+                renderer.setSurface(null)
+            } catch (_: Throwable) {
+                // Renderer may already be stopped.
+            }
+            try {
+                renderer.clearContent()
+            } catch (_: Throwable) {
+                // Best-effort cleanup.
+            }
+            try {
+                renderer.destroy()
+            } catch (_: Throwable) {
+                // Best-effort cleanup.
+            }
+            try {
+                reader.close()
+            } catch (_: Throwable) {
+                // Best-effort cleanup.
+            }
+        }
+    }
+
+    private val poolThreadLocal = ThreadLocal<StagePool>()
+    private val poolRegistry = ConcurrentHashMap<Thread, StagePool>()
 
     /**
      * Renders one stage into a newly allocated hardware bitmap of
@@ -61,83 +99,76 @@ object GpuStageRenderer {
         val outH = max(1, height)
         if (input.isRecycled) throw IOException("Stage input bitmap has been recycled")
 
-        val reader = try {
-            ImageReader.newInstance(outW, outH, PixelFormat.RGBA_8888, 2, READER_USAGE)
-        } catch (e: Throwable) {
-            throw IOException("Unable to allocate GPU export surface ${outW}x$outH", e)
-        }
-        var renderer: HardwareRenderer? = null
-        var image: Image? = null
+        val pool = poolFor(outW, outH)
+        // (Re)bind the node to the requested output bounds; the pooled node
+        // is reused across calls.
+        pool.node.setPosition(0, 0, outW, outH)
+        pool.node.setClipToBounds(true)
+        val canvas = pool.node.beginRecording()
         try {
-            val node = RenderNode("softseed-stage")
-            node.setPosition(0, 0, outW, outH)
-            node.setClipToBounds(true)
-            val canvas = node.beginRecording()
-            try {
-                canvas.drawBitmap(
-                    input,
-                    srcRect,
-                    RectF(0f, 0f, outW.toFloat(), outH.toFloat()),
-                    paint,
-                )
-            } finally {
-                node.endRecording()
-            }
-            if (effect != null) node.setRenderEffect(effect)
-
-            val hr = HardwareRenderer()
-            renderer = hr
-            hr.setName("softseed-export")
-            hr.setContentRoot(node)
-            hr.setSurface(reader.surface)
-
-            val status = drawUntilOk(hr)
-            if (status != HardwareRenderer.SYNC_OK) {
-                throw IOException("GPU export draw failed with status $status")
-            }
-
-            image = reader.acquireNextImage()
-                ?: throw IOException("GPU export produced no image")
-            val buffer = image.hardwareBuffer
-                ?: throw IOException("GPU export image has no hardware buffer")
-            val wrapped: Bitmap? = try {
-                Bitmap.wrapHardwareBuffer(buffer, ColorSpace.get(ColorSpace.Named.SRGB))
-            } finally {
-                buffer.close()
-            }
-            image.close()
-            image = null
-            if (wrapped == null) throw IOException("Unable to wrap GPU export buffer as a bitmap")
-            return wrapped
+            canvas.drawBitmap(
+                input,
+                srcRect,
+                RectF(0f, 0f, outW.toFloat(), outH.toFloat()),
+                paint,
+            )
         } finally {
-            try {
-                image?.close()
-            } catch (_: Throwable) {
-                // Already closed / invalid image; nothing else to release.
-            }
-            renderer?.let { hr ->
-                try {
-                    hr.setSurface(null)
-                } catch (_: Throwable) {
-                    // Renderer may already be stopped on failure.
-                }
-                try {
-                    hr.clearContent()
-                } catch (_: Throwable) {
-                    // Best-effort cleanup.
-                }
-                try {
-                    hr.destroy()
-                } catch (_: Throwable) {
-                    // Best-effort cleanup.
-                }
-            }
-            try {
-                reader.close()
-            } catch (_: Throwable) {
-                // Best-effort cleanup.
-            }
+            pool.node.endRecording()
         }
+        if (effect != null) pool.node.setRenderEffect(effect)
+
+        val status = drawUntilOk(pool.renderer)
+        if (status != HardwareRenderer.SYNC_OK) {
+            throw IOException("GPU export draw failed with status $status")
+        }
+
+        val image = pool.reader.acquireNextImage()
+            ?: throw IOException("GPU export produced no image")
+        val buffer = image.hardwareBuffer
+            ?: throw IOException("GPU export image has no hardware buffer")
+        val wrapped: Bitmap? = try {
+            Bitmap.wrapHardwareBuffer(buffer, ColorSpace.get(ColorSpace.Named.SRGB))
+        } finally {
+            buffer.close()
+        }
+        image.close()
+        if (wrapped == null) throw IOException("Unable to wrap GPU export buffer as a bitmap")
+        return wrapped
+    }
+
+    /**
+     * Returns the thread's stage pool for the given output size, creating (or
+     * replacing) it as needed.
+     */
+    private fun poolFor(width: Int, height: Int): StagePool {
+        val current = poolThreadLocal.get()
+        if (current != null && current.width == width && current.height == height) return current
+        current?.dispose()
+        val reader = try {
+            ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2, READER_USAGE)
+        } catch (e: Throwable) {
+            throw IOException("Unable to allocate GPU export surface ${width}x$height", e)
+        }
+        val node = RenderNode("softseed-stage")
+        node.setClipToBounds(true)
+        val renderer = HardwareRenderer()
+        renderer.setName("softseed-export")
+        renderer.setContentRoot(node)
+        renderer.setSurface(reader.surface)
+        val pool = StagePool(width, height, reader, renderer, node)
+        poolThreadLocal.set(pool)
+        poolRegistry[Thread.currentThread()] = pool
+        return pool
+    }
+
+    /** Releases every pooled reader/renderer/node. Safe to call more than once. */
+    fun close() {
+        val iterator = poolRegistry.values.iterator()
+        while (iterator.hasNext()) {
+            iterator.next().dispose()
+        }
+        poolRegistry.clear()
+        poolThreadLocal.remove()
     }
 
     private fun drawUntilOk(renderer: HardwareRenderer): Int {

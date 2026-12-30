@@ -108,6 +108,18 @@ class ToolShadersBatchATest {
     }
 
     @Test
+    fun tuneImage_blurDisc8_isInsideAmbianceGuard() {
+        val spec = ToolShaders.BATCH_A_BY_ID["tuneImage"]!!
+        val source = spec.assemble()
+        // The blur call only exists inside the ambiance guard.
+        assertTrue(source.contains("float3 blur = blurDisc8(uv, max(8.0, min(uSize.x, uSize.y) * 0.045));"))
+        val ambianceIdx = source.indexOf("if (abs(uAmbiance) > 1e-4) {")
+        val blurIdx = source.indexOf("float3 blur = blurDisc8")
+        assertTrue(ambianceIdx >= 0)
+        assertTrue(blurIdx > ambianceIdx)
+    }
+
+    @Test
     fun tuneImage_binderDefaults() {
         val spec = ToolShaders.BATCH_A_BY_ID["tuneImage"]!!
         val writer = RecordingUniformSink()
