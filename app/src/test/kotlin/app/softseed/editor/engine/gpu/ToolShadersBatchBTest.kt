@@ -470,10 +470,71 @@ class ToolShadersBatchBTest {
         assertTrue(source.contains("float tAdjR = pow(2.0, adjT * 0.36 + adjTi * 0.14);"))
         assertTrue(source.contains("float tAdjG = pow(2.0, -adjTi * 0.24);"))
         assertTrue(source.contains("float tAdjB = pow(2.0, -adjT * 0.36 + adjTi * 0.14);"))
-        assertTrue(source.contains("float tNorm = 1.0 / (0.2126 * tAdjR + 0.7152 * tAdjG + 0.0722 * tAdjB);"))
-        assertTrue(source.contains("ed *= vec3(tAdjR, tAdjG, tAdjB) * tNorm;"))
+        assertTrue(source.contains("float wbNorm = 1.0 / (0.2126 * tAdjR + 0.7152 * tAdjG + 0.0722 * tAdjB);"))
+        assertTrue(source.contains("ed *= vec3(tAdjR, tAdjG, tAdjB) * wbNorm;"))
         assertTrue(source.contains("vec3(0.95, 0.18, 0.22)"))
         assertTrue(source.contains("activeOverlay * 0.58"))
+    }
+
+    /**
+     * Walks the AGSL source tracking brace scopes and reports local variable
+     * declarations that reuse a name already declared in the same brace block.
+     * Declarations inside parentheses (parameters, `for (int i = ...)` headers)
+     * are ignored so loop counters are not counted in the enclosing block.
+     */
+    private fun duplicateLocalDeclarations(source: String): List<String> {
+        val decl = Regex(
+            """\b(?:float|int|bool|half|float2|float3|float4|half2|half3|half4|int2|int3|int4|vec2|vec3|vec4|mat2|mat3|mat4)\s+([A-Za-z_]\w*)\s*=""",
+        )
+        val scopes = ArrayDeque<MutableSet<String>>()
+        val duplicates = LinkedHashSet<String>()
+        var parens = 0
+        var i = 0
+        while (i < source.length) {
+            val ch = source[i]
+            when {
+                ch == '/' && i + 1 < source.length && source[i + 1] == '/' -> {
+                    while (i < source.length && source[i] != '\n') i++
+                }
+                ch == '/' && i + 1 < source.length && source[i + 1] == '*' -> {
+                    i += 2
+                    while (i + 1 < source.length && !(source[i] == '*' && source[i + 1] == '/')) i++
+                    i = minOf(source.length, i + 2)
+                }
+                ch == '(' -> { parens++; i++ }
+                ch == ')' -> { parens--; i++ }
+                ch == '{' -> { scopes.addLast(mutableSetOf()); i++ }
+                ch == '}' -> { if (scopes.isNotEmpty()) scopes.removeLast(); i++ }
+                parens == 0 -> {
+                    val match = decl.find(source, i)
+                    if (match != null && match.range.first == i && scopes.isNotEmpty()) {
+                        if (!scopes.last().add(match.groupValues[1])) duplicates.add(match.groupValues[1])
+                        i += match.value.length
+                    } else {
+                        i++
+                    }
+                }
+                else -> i++
+            }
+        }
+        return duplicates.toList()
+    }
+
+    @Test
+    fun selective_shaderDoesNotRedeclareLocalInSameScope() {
+        val source = spec("selective").assemble()
+        val duplicates = duplicateLocalDeclarations(source)
+        assertTrue(
+            "selective must not declare a local variable twice in the same scope; duplicates: $duplicates",
+            duplicates.isEmpty(),
+        )
+        // Regression guard for the on-device AGSL error:
+        // "symbol 'tNorm' was already defined" (vec3 sample-chroma vs float WB gain).
+        assertEquals(
+            1,
+            Regex("""\b(?:float|vec3)\s+tNorm\b""").findAll(source).count(),
+        )
+        assertTrue(source.contains("float wbNorm = 1.0 / (0.2126 * tAdjR"))
     }
 
     @Test

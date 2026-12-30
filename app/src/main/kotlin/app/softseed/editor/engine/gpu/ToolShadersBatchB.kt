@@ -794,8 +794,8 @@ object ToolShadersBatchB {
                     float tAdjR = pow(2.0, adjT * 0.36 + adjTi * 0.14);
                     float tAdjG = pow(2.0, -adjTi * 0.24);
                     float tAdjB = pow(2.0, -adjT * 0.36 + adjTi * 0.14);
-                    float tNorm = 1.0 / (0.2126 * tAdjR + 0.7152 * tAdjG + 0.0722 * tAdjB);
-                    ed *= vec3(tAdjR, tAdjG, tAdjB) * tNorm;
+                    float wbNorm = 1.0 / (0.2126 * tAdjR + 0.7152 * tAdjG + 0.0722 * tAdjB);
+                    ed *= vec3(tAdjR, tAdjG, tAdjB) * wbNorm;
                     c = mix(c, clamp(ed, 0.0, 1.0), w);
                 }
             }

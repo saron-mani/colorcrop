@@ -1,16 +1,16 @@
 ﻿## Current Handoff State
-- **Last Updated:** 2026-12-30 (Selective tool rebuilt end-to-end: 6 per-point params + radius, temperature/tint shader + JSON + legacy stack defaults, new `SelectiveOverlay` with auto-add/drag/loupe/pinch radius/quick Reset-Delete pill, dock controls, 6-param menu; JVM tests + release build green; on-device QA pending — no device attached)
+- **Last Updated:** 2026-12-30 (Selective rebuild + AGSL fix: renamed temperature/tint normalization to `wbNorm` to stop duplicate `tNorm` declaration in the selective shader; release APK built and installed on the connected OPPO; JVM tests + release build green; on-device re-check of the rebuild pending)
 - **Active Phase:** Phase 5 on-device QA & polish on OPPO A74 5G (CPH2197, API 33)
-- **Next Exact Task ID:** On-device verification of the Selective rebuild (6-param menu, auto-add, drag/loupe, pinch radius + mask, quick pill, dock hide/show points + mask, max 8), then QA priority queue item 7 `curves` on-device re-check, item 8 `details`, and item 10 `crop` on-device verification
-- **Last Verified Command & Result (2026-12-30):** `.\gradlew.bat :app:testDebugUnitTest --console=plain` -> BUILD SUCCESSFUL (318 tests, 0 failed); `.\gradlew.bat :app:assembleRelease --console=plain` -> BUILD SUCCESSFUL (not installed: `adb devices` reported no attached devices)
-- **Git HEAD:** this commit (Selective rebuild on top of `ac8a0b7`)
+- **Next Exact Task ID:** On-device verification of the Selective rebuild on the installed release APK (no AGSL compile error, 6-param menu, auto-add, drag/loupe, pinch radius + mask, quick pill, dock hide/show points + mask, max 8), then QA priority queue item 7 `curves` on-device re-check, item 8 `details`, and item 10 `crop` on-device verification
+- **Last Verified Command & Result (2026-12-30):** `.\gradlew.bat :app:testDebugUnitTest --console=plain` -> BUILD SUCCESSFUL (319 tests, 0 failed); `.\gradlew.bat :app:assembleRelease --console=plain` -> BUILD SUCCESSFUL; `adb install -r app\build\outputs\apk\release\app-release.apk` -> Success (OPPO connected)
+- **Git HEAD:** this commit (Selective AGSL duplicate variable fix on top of `332bd8d`)
 
 ## On-Device QA Log — 2026-12-22 (OPPO A74 5G / CPH2197 / API 33)
 
 ### Priority tool checklist
 | # | Tool | Device verified | Notes |
 |---|---|---|---|
-| 1 | selective | YES (old build; rebuild JVM-verified, on-device pending) | Old device pass: add up to 8 points, drag/sample/RGB loupe #F5B800, red mask on drag, per-point brightness scrub, delete point, reset, Apply, Undo/Redo; no AGSL errors. Rebuild adds 6 per-point params + temperature/tint shader, new `SelectiveOverlay` (auto-add, drag, offset loupe, pinch radius + mask, quick Reset/Delete pill), dock hide/show points + mask, 6-param vertical menu |
+| 1 | selective | YES (old build; rebuild + AGSL `tNorm` fix installed, on-device re-check pending) | Old device pass: add up to 8 points, drag/sample/RGB loupe #F5B800, red mask on drag, per-point brightness scrub, delete point, reset, Apply, Undo/Redo; no AGSL errors. Rebuild adds 6 per-point params + temperature/tint shader (duplicate `tNorm` renamed to `wbNorm` after on-device AGSL error), new `SelectiveOverlay` (auto-add, drag, offset loupe, pinch radius + mask, quick Reset/Delete pill), dock hide/show points + mask, 6-param vertical menu |
 | 2 | lensBlur | YES | Radial + Linear mode strip (missing UI added), draggable focus ring/HUD, strength scrub, radial/linear guides, Apply + Undo/Redo; pinch covered by JVM tests (multi-touch not scriptable via adb); no AGSL errors |
 | 3 | grainyFilm | YES | 8-style horizontal strip (missing UI added), Grain scrub 30→100, Mono/Fuji renders distinct, Apply + Undo; no AGSL errors |
 | 4 | tuneImage | YES | Auto enhance (Brightness +6, Contrast +12, Ambiance +18, Highlights -10, Shadows +14), floating 7-param menu, Contrast scrub→100, Reset, Apply + Undo; no AGSL errors |
@@ -24,6 +24,7 @@
 | 12 | full-res export | pending | — |
 
 ### Decision & Bug Log
+- **Selective — AGSL duplicate local variable `tNorm` (fixed, installed, on-device re-check pending, 2026-12-30):** On-device error `AGSL compile failed for 'stack:0:selective': error: 340: symbol 'tNorm' was already defined`. The selective loop body declared both `vec3 tNorm = target / max(lTarget, 0.06)` (sample-chroma target normalization) and `float tNorm = 1.0 / (0.2126 * tAdjR + ...)` (temperature/tint gain normalization) in the same brace scope. Renamed the white-balance gain normalizer to `wbNorm` (`ed *= vec3(tAdjR, tAdjG, tAdjB) * wbNorm;`); checked `AgslSource.kt` and the rest of the selective shader for other same-scope redeclarations — none found. Updated `ToolShadersBatchBTest.selective_shaderAssemblesCorrectly` string assertions and added `selective_shaderDoesNotRedeclareLocalInSameScope`, a lightweight scope-aware brace/paren scanner asserting no duplicate local declarations plus exactly one `tNorm` declaration in the assembled selective source. Verification: `.\gradlew.bat :app:testDebugUnitTest --console=plain` -> BUILD SUCCESSFUL (319 tests, 0 failed); `.\gradlew.bat :app:assembleRelease --console=plain` -> BUILD SUCCESSFUL; `adb install -r app\build\outputs\apk\release\app-release.apk` -> Success (OPPO A74 connected via wireless ADB).
 - **Selective — full rebuild (JVM-verified, on-device pending, 2026-12-30):** Scope limited to Selective only; Crop and other tools/shaders untouched.
   - Spec/schema: `tools.json` selective params reordered to `brightness, contrast, structure` (label Structure), `saturation, temperature, tint, radius`; `SelectivePoint` + JSON helpers + stack serializer gained `temperature`/`tint`, with legacy stacks defaulting missing fields to 0.
   - Shader/binder: `uPointAdj[48]` (8×6 order B/C/D/S/T/Ti, stride 6); temperature/tint use the whiteBalance-style chromatic adaptation block; binder reads all six values per point.
