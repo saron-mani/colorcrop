@@ -456,6 +456,10 @@ private fun ZoomableCanvas(
   val animationJob = remember { arrayOfNulls<Job>(1) }
   val animationScope = rememberCoroutineScope()
   val latestSplitX = rememberUpdatedState(state.splitCompareX)
+  // Snapshot state read inside the stage's `graphicsLayer` block so every
+  // slider drag tick invalidates the layer and re-binds the live uniforms
+  // without waiting for a recomposition.
+  val latestUiState = rememberUpdatedState(state)
 
   val imageBitmap = remember(frame) { frame?.bitmap?.asImageBitmap() }
 
@@ -720,22 +724,27 @@ private fun ZoomableCanvas(
               // Outside the live mode (IDLE, compare, split, dimension-
               // changing / aux tools) the effect stays null and the
               // offscreen-rendered bitmap displays unchanged.
-              val liveActive = LiveToolSupport.isLiveActive(state)
-              val liveDraft = state.edit.activeTool
-              if (liveActive && liveDraft != null && state.preview != null &&
+              val liveState = latestUiState.value
+              val liveActive = LiveToolSupport.isLiveActive(liveState)
+              val liveDraft = liveState.edit.activeTool
+              if (liveActive && liveDraft != null && liveState.preview != null &&
                 size.width > 0f && size.height > 0f) {
                 val w = size.width.toInt()
                 val h = size.height.toInt()
+                // Read the changing params here so the layer observes them.
+                val params = liveDraft.params
                 // The active draft is applied as a single EditLayer on top of
                 // the base prefix frame via the live zero-copy RenderEffect.
                 val liveLayer = EditLayer(
                     id = EditState.DRAFT_LAYER_ID,
                     tool = liveDraft.tool,
-                    params = liveDraft.params,
+                    params = params,
                     enabled = true,
                 )
                 liveHost.bind(liveLayer, w, h)
-                val effect = liveHost.renderEffectFor(liveDraft.tool)
+                // Fresh RenderEffect wrapper on every update forces RenderNode
+                // invalidation (cached RuntimeShader holds the mutated uniforms).
+                val effect = liveHost.effectFor(liveDraft.tool)
                 renderEffect = effect?.asComposeRenderEffect()
               } else {
                 renderEffect = null

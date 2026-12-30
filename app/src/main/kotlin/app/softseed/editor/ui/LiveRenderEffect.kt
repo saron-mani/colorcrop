@@ -5,6 +5,7 @@ import android.graphics.BitmapShader
 import android.graphics.RenderEffect
 import android.graphics.RuntimeShader
 import android.graphics.Shader
+import android.util.Log
 import app.softseed.editor.engine.gpu.AgslProgramCache
 import app.softseed.editor.engine.gpu.AuxTexture
 import app.softseed.editor.engine.gpu.CurvesLutCache
@@ -36,16 +37,21 @@ import kotlin.math.max
  * - [bind] (called from the stage's `graphicsLayer` block with the layer
  *   size in pixels) re-binds the pass uniforms for the draft layer via
  *   [ToolShaderRegistry];
- * - [effectFor] wraps the cached [RuntimeShader] in
- *   `RenderEffect.createRuntimeShaderEffect(shader, "uTex")`; failures fall
- *   back to `null` so the stage cleanly reverts to the offscreen-rendered
- *   base instead of crashing or freezing.
+ * - [effectFor] wraps the cached [RuntimeShader] in a FRESH
+ *   `RenderEffect.createRuntimeShaderEffect(shader, "uTex")` on every call;
+ *   failures fall back to `null` so the stage cleanly reverts to the
+ *   offscreen-rendered base instead of crashing or freezing.
+ *
+ * The wrapper is deliberately NOT cached: RenderNode / Compose graphicsLayer
+ * skip invalidation when the new RenderEffect is the same instance as the
+ * old one, even after uniforms on the underlying RuntimeShader change.
+ * Re-creating the wrapper is virtually free and forces RenderThread to
+ * redraw on every parameter tick.
  */
 class LiveRenderEffect {
 
     private val programCache = AgslProgramCache()
     private val shaderCache = HashMap<String, RuntimeShader>()
-    private val renderEffectCache = HashMap<String, RenderEffect>()
     private val auxCache = HashMap<String, ToolAuxInputs>()
     private val curvesCache = CurvesLutCache()
     private var baseBitmap: Bitmap? = null
@@ -73,38 +79,23 @@ class LiveRenderEffect {
             shaderCache[toolId] = compiled
             compiled
         } catch (t: Throwable) {
+            Log.e("LiveRenderEffect", "Live shader compile failed for $toolId", t)
             null
         }
     }
 
     /**
-     * [android.graphics.RenderEffect] wrapping the cached shader for
-     * [toolId], or null on any failure. Unlike [effectFor], this caches the
-     * [RenderEffect] per tool id so scrubbing (uniform-only updates) does not
-     * allocate a new [RenderEffect] object every frame.
-     */
-    fun renderEffectFor(toolId: String): RenderEffect? {
-        renderEffectCache[toolId]?.let { return it }
-        val shader = shaderFor(toolId) ?: return null
-        return try {
-            val effect = RenderEffect.createRuntimeShaderEffect(shader, "uTex")
-            renderEffectCache[toolId] = effect
-            effect
-        } catch (t: Throwable) {
-            null
-        }
-    }
-
-    /**
-     * [android.graphics.RenderEffect] wrapping the cached shader for
-     * [toolId], or null on any failure. (Non-cached variant; prefer
-     * [renderEffectFor] in the hot path.)
+     * A FRESH [android.graphics.RenderEffect] wrapper around the cached
+     * [RuntimeShader] for [toolId], or null on any failure. Never cached: a
+     * new wrapper instance is required for RenderNode to invalidate and
+     * redraw after uniform-only updates.
      */
     fun effectFor(toolId: String): RenderEffect? {
         val shader = shaderFor(toolId) ?: return null
         return try {
             RenderEffect.createRuntimeShaderEffect(shader, "uTex")
         } catch (t: Throwable) {
+            Log.e("LiveRenderEffect", "Live shader failed for $toolId", t)
             null
         }
     }
@@ -118,7 +109,7 @@ class LiveRenderEffect {
      */
     fun bind(layer: EditLayer, width: Int, height: Int, frameSeed: Float = 0f) {
         val shader = shaderFor(layer.tool) ?: return
-        return try {
+        try {
             val writer = UniformWriter(shader)
             // `uSize` is always written by the renderer (never by a tool binder).
             val ctx = ToolRenderContext(
@@ -148,6 +139,7 @@ class LiveRenderEffect {
         } catch (t: Throwable) {
             // Live pass unavailable for this layer: leave the cached shader
             // untouched and let the caller fall back to the offscreen base.
+            Log.e("LiveRenderEffect", "Live shader failed for ${layer.tool}", t)
         }
     }
 
