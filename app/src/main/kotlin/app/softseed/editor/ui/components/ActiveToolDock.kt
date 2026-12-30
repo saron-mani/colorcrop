@@ -401,6 +401,12 @@ private fun OptionStrips(
         viewModel.setGrainyFilmStyle(CanonicalSpecs.GRAINY_FILM_STYLE_NAMES.indexOf(label))
       },
     )
+    "hdrScape" -> StyleIndexStrips(
+      title = "Style",
+      items = CanonicalSpecs.HDR_SCAPE_STYLE_NAMES,
+      selectedIndex = params.intOr("style", 0),
+      onSelect = { index -> viewModel.updateDraftParams(linkedMapOf("style" to index)) },
+    )
     "perspective" -> FillModeStrips(
       title = "Fill mode",
       items = CanonicalSpecs.PERSPECTIVE_FILL_MODES.keys.toList(),
@@ -418,6 +424,50 @@ private fun OptionStrips(
     "text" -> TextStrips(state, viewModel, params)
     "doubleExposure" -> DoubleExposureStrips(state, viewModel, params, onPickSecondImage)
     else -> Unit
+  }
+}
+
+@Composable
+private fun StyleIndexStrips(
+  title: String,
+  items: List<String>,
+  selectedIndex: Int,
+  onSelect: (Int) -> Unit,
+) {
+  Column(modifier = Modifier.fillMaxWidth()) {
+    Text(
+      text = title,
+      style = SsType.Body,
+      color = SsTheme.textMuted,
+      modifier = Modifier.padding(horizontal = SsDimens.Space10).padding(top = SsDimens.Space8),
+    )
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .horizontalScroll(rememberScrollState())
+        .padding(horizontal = SsDimens.Space10, vertical = SsDimens.Space6),
+      horizontalArrangement = Arrangement.spacedBy(SsDimens.Space6),
+    ) {
+      items.forEachIndexed { index, label ->
+        val selected = index == selectedIndex
+        Box(
+          modifier = Modifier
+            .clip(RoundedCornerShape(SsDimens.RadiusPill))
+            .background(if (selected) SsTheme.accent else SsTheme.surfaceChip)
+            .border(1.dp, if (selected) SsTheme.accent else SsTheme.borderSoft, RoundedCornerShape(SsDimens.RadiusPill))
+            .clickable(role = Role.Button) { onSelect(index) }
+            .padding(horizontal = SsDimens.Space10, vertical = SsDimens.Space6),
+        ) {
+          Text(
+            text = label,
+            style = SsType.BodyStrong,
+            color = if (selected) SsTheme.accentContent else SsTheme.textLabel,
+            maxLines = 1,
+            softWrap = false,
+          )
+        }
+      }
+    }
   }
 }
 
@@ -648,6 +698,7 @@ private fun BrushStrips(
     Row(
       modifier = Modifier
         .fillMaxWidth()
+        .horizontalScroll(rememberScrollState())
         .padding(horizontal = SsDimens.Space10, vertical = SsDimens.Space6),
       horizontalArrangement = Arrangement.spacedBy(SsDimens.Space6),
     ) {
@@ -665,6 +716,8 @@ private fun BrushStrips(
             text = mode.replaceFirstChar { it.uppercase() },
             style = SsType.BodyStrong,
             color = if (selected) SsTheme.accentContent else SsTheme.textLabel,
+            maxLines = 1,
+            softWrap = false,
           )
         }
       }
@@ -849,6 +902,8 @@ private fun DoubleExposureStrips(
             text = mode.replaceFirstChar { it.uppercase() },
             style = SsType.BodyStrong,
             color = if (selected) SsTheme.accentContent else SsTheme.textLabel,
+            maxLines = 1,
+            softWrap = false,
           )
         }
       }
