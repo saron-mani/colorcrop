@@ -264,7 +264,13 @@ object ExportPipeline {
                     }
                 }
                 val built = try {
-                    renderer.buildStage(stage, auxFrame, softwareInput, provider)
+                    renderer.buildStage(
+                        stage = stage,
+                        auxFrame = auxFrame,
+                        softwareInput = softwareInput,
+                        provider = provider,
+                        stageInput = if (stage.requiresStageInput) current else null,
+                    )
                 } catch (t: Throwable) {
                     if (recycleSoftwareInput) softwareInput?.let { if (!it.isRecycled) it.recycle() }
                     throw t
@@ -350,7 +356,14 @@ object ExportPipeline {
                     }
                 }
                 val built = try {
-                    renderer.buildStage(stage, auxFrame, softwareInput, provider)
+                    renderer.buildStage(
+                        stage = stage,
+                        auxFrame = auxFrame,
+                        softwareInput = softwareInput,
+                        provider = provider,
+                        stageInput = if (stage.requiresStageInput) nodeInput else null,
+                        stageSrcRect = if (stage.requiresStageInput) nodeSrcRect else null,
+                    )
                 } catch (t: Throwable) {
                     if (recycleSoftwareInput) softwareInput?.let { if (!it.isRecycled) it.recycle() }
                     throw t

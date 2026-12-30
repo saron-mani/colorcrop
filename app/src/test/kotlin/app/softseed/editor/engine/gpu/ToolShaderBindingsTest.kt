@@ -121,6 +121,7 @@ class ToolShaderBindingsTest {
                 "text" -> listOf("uHasOverlay")
                 "doubleExposure" -> listOf("uHasSecond", "uHasMask")
                 "curves" -> listOf("uHasLut")
+                "lensBlur" -> listOf("uHasBlurPyramid")
                 else -> emptyList()
             }
             for (flag in flags) {

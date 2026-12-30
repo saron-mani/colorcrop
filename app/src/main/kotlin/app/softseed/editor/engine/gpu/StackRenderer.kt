@@ -2,6 +2,7 @@ package app.softseed.editor.engine.gpu
 
 import android.graphics.Bitmap
 import android.graphics.BitmapShader
+import android.graphics.Rect
 import android.graphics.RenderEffect
 import android.graphics.RuntimeShader
 import android.graphics.Shader
@@ -69,6 +70,8 @@ class StackRenderer(
         softwareInput: Bitmap?,
         provider: AuxProvider = DefaultAuxProvider(),
         dither: DitherContext? = null,
+        stageInput: Bitmap? = null,
+        stageSrcRect: Rect? = null,
     ): BuiltStage {
         val fallback = fallback()
         val boundPasses = ArrayList<BoundPass>(stage.passes.size)
@@ -103,6 +106,8 @@ class StackRenderer(
                 ctx = ctx,
                 auxFrame = auxFrame,
                 softwareInput = softwareInput,
+                stageInput = stageInput ?: softwareInput,
+                stageSrcRect = stageSrcRect,
                 provider = provider,
                 ownedBitmaps = ownedBitmaps,
             )
@@ -172,6 +177,8 @@ class StackRenderer(
         ctx: ToolRenderContext,
         auxFrame: AuxFrame,
         softwareInput: Bitmap?,
+        stageInput: Bitmap?,
+        stageSrcRect: Rect?,
         provider: AuxProvider,
         ownedBitmaps: MutableList<Bitmap>,
     ): ToolAuxInputs {
@@ -247,6 +254,17 @@ class StackRenderer(
                 val lutBitmap = CurvesLut.bitmap(params)
                 ownedBitmaps.add(lutBitmap)
                 ToolAuxInputs(lut = AuxTexture(shaderFor(lutBitmap), CurvesLut.SIZE, 1))
+            }
+
+            "lensBlur" -> {
+                if (stageInput != null && !stageInput.isRecycled) {
+                    val pyramid = BlurPyramid.build(stageInput, stageSrcRect, nodeW, nodeH)
+                    ownedBitmaps.add(pyramid.nearBitmap)
+                    ownedBitmaps.add(pyramid.farBitmap)
+                    ToolAuxInputs(blurNear = pyramid.near, blurFar = pyramid.far)
+                } else {
+                    ToolAuxInputs()
+                }
             }
 
             else -> ToolAuxInputs()
@@ -332,6 +350,7 @@ class StackRenderer(
             "text" to listOf("uOverlayTex"),
             "doubleExposure" to listOf("uSecondTex", "uSecondMask"),
             "curves" to listOf("uLutTex"),
+            "lensBlur" to listOf("uBlurNear", "uBlurFar"),
         )
     }
 }

@@ -134,6 +134,7 @@ import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import app.softseed.editor.engine.gpu.BlurPyramid
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -466,11 +467,28 @@ private fun ZoomableCanvas(
   // Live zero-copy RenderEffect host (Step 2): cached RuntimeShader per tool
   // id; uniform-only param updates while a live tool draft is active.
   val liveHost = remember { LiveRenderEffect() }
+  var blurPyramidVersion by remember { mutableStateOf(0) }
   // The base (prefix) frame bitmap is the live effect's input (uTex); needed
-  // by tools whose aux (portrait mask) requires software input pixels.
+  // by tools whose aux (portrait mask, lensBlur pyramid) reads input pixels.
   val baseFrame = state.preview
-  LaunchedEffect(baseFrame?.bitmap) {
-    liveHost.setBaseBitmap(baseFrame?.bitmap)
+  val activeToolId = state.activeTool?.tool
+  LaunchedEffect(baseFrame?.bitmap, activeToolId) {
+    val bmp = baseFrame?.bitmap
+    liveHost.setBaseBitmap(bmp)
+    if (activeToolId == "lensBlur" && bmp != null && !bmp.isRecycled && !liveHost.hasBlurPyramidFor(bmp)) {
+      val pyramid = withContext(Dispatchers.Default) {
+        try {
+          BlurPyramid.build(bmp)
+        } catch (t: Throwable) {
+          android.util.Log.e("LiveRenderEffect", "LensBlur pyramid build failed", t)
+          null
+        }
+      }
+      if (pyramid != null) {
+        liveHost.setBlurPyramid(bmp, pyramid)
+        blurPyramidVersion += 1
+      }
+    }
   }
 
   val transformModifier = if (zoomEnabled) {
@@ -777,7 +795,9 @@ private fun ZoomableCanvas(
                 size.width > 0f && size.height > 0f) {
                 val w = size.width.toInt()
                 val h = size.height.toInt()
-                // Read the changing params here so the layer observes them.
+                // Read the changing params + blurPyramidVersion so the layer observes them.
+                @Suppress("UNUSED_EXPRESSION")
+                blurPyramidVersion
                 val params = liveDraft.params
                 // The active draft is applied as a single EditLayer on top of
                 // the base prefix frame via the live zero-copy RenderEffect.
@@ -961,7 +981,7 @@ private fun ActiveToolOverlay(
       }
     }
     "lensBlur" -> Modifier.pointerInput("lensBlur", widthPx, heightPx, densityD) {
-      val hitPx = 20f * densityD
+      val hitPx = 28f * densityD
       fun geometryFor(draft: ActiveToolDraft): LensGuideGeometry {
         val p = draft.params
         return LensBlurGuides.geometry(
@@ -982,10 +1002,12 @@ private fun ActiveToolOverlay(
         if (initialDraft?.tool != "lensBlur") return@awaitEachGesture
         val g0 = geometryFor(initialDraft)
         val p0 = down.position
+        // 1 = center dot (move focus), 2 = handle dot (resize + rotate linear),
+        // 3 = boundary ring/line (resize radius only, never snap linear angle).
         val dragMode = when {
           StageInteractions.hitFocusCenter(p0.x, p0.y, g0, hitPx) -> 1
           StageInteractions.hitFocusRingHandle(p0.x, p0.y, g0, hitPx) -> 2
-          StageInteractions.hitFocusRadius(p0.x, p0.y, g0, hitPx) -> 2
+          StageInteractions.hitFocusRadius(p0.x, p0.y, g0, hitPx) -> 3
           else -> 0
         }
         if (dragMode != 0) {
@@ -1041,28 +1063,40 @@ private fun ActiveToolOverlay(
               break
             }
             val geom = geometryFor(draft)
-            if (dragMode == 1) {
-              val uv = StageInteractions.canvasToUv(
-                change.position.x,
-                change.position.y,
-                widthPx,
-                heightPx,
-                0.05,
-                0.95,
-              )
-              viewModel.moveFocusRingTo(uv.x.toFloat(), uv.y.toFloat())
-            } else {
-              val raw = StageInteractions.lensRadiusRawFromTouch(
-                change.position.x,
-                change.position.y,
-                geom,
-              ).coerceIn(StageInteractions.LENS_RADIUS_MIN, StageInteractions.LENS_RADIUS_MAX)
-              if (draft.params.str("mode", "radial") == "linear") {
-                viewModel.setLensBlurAngle(
-                  StageInteractions.lensAngleDegFromTouch(change.position.x, change.position.y, geom),
+            when (dragMode) {
+              1 -> {
+                val uv = StageInteractions.canvasToUv(
+                  change.position.x,
+                  change.position.y,
+                  widthPx,
+                  heightPx,
+                  0.05,
+                  0.95,
                 )
+                viewModel.moveFocusRingTo(uv.x.toFloat(), uv.y.toFloat())
               }
-              viewModel.setLensBlurRadius(raw)
+              2 -> {
+                val raw = StageInteractions.lensRadiusRawFromTouch(
+                  change.position.x,
+                  change.position.y,
+                  geom,
+                ).coerceIn(StageInteractions.LENS_RADIUS_MIN, StageInteractions.LENS_RADIUS_MAX)
+                if (draft.params.str("mode", "radial") == "linear") {
+                  viewModel.setLensBlurAngle(
+                    StageInteractions.lensAngleDegFromTouch(change.position.x, change.position.y, geom),
+                  )
+                }
+                viewModel.setLensBlurRadius(raw)
+              }
+              else -> {
+                val h = if (geom.heightPx > 0f) geom.heightPx.toDouble() else 1.0
+                val raw = if (geom.linear) {
+                  (StageInteractions.distanceFromCenterToBoundary(change.position.x, change.position.y, geom) / h) * 100.0
+                } else {
+                  StageInteractions.lensRadiusRawFromTouch(change.position.x, change.position.y, geom)
+                }.coerceIn(StageInteractions.LENS_RADIUS_MIN, StageInteractions.LENS_RADIUS_MAX)
+                viewModel.setLensBlurRadius(raw)
+              }
             }
             change.consume()
           }
@@ -1148,19 +1182,20 @@ private fun ActiveToolOverlay(
     when (toolId) {
       "lensBlur" -> {
         val guideA = guideAlpha.value.coerceIn(0f, 1f)
+        val centerA = (0.55f + 0.45f * guideA).coerceIn(0f, 1f)
+        val linear = params.str("mode", "radial") == "linear"
+        val geom = LensBlurGuides.geometry(
+          centerX = params.num("centerX", 0.5),
+          centerY = params.num("centerY", 0.5),
+          rawRadius = params.num("radius", 28.0),
+          transitionRaw = params.num("transition", 40.0),
+          angleDeg = params.num("angle", 0.0),
+          linear = linear,
+          widthPx = widthPx,
+          heightPx = heightPx,
+        )
+        val center = Offset(geom.centerPxX, geom.centerPxY)
         if (guideA > 0.01f) {
-          val linear = params.str("mode", "radial") == "linear"
-          val geom = LensBlurGuides.geometry(
-            centerX = params.num("centerX", 0.5),
-            centerY = params.num("centerY", 0.5),
-            rawRadius = params.num("radius", 28.0),
-            transitionRaw = params.num("transition", 40.0),
-            angleDeg = params.num("angle", 0.0),
-            linear = linear,
-            widthPx = widthPx,
-            heightPx = heightPx,
-          )
-          val center = Offset(geom.centerPxX, geom.centerPxY)
           val dash = PathEffect.dashPathEffect(floatArrayOf(10f * densityD, 8f * densityD), 0f)
           if (linear) {
             LensBlurGuides.linearLines(geom).forEach { line ->
@@ -1190,15 +1225,6 @@ private fun ActiveToolOverlay(
               style = Stroke(width = 1.5f * densityD, pathEffect = dash),
             )
           }
-          // Center drag handle.
-          drawCircle(color = ssBg.copy(alpha = 0.55f * guideA), center = center, radius = 9f * densityD)
-          drawCircle(
-            color = Color.White.copy(alpha = 0.95f * guideA),
-            center = center,
-            radius = 8f * densityD,
-            style = Stroke(width = 2f * densityD),
-          )
-          drawCircle(color = ssAccent.copy(alpha = guideA), center = center, radius = 4.5f * densityD)
           // Ring resize / linear angle handle on the +normal boundary.
           val (hx, hy) = StageInteractions.lensHandlePx(geom)
           val handle = Offset(hx, hy)
@@ -1206,6 +1232,15 @@ private fun ActiveToolOverlay(
           drawCircle(color = Color.White.copy(alpha = 0.95f * guideA), center = handle, radius = 8f * densityD)
           drawCircle(color = ssAccent.copy(alpha = guideA), center = handle, radius = 4.5f * densityD)
         }
+        // Center drag handle stays subtly visible so focus anchor is always clear.
+        drawCircle(color = ssBg.copy(alpha = 0.55f * centerA), center = center, radius = 9f * densityD)
+        drawCircle(
+          color = Color.White.copy(alpha = 0.95f * centerA),
+          center = center,
+          radius = 8f * densityD,
+          style = Stroke(width = 2f * densityD),
+        )
+        drawCircle(color = ssAccent.copy(alpha = centerA), center = center, radius = 4.5f * densityD)
       }
       "vignette" -> {
         val cx = params.num("centerX", 0.5).toFloat()

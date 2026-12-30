@@ -240,6 +240,7 @@ class HardwarePreviewEngine(
                         softwareInput = softwareInput,
                         provider = provider,
                         dither = if (isLast) dither else null,
+                        stageInput = if (stage.requiresStageInput) current else null,
                     )
                 } catch (t: Throwable) {
                     if (recycleSoftwareInput) softwareInput?.let { if (!it.isRecycled) it.recycle() }

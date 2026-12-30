@@ -201,7 +201,8 @@ private fun ActiveParamValueBar(
   val spec = viewModel.catalog.tool(activeTool.tool) ?: return
   val params = spec.params
   if (params.isEmpty()) return
-  val index = state.activeParamIndex.coerceIn(0, params.lastIndex)
+  val menuIndices = viewModel.paramMenuIndices(activeTool.tool)
+  val index = if (state.activeParamIndex in menuIndices) state.activeParamIndex else menuIndices.firstOrNull() ?: 0
   val param = params[index]
   val current = viewModel.activeParamValue(param, activeTool)
   val edited = current != param.default
@@ -243,7 +244,8 @@ private fun DialSlider(
   val spec = viewModel.catalog.tool(activeTool.tool) ?: return
   val params = spec.params
   if (params.isEmpty()) return
-  val index = state.activeParamIndex.coerceIn(0, params.lastIndex)
+  val menuIndices = viewModel.paramMenuIndices(activeTool.tool)
+  val index = if (state.activeParamIndex in menuIndices) state.activeParamIndex else menuIndices.firstOrNull() ?: 0
   val param = params[index]
   val current = viewModel.activeParamValue(param, activeTool)
   val span = param.max - param.min

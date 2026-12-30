@@ -647,6 +647,11 @@ object ToolShadersBatchB {
         uniform float uVignette;     // 0..1
         uniform float uRadius;       // 0.05..0.8 (image-height units)
         uniform float uAngle;        // radians
+        uniform shader uBlurNear;
+        uniform vec2 uBlurNearSize;
+        uniform shader uBlurFar;
+        uniform vec2 uBlurFarSize;
+        uniform float uHasBlurPyramid;
         """
 
         const val EXTRA_FUNCTIONS = ""
@@ -692,9 +697,17 @@ object ToolShadersBatchB {
                 discSum = sharp;
             }
 
-            float minDim = min(uSize.x, uSize.y);
-            vec3 nearB = blurDisc12(uv, max(3.0, minDim * 0.014 * (0.25 + uBlurStrength)));
-            vec3 farB = blurDisc16(uv, max(8.0, minDim * 0.048 * (0.25 + uBlurStrength)));
+            vec3 nearB;
+            vec3 farB;
+            if (uHasBlurPyramid > 0.5) {
+                vec2 clampedUv = clampUv(uv);
+                nearB = float3(uBlurNear.eval(clampedUv * max(uBlurNearSize, float2(1.0))).rgb);
+                farB = float3(uBlurFar.eval(clampedUv * max(uBlurFarSize, float2(1.0))).rgb);
+            } else {
+                float minDim = min(uSize.x, uSize.y);
+                nearB = blurDisc12(uv, max(3.0, minDim * 0.014 * (0.25 + uBlurStrength)));
+                farB = blurDisc16(uv, max(8.0, minDim * 0.048 * (0.25 + uBlurStrength)));
+            }
             vec3 multiBlur = mix(nearB, farB, smoothstep(0.25, 0.95, blurAmt));
             vec3 bokeh = mix(discSum, multiBlur, smoothstep(0.18, 0.65, blurAmt));
             res = mix(sharp, bokeh, smoothstep(0.0, 0.14, blurAmt));

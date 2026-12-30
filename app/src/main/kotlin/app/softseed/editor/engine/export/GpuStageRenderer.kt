@@ -115,7 +115,7 @@ object GpuStageRenderer {
         } finally {
             pool.node.endRecording()
         }
-        if (effect != null) pool.node.setRenderEffect(effect)
+        pool.node.setRenderEffect(effect)
 
         val status = drawUntilOk(pool.renderer)
         if (status != HardwareRenderer.SYNC_OK) {

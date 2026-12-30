@@ -8,6 +8,7 @@ import android.graphics.Shader
 import android.util.Log
 import app.softseed.editor.engine.gpu.AgslProgramCache
 import app.softseed.editor.engine.gpu.AuxTexture
+import app.softseed.editor.engine.gpu.BlurPyramid
 import app.softseed.editor.engine.gpu.CurvesLutCache
 import app.softseed.editor.engine.gpu.StackRenderer
 import app.softseed.editor.engine.gpu.ToolAuxInputs
@@ -54,14 +55,37 @@ class LiveRenderEffect {
     private val shaderCache = HashMap<String, RuntimeShader>()
     private val auxCache = HashMap<String, ToolAuxInputs>()
     private val curvesCache = CurvesLutCache()
+    @Volatile
     private var baseBitmap: Bitmap? = null
+    @Volatile
+    private var blurPyramidBase: Bitmap? = null
+    @Volatile
+    private var blurPyramid: BlurPyramid.Result? = null
     private var auxProvider: StackRenderer.AuxProvider = StackRenderer.DefaultAuxProvider()
     private var fallbackShader: BitmapShader? = null
 
-    /** Base (prefix) bitmap; required for tools whose aux needs software input (portrait). */
+    /** Base (prefix) bitmap; required for tools whose aux needs input pixels (portrait, lensBlur). */
     fun setBaseBitmap(bitmap: Bitmap?) {
-        baseBitmap = bitmap
+        if (baseBitmap !== bitmap) {
+            baseBitmap = bitmap
+            if (blurPyramidBase !== bitmap) {
+                // Drop references without recycling mid-frame (RenderThread may still read them).
+                blurPyramidBase = null
+                blurPyramid = null
+            }
+        }
     }
+
+    /** Installs a pre-blurred GPU pyramid computed off-thread for [base]. */
+    fun setBlurPyramid(base: Bitmap, pyramid: BlurPyramid.Result) {
+        if (baseBitmap === base) {
+            blurPyramidBase = base
+            blurPyramid = pyramid
+        }
+    }
+
+    fun hasBlurPyramidFor(base: Bitmap?): Boolean =
+        base != null && blurPyramidBase === base && blurPyramid != null
 
     fun setAuxProvider(provider: StackRenderer.AuxProvider) {
         auxProvider = provider
@@ -150,6 +174,15 @@ class LiveRenderEffect {
      */
     private fun auxFor(layer: EditLayer, width: Int, height: Int): ToolAuxInputs? {
         if (layer.tool !in StackRenderer.TOOL_AUX_INPUTS.keys) return ToolAuxInputs()
+        if (layer.tool == "lensBlur") {
+            // Keyed solely by baseBitmap identity so slider/handle drags never rebuild it.
+            val pyramid = if (blurPyramidBase === baseBitmap) blurPyramid else null
+            return if (pyramid != null) {
+                ToolAuxInputs(blurNear = pyramid.near, blurFar = pyramid.far)
+            } else {
+                ToolAuxInputs()
+            }
+        }
         val sig = auxSignature(layer, width, height)
         auxCache[sig]?.let { return it }
         val aux = buildAux(layer, width, height)

@@ -27,6 +27,8 @@ data class ToolAuxInputs(
     val secondImage: AuxTexture? = null,
     val secondMask: AuxTexture? = null,
     val lut: AuxTexture? = null,
+    val blurNear: AuxTexture? = null,
+    val blurFar: AuxTexture? = null,
 )
 
 /**
@@ -123,6 +125,17 @@ object ToolShaderRegistry {
                 val lut = aux?.lut
                 writer.float("uHasLut", if (lut != null) 1f else 0f)
                 if (lut != null) writer.input("uLutTex", lut.shader)
+            }
+
+            "lensBlur" -> {
+                val near = aux?.blurNear
+                val far = aux?.blurFar
+                val ready = near != null && far != null
+                writer.float("uHasBlurPyramid", if (ready) 1f else 0f)
+                if (near != null && far != null) {
+                    bindTexture(writer, "uBlurNear", "uBlurNearSize", near)
+                    bindTexture(writer, "uBlurFar", "uBlurFarSize", far)
+                }
             }
         }
         return true

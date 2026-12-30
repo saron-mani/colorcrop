@@ -2062,6 +2062,17 @@ class EditorViewModelTest {
     // Degenerate pinch start distance keeps the starting radius clamped.
     vm.pinchLensBlur(28.0, 0f, 100f, linear = false, startAngleDeg = 0.0, angleDeltaDeg = 0f)
     assertEquals(28.0, vm.uiState.value.activeTool!!.params.num("radius"), 1e-6)
+
+    // Linear Angle is hidden in radial mode (no dead slider) and switching back
+    // from Linear Angle in linear mode resets activeParamIndex to 0.
+    val angleIndex = vm.catalog.tool("lensBlur")!!.params.indexOfFirst { it.id == "angle" }
+    assertTrue(angleIndex >= 0)
+    assertTrue(angleIndex in vm.paramMenuIndices("lensBlur"))
+    vm.selectActiveParam(angleIndex)
+    assertEquals(angleIndex, vm.uiState.value.activeParamIndex)
+    vm.setLensBlurMode("radial")
+    assertFalse(angleIndex in vm.paramMenuIndices("lensBlur"))
+    assertEquals(0, vm.uiState.value.activeParamIndex)
   }
 
   @Test

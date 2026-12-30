@@ -36,6 +36,8 @@ data class StagePlan(
     val outputHeight: Int,
     /** The first pass needs the software stage-input bitmap (healing/portrait). */
     val requiresSoftwareInput: Boolean,
+    /** The first pass reads the stage-input bitmap (hardware or software) to build aux textures. */
+    val requiresStageInput: Boolean = requiresSoftwareInput,
 ) {
     val width: Int get() = outputWidth
     val height: Int get() = outputHeight
@@ -123,6 +125,9 @@ object StackPlan {
     /** Tools whose auxiliary raster needs software pixels of the stage input. */
     val SOFTWARE_INPUT_TOOLS: Set<String> = setOf("healing", "portrait")
 
+    /** Tools whose auxiliary texture reads the stage input bitmap directly (GPU or CPU). */
+    val STAGE_INPUT_TOOLS: Set<String> = setOf("healing", "portrait", "lensBlur")
+
     /** Splits [layers] into stages and computes every pass context. */
     fun planStages(
         layers: List<EditLayer>,
@@ -139,10 +144,10 @@ object StackPlan {
         for ((offset, layer) in layers.withIndex()) {
             val tool = layer.tool
             val geo = StackGeometry.changesDimensions(tool)
-            val needsSoftware = tool in SOFTWARE_INPUT_TOOLS
+            val needsStageInput = tool in STAGE_INPUT_TOOLS
             val prev = current.lastOrNull()?.second
             val prevGeo = prev != null && StackGeometry.changesDimensions(prev.tool)
-            val mustBreak = current.isNotEmpty() && (geo || prevGeo || needsSoftware)
+            val mustBreak = current.isNotEmpty() && (geo || prevGeo || needsStageInput)
             if (mustBreak) {
                 groups.add(current)
                 current = mutableListOf()
@@ -209,6 +214,7 @@ object StackPlan {
                     outputWidth = stageOutW,
                     outputHeight = stageOutH,
                     requiresSoftwareInput = group.first().second.tool in SOFTWARE_INPUT_TOOLS,
+                    requiresStageInput = group.first().second.tool in STAGE_INPUT_TOOLS,
                 ),
             )
             curW = stageOutW

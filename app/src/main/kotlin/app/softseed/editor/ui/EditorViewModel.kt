@@ -1089,10 +1089,14 @@ class EditorViewModel(
    */
   fun paramMenuIndices(toolId: String): List<Int> {
     val params = catalog.tool(toolId)?.params ?: return emptyList()
-    return if (toolId == "selective") {
-      params.indices.filter { params[it].id != "radius" }
-    } else {
-      params.indices.toList()
+    return when (toolId) {
+      "selective" -> params.indices.filter { params[it].id != "radius" }
+      "lensBlur" -> {
+        val draft = _uiState.value.edit.activeTool
+        val linear = draft?.tool == "lensBlur" && draft.params.str("mode", "radial") == "linear"
+        if (linear) params.indices.toList() else params.indices.filter { params[it].id != "angle" }
+      }
+      else -> params.indices.toList()
     }
   }
 
@@ -1624,6 +1628,13 @@ class EditorViewModel(
         "transition" to if (linear) 28.0 else 40.0,
       ),
     )
+    if (!linear) {
+      val params = catalog.tool("lensBlur")?.params
+      val currentParamId = params?.getOrNull(_uiState.value.activeParamIndex)?.id
+      if (currentParamId == "angle") {
+        updateState { it.copy(activeParamIndex = 0) }
+      }
+    }
     showHud(if (linear) "Linear" else "Radial")
   }
 

@@ -399,6 +399,9 @@ class ToolShadersBatchBTest {
             "uniform float uAspect;", "uniform int uMode;", "uniform float uBlurStrength;",
             "uniform float uTransition;", "uniform float uVignette;", "uniform float uRadius;",
             "uniform float uAngle;",
+            "uniform shader uBlurNear;", "uniform vec2 uBlurNearSize;",
+            "uniform shader uBlurFar;", "uniform vec2 uBlurFarSize;",
+            "uniform float uHasBlurPyramid;",
         ))
         assertHasHelpers(source, commonHelpers)
         assertTrue(source.contains("vec2 normal = vec2(sin(uAngle), cos(uAngle))"))
@@ -406,6 +409,9 @@ class ToolShadersBatchBTest {
         assertTrue(source.contains("minDim * 0.014 * (0.25 + uBlurStrength)"))
         assertTrue(source.contains("minDim * 0.048 * (0.25 + uBlurStrength)"))
         assertTrue(source.contains("smoothstep(0.30, 1.05, length(gUv - 0.5) * 1.414)"))
+        assertTrue(source.contains("if (uHasBlurPyramid > 0.5)"))
+        assertTrue(source.contains("uBlurNear.eval("))
+        assertTrue(source.contains("uBlurFar.eval("))
 
         val w = RecordingUniformSink()
         spec("lensBlur").bindUniforms(w, mapOf(), ctx(), 0f)
