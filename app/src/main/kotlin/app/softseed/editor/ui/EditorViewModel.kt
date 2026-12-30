@@ -366,7 +366,8 @@ class EditorViewModel(
         loupePosition = null,
         showSelectiveMask = false,
         showSelectivePoints = true,
-        edit = s.edit.openTool(spec.id, spec.createDefaultParams(), editingIndex = null),
+        edit = s.edit.setCompareOriginal(false)
+          .openTool(spec.id, spec.createDefaultParams(), editingIndex = null),
       )
     }
     return true
@@ -385,7 +386,7 @@ class EditorViewModel(
         loupePosition = null,
         showSelectiveMask = false,
         showSelectivePoints = true,
-        edit = s.edit.reopenLayer(index),
+        edit = s.edit.setCompareOriginal(false).reopenLayer(index),
       )
     }
     return true
@@ -464,7 +465,7 @@ class EditorViewModel(
         showSelectiveMask = false,
         showSelectivePoints = true,
         selectiveAddMode = true,
-        edit = s.edit.resetActiveTool(defaults),
+        edit = s.edit.setCompareOriginal(false).resetActiveTool(defaults),
       )
     }
   }
@@ -480,7 +481,7 @@ class EditorViewModel(
         loupePosition = null,
         showSelectiveMask = false,
         showSelectivePoints = true,
-        edit = s.edit.cancelActiveTool(),
+        edit = s.edit.setCompareOriginal(false).cancelActiveTool(),
       )
     }
   }
@@ -496,7 +497,7 @@ class EditorViewModel(
         loupePosition = null,
         showSelectiveMask = false,
         showSelectivePoints = true,
-        edit = s.edit.applyActiveTool(),
+        edit = s.edit.setCompareOriginal(false).applyActiveTool(),
       )
     }
     return true
@@ -746,7 +747,7 @@ class EditorViewModel(
     val state = _uiState.value
     if (state.photo == null || !state.canUndo) return
     updateState(render = true) { s ->
-      s.copy(isScrubbing = false, edit = s.edit.undo()).reconcileLook()
+      s.copy(isScrubbing = false, edit = s.edit.setCompareOriginal(false).undo()).reconcileLook()
     }
   }
 
@@ -754,7 +755,7 @@ class EditorViewModel(
     val state = _uiState.value
     if (state.photo == null || !state.canRedo) return
     updateState(render = true) { s ->
-      s.copy(isScrubbing = false, edit = s.edit.redo()).reconcileLook()
+      s.copy(isScrubbing = false, edit = s.edit.setCompareOriginal(false).redo()).reconcileLook()
     }
   }
 
@@ -1671,10 +1672,16 @@ class EditorViewModel(
   // Compare / split / scrubbing
   // ------------------------------------------------------------------
 
+  /**
+   * Hold-to-preview-original. Deliberately does NOT queue an offscreen render:
+   * the stage draws the decoded original source bitmap directly while the flag
+   * is on, so press/release (and rapid repeated taps) are instant and can never
+   * desync the live RenderEffect path.
+   */
   fun setCompareOriginal(on: Boolean) {
     val state = _uiState.value
     if (state.photo == null || state.edit.compareOriginal == on) return
-    updateState(render = true) { s -> s.copy(edit = s.edit.setCompareOriginal(on)) }
+    updateState { s -> s.copy(edit = s.edit.setCompareOriginal(on)) }
   }
 
   fun toggleSplitCompare() {
@@ -1780,6 +1787,10 @@ class EditorViewModel(
 
   fun handleBack(): Boolean {
     val state = _uiState.value
+    if (state.edit.compareOriginal) {
+      setCompareOriginal(false)
+      return true
+    }
     if (state.sheet != null) {
       closeSheet()
       return true

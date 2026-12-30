@@ -47,6 +47,32 @@ object StageInteractions {
     const val LENS_RADIUS_MIN = 5.0
     const val LENS_RADIUS_MAX = 80.0
 
+    /** Tools whose stage overlay consumes presses for drawing/handles: no hold-compare. */
+    val NO_HOLD_COMPARE_TOOLS: Set<String> = setOf(
+        "crop", "selective", "brush", "healing", "text", "doubleExposure",
+    )
+
+    /**
+     * Whether pressing and holding on the photo canvas may show the original
+     * photo. Always off during split compare, while the white-balance
+     * eyedropper is armed, and for tools whose overlay owns stage presses.
+     */
+    fun allowCanvasHold(toolId: String?, eyedropperActive: Boolean, splitEnabled: Boolean): Boolean {
+        if (splitEnabled) return false
+        if (toolId == null) return true
+        if (eyedropperActive && toolId == "whiteBalance") return false
+        return toolId !in NO_HOLD_COMPARE_TOOLS
+    }
+
+    /** True when a held finger stayed inside the axis-lock slop (no drag/pinch). */
+    fun withinHoldSlop(
+        startX: Float,
+        startY: Float,
+        x: Float,
+        y: Float,
+        slopPx: Float,
+    ): Boolean = hypot(x - startX, y - startY) <= slopPx
+
     /** Locks the drag axis after [slopPx] of travel; the dominant axis wins. */
     fun lockAxis(dxPx: Float, dyPx: Float, slopPx: Float): DragAxis {
         val ax = abs(dxPx)

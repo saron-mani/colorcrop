@@ -400,4 +400,34 @@ class StageInteractionsTest {
     assertEquals(80.0, StageInteractions.pinchRadius(200.0, 0f, 100f), 0.0)
     assertNotNull(StageInteractions.lensRadiusRawFromTouch(500f, 401f, g))
   }
+
+  // ---- Hold-anywhere original preview ------------------------------------
+
+  @Test
+  fun canvasHold_allowedOnIdleAndParamTools_butNotDrawingOrHandles() {
+    assertTrue(StageInteractions.allowCanvasHold(null, false, false))
+    assertTrue(StageInteractions.allowCanvasHold("tuneImage", false, false))
+    assertTrue(StageInteractions.allowCanvasHold("lensBlur", false, false))
+    assertTrue(StageInteractions.allowCanvasHold("vignette", false, false))
+    assertTrue(StageInteractions.allowCanvasHold("whiteBalance", false, false))
+    assertFalse(StageInteractions.allowCanvasHold("crop", false, false))
+    assertFalse(StageInteractions.allowCanvasHold("selective", false, false))
+    assertFalse(StageInteractions.allowCanvasHold("brush", false, false))
+    assertFalse(StageInteractions.allowCanvasHold("healing", false, false))
+    assertFalse(StageInteractions.allowCanvasHold("text", false, false))
+    assertFalse(StageInteractions.allowCanvasHold("doubleExposure", false, false))
+    // Armed neutral eyedropper owns the press.
+    assertFalse(StageInteractions.allowCanvasHold("whiteBalance", true, false))
+    // Split compare owns horizontal drags on the stage.
+    assertFalse(StageInteractions.allowCanvasHold(null, false, true))
+    assertFalse(StageInteractions.allowCanvasHold("tuneImage", false, true))
+  }
+
+  @Test
+  fun withinHoldSlop_allowsOnlySmallMovement() {
+    assertTrue(StageInteractions.withinHoldSlop(100f, 100f, 100f, 100f, 30f))
+    assertTrue(StageInteractions.withinHoldSlop(100f, 100f, 120f, 120f, 30f))
+    assertFalse(StageInteractions.withinHoldSlop(100f, 100f, 131f, 100f, 30f))
+    assertFalse(StageInteractions.withinHoldSlop(100f, 100f, 100f, 69f, 30f))
+  }
 }

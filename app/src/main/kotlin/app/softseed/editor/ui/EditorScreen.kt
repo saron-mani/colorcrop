@@ -12,6 +12,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -462,6 +463,11 @@ private fun ZoomableCanvas(
   val latestUiState = rememberUpdatedState(state)
 
   val imageBitmap = remember(frame) { frame?.bitmap?.asImageBitmap() }
+  // Hold-to-compare original: draw the decoded source photo straight onto the
+  // stage (no offscreen render round-trip), so press/release is instant.
+  val originalBitmap = remember(state.sourceVersion, state.isComparingOriginal) {
+    if (state.isComparingOriginal) viewModel.previewSourceBitmap()?.asImageBitmap() else null
+  }
 
   // Live zero-copy RenderEffect host (Step 2): cached RuntimeShader per tool
   // id; uniform-only param updates while a live tool draft is active.
@@ -689,6 +695,51 @@ private fun ZoomableCanvas(
     Modifier
   }
 
+  // Hold anywhere on the photo to show the original (outside drawing/handle
+  // tools). Waits for the long-press timeout with no movement/consumption, then
+  // shows the original until the finger lifts, moves into a scrub/pan, or a
+  // second finger starts a pinch. Never consumes events, so zoom/pan/scrub
+  // gestures keep working unchanged.
+  val holdAllowed = StageInteractions.allowCanvasHold(
+    toolId = state.activeTool?.tool,
+    eyedropperActive = state.eyedropperActive,
+    splitEnabled = splitEnabled,
+  )
+  val holdCompareModifier = if (holdAllowed) {
+    Modifier.pointerInput(density) {
+      val slopPx = StageInteractions.TOUCH_SLOP_DP * density.density
+      awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false)
+        if (down.isConsumed) return@awaitEachGesture
+        val held = awaitLongPressOrCancellation(down.id) ?: return@awaitEachGesture
+        if (!StageInteractions.withinHoldSlop(
+            down.position.x,
+            down.position.y,
+            held.position.x,
+            held.position.y,
+            slopPx,
+          )
+        ) {
+          return@awaitEachGesture
+        }
+        viewModel.setCompareOriginal(true)
+        try {
+          while (true) {
+            val event = awaitPointerEvent()
+            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+            if (!change.pressed) break
+            if (event.changes.count { it.pressed } > 1) break
+            if (change.isConsumed) break
+          }
+        } finally {
+          viewModel.setCompareOriginal(false)
+        }
+      }
+    }
+  } else {
+    Modifier
+  }
+
   Box(
     modifier = Modifier
       .size(width, height)
@@ -696,7 +747,8 @@ private fun ZoomableCanvas(
       .background(SsBgCanvas)
       .then(dividerModifier)
       .then(transformModifier)
-      .then(activeToolGestureModifier),
+      .then(activeToolGestureModifier)
+      .then(holdCompareModifier),
   ) {
     Box(
       modifier = Modifier
@@ -764,6 +816,15 @@ private fun ZoomableCanvas(
             )
           }
         }
+      }
+
+      if (state.isComparingOriginal && originalBitmap != null) {
+        Image(
+          bitmap = originalBitmap,
+          contentDescription = "Original photo",
+          contentScale = ContentScale.Fit,
+          modifier = Modifier.fillMaxSize().background(SsBgCanvas),
+        )
       }
 
       val splitX = state.splitX

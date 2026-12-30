@@ -28,6 +28,7 @@ import androidx.compose.material.icons.outlined.RemoveRedEye
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -218,15 +219,24 @@ private fun HoldIconButton(
     active -> UiRefColors.Accent
     else -> UiRefColors.IconInactive
   }
+  // Read the latest callbacks/state inside the gesture loop so a recomposition
+  // can never leave the pointer handler bound to a stale lambda.
+  val latestEnabled = rememberUpdatedState(enabled)
+  val latestOnStart = rememberUpdatedState(onStart)
+  val latestOnEnd = rememberUpdatedState(onEnd)
   val holdModifier = if (enabled) {
     Modifier.pointerInput(Unit) {
       awaitEachGesture {
-        awaitFirstDown(requireUnconsumed = false).consume()
-        onStart()
+        val down = awaitFirstDown(requireUnconsumed = false)
+        if (down.isConsumed || !latestEnabled.value) return@awaitEachGesture
+        down.consume()
+        latestOnStart.value()
         try {
+          // Returns on up, pointer cancel, consumption by another gesture, or
+          // the pointer leaving the button bounds; always restore in finally.
           waitForUpOrCancellation()
         } finally {
-          onEnd()
+          latestOnEnd.value()
         }
       }
     }

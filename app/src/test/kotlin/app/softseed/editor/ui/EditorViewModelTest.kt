@@ -487,13 +487,14 @@ class EditorViewModelTest {
   }
 
   @Test
-  fun holdEyeCompare_rendersOriginalUntilReleased() = runEditorTest { env ->
+  fun holdEyeCompare_togglesInstantlyWithoutOffscreenRenders() = runEditorTest { env ->
     val vm = env.vm
     vm.loadSample(SamplePhotos.LOWLIGHT)
     advanceUntilIdle()
     vm.applyQuickLook("Morning")
     advanceUntilIdle()
     env.engine.requests.clear()
+    val previewBefore = vm.uiState.value.preview
 
     vm.setCompareOriginal(true)
     advanceUntilIdle()
@@ -501,15 +502,34 @@ class EditorViewModelTest {
     assertTrue(state.isComparingOriginal)
     assertEquals(0, state.edit.previewLayers.size)
     assertEquals(2, state.edit.effectiveLayers.size)
-    val compareRequest = env.engine.requests.last()
-    assertTrue(compareRequest.layers.isEmpty())
     assertEquals(2, state.layers.size)
+    // Original photo is drawn from the source bitmap by the stage, so hold and
+    // release never queue an offscreen render (no lag, no live desync).
+    assertTrue(env.engine.requests.isEmpty())
+    assertEquals(previewBefore, state.preview)
 
-    vm.setCompareOriginal(false)
+    // Rapid repeated taps always settle back to the edited preview.
+    repeat(8) {
+      vm.setCompareOriginal(true)
+      vm.setCompareOriginal(false)
+    }
     advanceUntilIdle()
     state = vm.uiState.value
     assertFalse(state.isComparingOriginal)
-    assertEquals(2, env.engine.requests.last().layers.size)
+    assertTrue(env.engine.requests.isEmpty())
+    assertEquals(2, state.edit.previewLayers.size)
+
+    // A held compare flag is cleared by tool actions and Back.
+    vm.setCompareOriginal(true)
+    assertTrue(vm.openTool("tuneImage"))
+    assertFalse(vm.uiState.value.isComparingOriginal)
+    vm.setCompareOriginal(true)
+    assertTrue(vm.handleBack())
+    assertFalse(vm.uiState.value.isComparingOriginal)
+    assertEquals("tuneImage", vm.uiState.value.activeTool?.tool)
+    assertTrue(vm.handleBack())
+    assertNull(vm.uiState.value.activeTool)
+    advanceUntilIdle()
   }
 
   @Test
