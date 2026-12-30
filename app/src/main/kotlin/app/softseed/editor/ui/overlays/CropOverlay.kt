@@ -1,5 +1,7 @@
 package app.softseed.editor.ui.overlays
 
+import app.softseed.editor.ui.theme.SsTheme
+
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -23,7 +25,6 @@ import app.softseed.editor.engine.math.CropRect
 import app.softseed.editor.engine.model.JsonMap
 import app.softseed.editor.engine.model.bool
 import app.softseed.editor.engine.model.str
-import app.softseed.editor.ui.theme.SsAccent
 import kotlin.math.abs
 
 /**
@@ -71,6 +72,7 @@ fun CropOverlay(
   val d = if (density > 0.01f) density else 1f
   val halfHitPx = CropMath.HANDLE_HIT_DP * 0.5f * d
 
+  val ssAccent = SsTheme.accent
   Canvas(
     modifier = modifier.pointerInput(widthPx, heightPx, d, inputWidth, inputHeight) {
       if (widthPx <= 0f || heightPx <= 0f) return@pointerInput
@@ -197,28 +199,28 @@ fun CropOverlay(
         cap = StrokeCap.Square,
       )
     }
-    bracket(if (active == CropHandle.TOP_LEFT) SsAccent else white, l, t, 1f, 1f)
-    bracket(if (active == CropHandle.TOP_RIGHT) SsAccent else white, r, t, -1f, 1f)
-    bracket(if (active == CropHandle.BOTTOM_LEFT) SsAccent else white, l, b, 1f, -1f)
-    bracket(if (active == CropHandle.BOTTOM_RIGHT) SsAccent else white, r, b, -1f, -1f)
+    bracket(if (active == CropHandle.TOP_LEFT) ssAccent else white, l, t, 1f, 1f)
+    bracket(if (active == CropHandle.TOP_RIGHT) ssAccent else white, r, t, -1f, 1f)
+    bracket(if (active == CropHandle.BOTTOM_LEFT) ssAccent else white, l, b, 1f, -1f)
+    bracket(if (active == CropHandle.BOTTOM_RIGHT) ssAccent else white, r, b, -1f, -1f)
 
     // Edge handle highlight (midpoint of each side) while dragging near it.
     val edgeHalf = EDGE_HANDLE_DP * 0.5f * d
     when (active) {
       CropHandle.LEFT -> drawLine(
-        SsAccent, Offset(l, (t + b) / 2f - edgeHalf), Offset(l, (t + b) / 2f + edgeHalf),
+        ssAccent, Offset(l, (t + b) / 2f - edgeHalf), Offset(l, (t + b) / 2f + edgeHalf),
         strokeWidth = bracketStroke, cap = StrokeCap.Square,
       )
       CropHandle.RIGHT -> drawLine(
-        SsAccent, Offset(r, (t + b) / 2f - edgeHalf), Offset(r, (t + b) / 2f + edgeHalf),
+        ssAccent, Offset(r, (t + b) / 2f - edgeHalf), Offset(r, (t + b) / 2f + edgeHalf),
         strokeWidth = bracketStroke, cap = StrokeCap.Square,
       )
       CropHandle.TOP -> drawLine(
-        SsAccent, Offset((l + r) / 2f - edgeHalf, t), Offset((l + r) / 2f + edgeHalf, t),
+        ssAccent, Offset((l + r) / 2f - edgeHalf, t), Offset((l + r) / 2f + edgeHalf, t),
         strokeWidth = bracketStroke, cap = StrokeCap.Square,
       )
       CropHandle.BOTTOM -> drawLine(
-        SsAccent, Offset((l + r) / 2f - edgeHalf, b), Offset((l + r) / 2f + edgeHalf, b),
+        ssAccent, Offset((l + r) / 2f - edgeHalf, b), Offset((l + r) / 2f + edgeHalf, b),
         strokeWidth = bracketStroke, cap = StrokeCap.Square,
       )
       else -> Unit

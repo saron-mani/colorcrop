@@ -124,45 +124,11 @@ import app.softseed.editor.ui.components.ParamMenuRowHeight
 import app.softseed.editor.ui.components.UiRefColors
 import app.softseed.editor.ui.overlays.CropOverlay
 import app.softseed.editor.ui.overlays.SelectiveOverlay
-import app.softseed.editor.ui.theme.SsAccent
-import app.softseed.editor.ui.theme.SsAccentDim
-import app.softseed.editor.ui.theme.SsBg
-import app.softseed.editor.ui.theme.SsBgBottom
-import app.softseed.editor.ui.theme.SsBgCanvas
-import app.softseed.editor.ui.theme.SsBorder
-import app.softseed.editor.ui.theme.SsBorderActive
-import app.softseed.editor.ui.theme.SsBorderClose
-import app.softseed.editor.ui.theme.SsBorderFaint
-import app.softseed.editor.ui.theme.SsAccentSoft
-import app.softseed.editor.ui.theme.SsBorderHud
-import app.softseed.editor.ui.theme.SsBorderPill
-import app.softseed.editor.ui.theme.SsBorderSoft
-import app.softseed.editor.ui.theme.SsBorderStrong
-import app.softseed.editor.ui.theme.SsDanger
-import app.softseed.editor.ui.theme.SsDialBg
 import app.softseed.editor.ui.theme.SsDimens
-import app.softseed.editor.ui.theme.SsHudBg
-import app.softseed.editor.ui.theme.SsSelectPoint
-import app.softseed.editor.ui.theme.SsSuccess
-import app.softseed.editor.ui.theme.SsSuccessBg
-import app.softseed.editor.ui.theme.SsSurface
-import app.softseed.editor.ui.theme.SsSurfaceCard
-import app.softseed.editor.ui.theme.SsSurfaceChip
-import app.softseed.editor.ui.theme.SsSurfaceClose
-import app.softseed.editor.ui.theme.SsSurfaceIcon
-import app.softseed.editor.ui.theme.SsSurfaceRaised
-import app.softseed.editor.ui.theme.SsTintTickMajor
-import app.softseed.editor.ui.theme.SsTintTickMinor
-import app.softseed.editor.ui.theme.SsTextDisabled
-import app.softseed.editor.ui.theme.SsTextHint
-import app.softseed.editor.ui.theme.SsTextLabel
-import app.softseed.editor.ui.theme.SsTextMuted
-import app.softseed.editor.ui.theme.SsTextPrimary
-import app.softseed.editor.ui.theme.SsTextQuick
-import app.softseed.editor.ui.theme.SsTextSub
-import app.softseed.editor.ui.theme.SsTextTab
+import app.softseed.editor.ui.theme.SsTheme
 import app.softseed.editor.ui.theme.SsType
 import app.softseed.editor.ui.theme.ToolIcon
+import app.softseed.editor.ui.theme.ThemeMode
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
@@ -195,6 +161,8 @@ fun EditorScreen(
   onPickSecondImage: (() -> Unit)? = null,
   onOpenSample: (SamplePhoto) -> Unit,
   viewModel: EditorViewModel,
+  themeMode: ThemeMode = ThemeMode.SYSTEM,
+  onThemeModeChange: (ThemeMode) -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   BoxWithConstraints(modifier = modifier.fillMaxSize().background(UiRefColors.Bg)) {
@@ -277,6 +245,8 @@ fun EditorScreen(
         catalog = catalog,
         viewModel = viewModel,
         compact = compact,
+        themeMode = themeMode,
+        onThemeModeChange = onThemeModeChange,
       )
     }
   }
@@ -305,7 +275,7 @@ private fun EmptyStage(
     Row(
       modifier = Modifier
         .clip(RoundedCornerShape(SsDimens.RadiusPill))
-        .background(SsAccent)
+        .background(SsTheme.accent)
         .clickable(role = Role.Button, onClick = onOpenPhoto)
         .padding(horizontal = SsDimens.HeroPaddingH, vertical = SsDimens.HeroPaddingV),
       verticalAlignment = Alignment.CenterVertically,
@@ -314,17 +284,17 @@ private fun EmptyStage(
       Icon(
         imageVector = Icons.Outlined.Add,
         contentDescription = null,
-        tint = SsBg,
+        tint = SsTheme.accentContent,
         modifier = Modifier.size(SsDimens.HeroIconSize),
       )
-      Text(text = "Open Photo", style = SsType.HeroLabel, color = SsBg)
+      Text(text = "Open Photo", style = SsType.HeroLabel, color = SsTheme.accentContent)
     }
 
     Spacer(modifier = Modifier.height(if (compact) SsDimens.Space12 else SsDimens.Space24))
     Text(
       text = "Or test a sample photo:",
       style = SsType.SampleHeading,
-      color = SsTextMuted,
+      color = SsTheme.textMuted,
     )
     Spacer(modifier = Modifier.height(if (compact) SsDimens.Space8 else SsDimens.Space12))
 
@@ -373,15 +343,15 @@ private fun SampleCard(
     modifier = Modifier
       .width(if (compact) 118.dp else SsDimens.SampleCardWidth)
       .clip(shape)
-      .background(SsSurface)
-      .border(1.dp, SsBorder, shape)
+      .background(SsTheme.surface)
+      .border(1.dp, SsTheme.border, shape)
       .clickable(role = Role.Button, onClick = onClick),
   ) {
     Box(
       modifier = Modifier
         .fillMaxWidth()
         .height(if (compact) 62.dp else SsDimens.SampleThumbHeight)
-        .background(SsBgCanvas),
+        .background(SsTheme.bgCanvas),
       contentAlignment = Alignment.Center,
     ) {
       val bitmap = thumbnail
@@ -395,7 +365,7 @@ private fun SampleCard(
       } else {
         CircularProgressIndicator(
           modifier = Modifier.size(SsDimens.Space20),
-          color = SsAccent,
+          color = SsTheme.accent,
           strokeWidth = 2.dp,
         )
       }
@@ -403,7 +373,7 @@ private fun SampleCard(
     Text(
       text = sample.label,
       style = SsType.SampleLabel,
-      color = SsTextLabel,
+      color = SsTheme.textLabel,
       textAlign = TextAlign.Center,
       maxLines = 1,
       overflow = TextOverflow.Ellipsis,
@@ -768,7 +738,7 @@ private fun ZoomableCanvas(
     modifier = Modifier
       .size(width, height)
       .clip(RoundedCornerShape(0.dp))
-      .background(SsBgCanvas)
+      .background(SsTheme.bgCanvas)
       .then(dividerModifier)
       .then(transformModifier)
       .then(activeToolGestureModifier)
@@ -829,13 +799,13 @@ private fun ZoomableCanvas(
         )
       } else {
         Box(
-          modifier = Modifier.fillMaxSize().background(SsBgCanvas),
+          modifier = Modifier.fillMaxSize().background(SsTheme.bgCanvas),
           contentAlignment = Alignment.Center,
         ) {
           if (state.previewError == null) {
             CircularProgressIndicator(
               modifier = Modifier.size(SsDimens.Space20),
-              color = SsAccent,
+              color = SsTheme.accent,
               strokeWidth = 2.dp,
             )
           }
@@ -847,16 +817,17 @@ private fun ZoomableCanvas(
           bitmap = originalBitmap,
           contentDescription = "Original photo",
           contentScale = ContentScale.Fit,
-          modifier = Modifier.fillMaxSize().background(SsBgCanvas),
+          modifier = Modifier.fillMaxSize().background(SsTheme.bgCanvas),
         )
       }
 
       val splitX = state.splitX
       if (splitX != null) {
+        val splitAccent = SsTheme.accent
         Canvas(modifier = Modifier.fillMaxSize()) {
           val x = size.width * splitX.toFloat()
           drawLine(
-            color = SsAccent,
+            color = splitAccent,
             start = Offset(x, 0f),
             end = Offset(x, size.height),
             strokeWidth = SsDimens.SplitDividerWidth.toPx(),
@@ -868,14 +839,14 @@ private fun ZoomableCanvas(
             .offset(x = width * splitX.toFloat() - SsDimens.SplitHandleSize / 2)
             .size(SsDimens.SplitHandleSize)
             .clip(CircleShape)
-            .background(SsBg.copy(alpha = 0.72f))
-            .border(1.5.dp, SsAccent, CircleShape),
+            .background(SsTheme.bg.copy(alpha = 0.72f))
+            .border(1.5.dp, SsTheme.accent, CircleShape),
           contentAlignment = Alignment.Center,
         ) {
           Icon(
             imageVector = Icons.Outlined.DragHandle,
             contentDescription = null,
-            tint = SsAccent,
+            tint = SsTheme.accent,
             modifier = Modifier.size(SsDimens.SplitHandleIcon),
           )
         }
@@ -899,14 +870,14 @@ private fun ZoomableCanvas(
             .align(Alignment.TopCenter)
             .padding(top = 14.dp)
             .clip(RoundedCornerShape(SsDimens.RadiusPill))
-            .background(SsHudBg.copy(alpha = 0.92f))
-            .border(1.dp, SsAccent, RoundedCornerShape(SsDimens.RadiusPill))
+            .background(SsTheme.hudBg.copy(alpha = 0.92f))
+            .border(1.dp, SsTheme.accent, RoundedCornerShape(SsDimens.RadiusPill))
             .padding(horizontal = SsDimens.HudPaddingH, vertical = SsDimens.HudPaddingV),
         ) {
           Text(
             text = "Tap a neutral gray or white area",
             style = SsType.HudValue,
-            color = SsTextLabel,
+            color = SsTheme.textLabel,
           )
         }
       }
@@ -1168,6 +1139,11 @@ private fun ActiveToolOverlay(
     return
   }
 
+  val ssAccent = SsTheme.accent
+  val ssBg = SsTheme.bg
+  val ssDanger = SsTheme.danger
+  val ssSelectPoint = SsTheme.selectPoint
+  val ssBorderSoft = SsTheme.borderSoft
   Canvas(modifier = Modifier.fillMaxSize().then(overlayPointerModifier)) {
     when (toolId) {
       "lensBlur" -> {
@@ -1190,7 +1166,7 @@ private fun ActiveToolOverlay(
             LensBlurGuides.linearLines(geom).forEach { line ->
               drawLine(
                 color = if (line.dashed) {
-                  SsAccent.copy(alpha = 0.85f * guideA)
+                  ssAccent.copy(alpha = 0.85f * guideA)
                 } else {
                   Color.White.copy(alpha = 0.9f * guideA)
                 },
@@ -1208,27 +1184,27 @@ private fun ActiveToolOverlay(
               style = Stroke(width = 2f * densityD),
             )
             drawCircle(
-              color = SsAccent.copy(alpha = 0.85f * guideA),
+              color = ssAccent.copy(alpha = 0.85f * guideA),
               center = center,
               radius = geom.outerRadiusPx,
               style = Stroke(width = 1.5f * densityD, pathEffect = dash),
             )
           }
           // Center drag handle.
-          drawCircle(color = SsBg.copy(alpha = 0.55f * guideA), center = center, radius = 9f * densityD)
+          drawCircle(color = ssBg.copy(alpha = 0.55f * guideA), center = center, radius = 9f * densityD)
           drawCircle(
             color = Color.White.copy(alpha = 0.95f * guideA),
             center = center,
             radius = 8f * densityD,
             style = Stroke(width = 2f * densityD),
           )
-          drawCircle(color = SsAccent.copy(alpha = guideA), center = center, radius = 4.5f * densityD)
+          drawCircle(color = ssAccent.copy(alpha = guideA), center = center, radius = 4.5f * densityD)
           // Ring resize / linear angle handle on the +normal boundary.
           val (hx, hy) = StageInteractions.lensHandlePx(geom)
           val handle = Offset(hx, hy)
-          drawCircle(color = SsBg.copy(alpha = 0.55f * guideA), center = handle, radius = 9f * densityD)
+          drawCircle(color = ssBg.copy(alpha = 0.55f * guideA), center = handle, radius = 9f * densityD)
           drawCircle(color = Color.White.copy(alpha = 0.95f * guideA), center = handle, radius = 8f * densityD)
-          drawCircle(color = SsAccent.copy(alpha = guideA), center = handle, radius = 4.5f * densityD)
+          drawCircle(color = ssAccent.copy(alpha = guideA), center = handle, radius = 4.5f * densityD)
         }
       }
       "vignette" -> {
@@ -1237,10 +1213,10 @@ private fun ActiveToolOverlay(
         val radius = (params.num("roundness", 50.0) / 100.0 * 0.5 + 0.1).coerceIn(0.05, 0.5).toFloat()
         val center = uvToPx(cx.toDouble(), cy.toDouble())
         val rPx = radius * min(widthPx, heightPx)
-        drawCircle(color = SsAccent.copy(alpha = 0.16f), center = center, radius = rPx)
-        drawCircle(color = SsAccent, center = center, radius = rPx, style = Stroke(width = 2f * densityD))
-        drawCircle(color = SsBg.copy(alpha = 0.6f), center = center, radius = 9f * densityD)
-        drawCircle(color = SsAccent, center = center, radius = 4.5f * densityD)
+        drawCircle(color = ssAccent.copy(alpha = 0.16f), center = center, radius = rPx)
+        drawCircle(color = ssAccent, center = center, radius = rPx, style = Stroke(width = 2f * densityD))
+        drawCircle(color = ssBg.copy(alpha = 0.6f), center = center, radius = 9f * densityD)
+        drawCircle(color = ssAccent, center = center, radius = 4.5f * densityD)
       }
       "brush", "healing" -> {
         // Strokes are stored as canonical JSON maps in params; accept typed
@@ -1266,7 +1242,7 @@ private fun ActiveToolOverlay(
                 val prevPos = uvToPx(stroke.points[i - 1].x, stroke.points[i - 1].y)
                 val currPos = uvToPx(p.x, p.y)
                 drawLine(
-                  color = if (stroke.eraser) SsDanger else SsSelectPoint,
+                  color = if (stroke.eraser) ssDanger else ssSelectPoint,
                   start = prevPos,
                   end = currPos,
                   strokeWidth = (stroke.size * 100).toFloat().coerceIn(2f, 40f),
@@ -1281,12 +1257,12 @@ private fun ActiveToolOverlay(
         val y = params.num("y", 0.5).toFloat()
         val pos = uvToPx(x.toDouble(), y.toDouble())
         drawCircle(
-          color = SsAccent,
+          color = ssAccent,
           center = pos,
           radius = 8f,
         )
         drawCircle(
-          color = SsBg.copy(alpha = 0.5f),
+          color = ssBg.copy(alpha = 0.5f),
           center = pos,
           radius = 10f,
         )
@@ -1306,25 +1282,25 @@ private fun ActiveToolOverlay(
           val graphX = (widthPx - graphWidth) / 2f
           val graphY = heightPx * 0.1f
           drawLine(
-            color = SsBorderSoft,
+            color = ssBorderSoft,
             start = Offset(graphX, graphY),
             end = Offset(graphX + graphWidth, graphY),
             strokeWidth = 1f,
           )
           drawLine(
-            color = SsBorderSoft,
+            color = ssBorderSoft,
             start = Offset(graphX + graphWidth, graphY),
             end = Offset(graphX + graphWidth, graphY + graphHeight),
             strokeWidth = 1f,
           )
           drawLine(
-            color = SsBorderSoft,
+            color = ssBorderSoft,
             start = Offset(graphX + graphWidth, graphY + graphHeight),
             end = Offset(graphX, graphY + graphHeight),
             strokeWidth = 1f,
           )
           drawLine(
-            color = SsBorderSoft,
+            color = ssBorderSoft,
             start = Offset(graphX, graphY + graphHeight),
             end = Offset(graphX, graphY),
             strokeWidth = 1f,
@@ -1338,7 +1314,7 @@ private fun ActiveToolOverlay(
               val p1x = graphX + (prev.x.toFloat() * graphWidth)
               val p1y = graphY + graphHeight - (prev.y.toFloat() * graphHeight)
               drawLine(
-                color = SsAccent,
+                color = ssAccent,
                 start = Offset(p1x, p1y),
                 end = Offset(px, py),
                 strokeWidth = 2f,
@@ -1356,18 +1332,18 @@ private fun LoadingHud(modifier: Modifier = Modifier) {
   Row(
     modifier = modifier
       .clip(RoundedCornerShape(SsDimens.RadiusPill))
-      .background(SsHudBg)
-      .border(1.dp, app.softseed.editor.ui.theme.SsBorderHud, RoundedCornerShape(SsDimens.RadiusPill))
+      .background(SsTheme.hudBg)
+      .border(1.dp, app.softseed.editor.ui.theme.SsTheme.borderHud, RoundedCornerShape(SsDimens.RadiusPill))
       .padding(horizontal = SsDimens.HudPaddingH, vertical = SsDimens.HudPaddingV),
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.spacedBy(SsDimens.HudGap),
   ) {
     CircularProgressIndicator(
       modifier = Modifier.size(SsDimens.HudProgressSize),
-      color = SsAccent,
+      color = SsTheme.accent,
       strokeWidth = SsDimens.HudProgressStroke,
     )
-    Text(text = "Preparing photo...", style = SsType.HudLabel, color = SsTextLabel)
+    Text(text = "Preparing photo...", style = SsType.HudLabel, color = SsTheme.textLabel)
   }
 }
 
@@ -1380,8 +1356,8 @@ private fun ErrorHud(
   Box(
     modifier = modifier
       .clip(RoundedCornerShape(SsDimens.RadiusPill))
-      .background(SsHudBg)
-      .border(1.dp, app.softseed.editor.ui.theme.SsBorderHud, RoundedCornerShape(SsDimens.RadiusPill))
+      .background(SsTheme.hudBg)
+      .border(1.dp, app.softseed.editor.ui.theme.SsTheme.borderHud, RoundedCornerShape(SsDimens.RadiusPill))
       .clickable(onClick = onDismiss)
       .padding(horizontal = SsDimens.HudPaddingH, vertical = SsDimens.HudPaddingV),
     contentAlignment = Alignment.Center,
@@ -1389,7 +1365,7 @@ private fun ErrorHud(
     Text(
       text = message,
       style = SsType.HudLabel,
-      color = SsDanger,
+      color = SsTheme.danger,
       maxLines = 2,
       textAlign = TextAlign.Center,
     )

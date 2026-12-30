@@ -21,6 +21,7 @@ sealed interface EditorSheet {
   data object Stack : EditorSheet
   data object Export : EditorSheet
   data object SaveLook : EditorSheet
+  data object Appearance : EditorSheet
 }
 
 /** Export sheet lifecycle (wired to `ExportService` in P4.5). */

@@ -44,6 +44,7 @@ import app.softseed.editor.ui.EditorUiState
 import app.softseed.editor.ui.EditorViewModel
 import app.softseed.editor.ui.QUICK_TOOL_IDS
 import app.softseed.editor.ui.theme.ToolIcon
+import app.softseed.editor.ui.theme.SsTheme
 
 @Composable
 fun EditorBottomChrome(

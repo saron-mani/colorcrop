@@ -77,24 +77,8 @@ import app.softseed.editor.engine.model.selectivePoints
 import app.softseed.editor.engine.model.str
 import app.softseed.editor.ui.EditorUiState
 import app.softseed.editor.ui.EditorViewModel
-import app.softseed.editor.ui.theme.SsAccent
-import app.softseed.editor.ui.theme.SsAccentSoft
-import app.softseed.editor.ui.theme.SsBg
-import app.softseed.editor.ui.theme.SsBorderActive
-import app.softseed.editor.ui.theme.SsBorderClose
-import app.softseed.editor.ui.theme.SsBorderSoft
-import app.softseed.editor.ui.theme.SsDanger
-import app.softseed.editor.ui.theme.SsDialBg
 import app.softseed.editor.ui.theme.SsDimens
-import app.softseed.editor.ui.theme.SsSuccess
-import app.softseed.editor.ui.theme.SsSuccessBg
-import app.softseed.editor.ui.theme.SsSurfaceCard
-import app.softseed.editor.ui.theme.SsSurfaceChip
-import app.softseed.editor.ui.theme.SsSurfaceClose
-import app.softseed.editor.ui.theme.SsTextLabel
-import app.softseed.editor.ui.theme.SsTextMuted
-import app.softseed.editor.ui.theme.SsTextPrimary
-import app.softseed.editor.ui.theme.SsTintTickMajor
+import app.softseed.editor.ui.theme.SsTheme
 import app.softseed.editor.ui.theme.SsType
 import kotlin.math.roundToInt
 // ===========================================================================
@@ -274,6 +258,11 @@ private fun DialSlider(
         .padding(horizontal = 16.dp, vertical = 2.dp),
       contentAlignment = Alignment.Center,
     ) {
+      val ssDivider = UiRefColors.Divider
+      val ssAccent = SsTheme.accent
+      val ssTickMajor = SsTheme.tintTickMajor
+      val ssTickMinor = SsTheme.tintTickMinor
+      val ssThumb = UiRefColors.TextPrimary
       Canvas(
         modifier = Modifier
           .widthIn(max = 280.dp)
@@ -341,32 +330,32 @@ private fun DialSlider(
             if (isMajor) 13.dp.toPx() else 11.dp.toPx()
           }
           drawLine(
-            color = Color(0xFF666666).copy(alpha = if (isMajor) 1f else 0.55f),
+            color = (if (isMajor) ssTickMajor else ssTickMinor).copy(alpha = if (isMajor) 1f else 0.55f),
             start = Offset(tickX, centerY + tickStart),
             end = Offset(tickX, centerY + tickEnd),
             strokeWidth = 1.dp.toPx(),
           )
         }
         drawRoundRect(
-          color = UiRefColors.Divider,
+          color = ssDivider,
           topLeft = Offset(trackStart, centerY - trackH / 2f),
           size = Size(trackW, trackH),
           cornerRadius = CornerRadius(trackH / 2f),
         )
         drawRoundRect(
-          color = UiRefColors.Accent,
+          color = ssAccent,
           topLeft = Offset(trackStart, centerY - trackH / 2f),
           size = Size((thumbX - trackStart).coerceAtLeast(0f), trackH),
           cornerRadius = CornerRadius(trackH / 2f),
         )
         val thumbRadius = if (compact) 6.dp.toPx() else 8.dp.toPx()
         drawCircle(
-          color = Color.White,
+          color = ssThumb,
           center = Offset(thumbX, centerY),
           radius = thumbRadius,
         )
         drawCircle(
-          color = UiRefColors.Accent,
+          color = ssAccent,
           center = Offset(thumbX, centerY),
           radius = if (compact) 2.5.dp.toPx() else 3.dp.toPx(),
         )
@@ -449,15 +438,15 @@ private fun ColorBandStrips(
       Box(
         modifier = Modifier
           .clip(RoundedCornerShape(SsDimens.RadiusPill))
-          .background(if (selected) SsAccent else SsSurfaceChip)
-          .border(1.dp, if (selected) SsAccent else SsBorderSoft, RoundedCornerShape(SsDimens.RadiusPill))
+          .background(if (selected) SsTheme.accent else SsTheme.surfaceChip)
+          .border(1.dp, if (selected) SsTheme.accent else SsTheme.borderSoft, RoundedCornerShape(SsDimens.RadiusPill))
           .clickable(role = Role.Button) { viewModel.setColorBand(band) }
           .padding(horizontal = SsDimens.Space10, vertical = SsDimens.Space6),
       ) {
         Text(
           text = "$centerDeg°",
           style = SsType.BodyStrong,
-          color = if (selected) SsBg else SsTextLabel,
+          color = if (selected) SsTheme.accentContent else SsTheme.textLabel,
         )
       }
     }
@@ -474,7 +463,7 @@ private fun CropAspectStrips(
     Text(
       text = "Aspect ratio",
       style = SsType.Body,
-      color = SsTextMuted,
+      color = SsTheme.textMuted,
       modifier = Modifier.padding(horizontal = SsDimens.Space10).padding(top = SsDimens.Space8),
     )
     Row(
@@ -490,8 +479,8 @@ private fun CropAspectStrips(
           modifier = Modifier
             .height(32.dp)
             .clip(RoundedCornerShape(SsDimens.RadiusPill))
-            .background(if (isSelected) SsAccent else SsSurfaceChip)
-            .border(1.dp, if (isSelected) SsAccent else SsBorderSoft, RoundedCornerShape(SsDimens.RadiusPill))
+            .background(if (isSelected) SsTheme.accent else SsTheme.surfaceChip)
+            .border(1.dp, if (isSelected) SsTheme.accent else SsTheme.borderSoft, RoundedCornerShape(SsDimens.RadiusPill))
             .clickable(role = Role.Button) { viewModel.setCropAspect(aspect) }
             .padding(horizontal = SsDimens.Space12),
           contentAlignment = Alignment.Center,
@@ -503,7 +492,7 @@ private fun CropAspectStrips(
               else -> aspect
             },
             style = SsType.BodyStrong,
-            color = if (isSelected) SsBg else SsTextMuted,
+            color = if (isSelected) SsTheme.accentContent else SsTheme.textMuted,
             maxLines = 1,
           )
         }
@@ -529,15 +518,15 @@ private fun ColorGradeZoneStrips(
       Box(
         modifier = Modifier
           .clip(RoundedCornerShape(SsDimens.RadiusPill))
-          .background(if (selected) SsAccent else SsSurfaceChip)
-          .border(1.dp, if (selected) SsAccent else SsBorderSoft, RoundedCornerShape(SsDimens.RadiusPill))
+          .background(if (selected) SsTheme.accent else SsTheme.surfaceChip)
+          .border(1.dp, if (selected) SsTheme.accent else SsTheme.borderSoft, RoundedCornerShape(SsDimens.RadiusPill))
           .clickable(role = Role.Button) { viewModel.setColorGradeZone(zone) }
           .padding(horizontal = SsDimens.Space10, vertical = SsDimens.Space6),
       ) {
         Text(
           text = zone.replaceFirstChar { it.uppercase() },
           style = SsType.BodyStrong,
-          color = if (selected) SsBg else SsTextLabel,
+          color = if (selected) SsTheme.accentContent else SsTheme.textLabel,
         )
       }
     }
@@ -552,7 +541,7 @@ private fun CurvesStrips(
 ) {
   Column(modifier = Modifier.fillMaxWidth()) {
     // Preset chips (0..6)
-    Text(text = "Preset", style = SsType.Body, color = SsTextMuted, modifier = Modifier.padding(horizontal = SsDimens.Space10).padding(top = SsDimens.Space8))
+    Text(text = "Preset", style = SsType.Body, color = SsTheme.textMuted, modifier = Modifier.padding(horizontal = SsDimens.Space10).padding(top = SsDimens.Space8))
     Row(
       modifier = Modifier
         .fillMaxWidth()
@@ -565,15 +554,15 @@ private fun CurvesStrips(
         Box(
           modifier = Modifier
             .clip(RoundedCornerShape(SsDimens.RadiusPill))
-            .background(if (selected) SsAccent else SsSurfaceChip)
-            .border(1.dp, if (selected) SsAccent else SsBorderSoft, RoundedCornerShape(SsDimens.RadiusPill))
+            .background(if (selected) SsTheme.accent else SsTheme.surfaceChip)
+            .border(1.dp, if (selected) SsTheme.accent else SsTheme.borderSoft, RoundedCornerShape(SsDimens.RadiusPill))
             .clickable(role = Role.Button) { viewModel.setCurvesPreset(preset) }
             .padding(horizontal = SsDimens.Space10, vertical = SsDimens.Space6),
         ) {
           Text(
             text = CurvePresets.presetName(preset),
             style = SsType.BodyStrong,
-            color = if (selected) SsBg else SsTextLabel,
+            color = if (selected) SsTheme.accentContent else SsTheme.textLabel,
             maxLines = 1,
             overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
           )
@@ -593,15 +582,15 @@ private fun CurvesStrips(
         Box(
           modifier = Modifier
             .clip(RoundedCornerShape(SsDimens.RadiusPill))
-            .background(if (selected) SsAccent else SsSurfaceChip)
-            .border(1.dp, if (selected) SsAccent else SsBorderSoft, RoundedCornerShape(SsDimens.RadiusPill))
+            .background(if (selected) SsTheme.accent else SsTheme.surfaceChip)
+            .border(1.dp, if (selected) SsTheme.accent else SsTheme.borderSoft, RoundedCornerShape(SsDimens.RadiusPill))
             .clickable(role = Role.Button) { viewModel.setCurvesChannel(channel) }
             .padding(horizontal = SsDimens.Space10, vertical = SsDimens.Space6),
         ) {
           Text(
             text = channel.uppercase(),
             style = SsType.BodyStrong,
-            color = if (selected) SsBg else SsTextLabel,
+            color = if (selected) SsTheme.accentContent else SsTheme.textLabel,
           )
         }
       }
@@ -617,7 +606,7 @@ private fun FillModeStrips(
   onSelect: (String) -> Unit,
 ) {
   Column(modifier = Modifier.fillMaxWidth()) {
-    Text(text = title, style = SsType.Body, color = SsTextMuted, modifier = Modifier.padding(horizontal = SsDimens.Space10).padding(top = SsDimens.Space8))
+    Text(text = title, style = SsType.Body, color = SsTheme.textMuted, modifier = Modifier.padding(horizontal = SsDimens.Space10).padding(top = SsDimens.Space8))
     Row(
       modifier = Modifier
         .fillMaxWidth()
@@ -630,15 +619,15 @@ private fun FillModeStrips(
         Box(
           modifier = Modifier
             .clip(RoundedCornerShape(SsDimens.RadiusPill))
-            .background(if (isSelected) SsAccent else SsSurfaceChip)
-            .border(1.dp, if (isSelected) SsAccent else SsBorderSoft, RoundedCornerShape(SsDimens.RadiusPill))
+            .background(if (isSelected) SsTheme.accent else SsTheme.surfaceChip)
+            .border(1.dp, if (isSelected) SsTheme.accent else SsTheme.borderSoft, RoundedCornerShape(SsDimens.RadiusPill))
             .clickable(role = Role.Button) { onSelect(item) }
             .padding(horizontal = SsDimens.Space10, vertical = SsDimens.Space6),
         ) {
           Text(
             text = item.replaceFirstChar { it.uppercase() },
             style = SsType.BodyStrong,
-            color = if (isSelected) SsBg else SsTextLabel,
+            color = if (isSelected) SsTheme.accentContent else SsTheme.textLabel,
           )
         }
       }
@@ -653,7 +642,7 @@ private fun BrushStrips(
   params: app.softseed.editor.engine.model.JsonMap,
 ) {
   Column(modifier = Modifier.fillMaxWidth()) {
-    Text(text = "Mode", style = SsType.Body, color = SsTextMuted, modifier = Modifier.padding(horizontal = SsDimens.Space10).padding(top = SsDimens.Space8))
+    Text(text = "Mode", style = SsType.Body, color = SsTheme.textMuted, modifier = Modifier.padding(horizontal = SsDimens.Space10).padding(top = SsDimens.Space8))
     Row(
       modifier = Modifier
         .fillMaxWidth()
@@ -665,15 +654,15 @@ private fun BrushStrips(
         Box(
           modifier = Modifier
             .clip(RoundedCornerShape(SsDimens.RadiusPill))
-            .background(if (selected) SsAccent else SsSurfaceChip)
-            .border(1.dp, if (selected) SsAccent else SsBorderSoft, RoundedCornerShape(SsDimens.RadiusPill))
+            .background(if (selected) SsTheme.accent else SsTheme.surfaceChip)
+            .border(1.dp, if (selected) SsTheme.accent else SsTheme.borderSoft, RoundedCornerShape(SsDimens.RadiusPill))
             .clickable(role = Role.Button) { viewModel.setBrushMode(mode) }
             .padding(horizontal = SsDimens.Space10, vertical = SsDimens.Space6),
         ) {
           Text(
             text = mode.replaceFirstChar { it.uppercase() },
             style = SsType.BodyStrong,
-            color = if (selected) SsBg else SsTextLabel,
+            color = if (selected) SsTheme.accentContent else SsTheme.textLabel,
           )
         }
       }
@@ -689,30 +678,30 @@ private fun BrushStrips(
       Box(
         modifier = Modifier
           .clip(RoundedCornerShape(SsDimens.RadiusPill))
-          .background(if (eraser) SsAccent else SsSurfaceChip)
-          .border(1.dp, if (eraser) SsAccent else SsBorderSoft, RoundedCornerShape(SsDimens.RadiusPill))
+          .background(if (eraser) SsTheme.accent else SsTheme.surfaceChip)
+          .border(1.dp, if (eraser) SsTheme.accent else SsTheme.borderSoft, RoundedCornerShape(SsDimens.RadiusPill))
           .clickable(role = Role.Button) { viewModel.toggleBrushEraser() }
           .padding(horizontal = SsDimens.Space10, vertical = SsDimens.Space6),
       ) {
         Text(
           text = "Eraser",
           style = SsType.BodyStrong,
-          color = if (eraser) SsBg else SsTextLabel,
+          color = if (eraser) SsTheme.accentContent else SsTheme.textLabel,
         )
       }
       val showMask = params.bool("showMask")
       Box(
         modifier = Modifier
           .clip(RoundedCornerShape(SsDimens.RadiusPill))
-          .background(if (showMask) SsAccent else SsSurfaceChip)
-          .border(1.dp, if (showMask) SsAccent else SsBorderSoft, RoundedCornerShape(SsDimens.RadiusPill))
+          .background(if (showMask) SsTheme.accent else SsTheme.surfaceChip)
+          .border(1.dp, if (showMask) SsTheme.accent else SsTheme.borderSoft, RoundedCornerShape(SsDimens.RadiusPill))
           .clickable(role = Role.Button) { viewModel.toggleBrushShowMask() }
           .padding(horizontal = SsDimens.Space10, vertical = SsDimens.Space6),
       ) {
         Text(
           text = "Show Mask",
           style = SsType.BodyStrong,
-          color = if (showMask) SsBg else SsTextLabel,
+          color = if (showMask) SsTheme.accentContent else SsTheme.textLabel,
         )
       }
     }
@@ -736,29 +725,29 @@ private fun HealingStrips(
       Box(
         modifier = Modifier
           .clip(RoundedCornerShape(SsDimens.RadiusPill))
-          .background(SsSurfaceChip)
-          .border(1.dp, SsBorderSoft, RoundedCornerShape(SsDimens.RadiusPill))
+          .background(SsTheme.surfaceChip)
+          .border(1.dp, SsTheme.borderSoft, RoundedCornerShape(SsDimens.RadiusPill))
           .clickable(role = Role.Button, enabled = strokeCount > 0, onClick = { viewModel.healingUndoLastStroke() })
           .padding(horizontal = SsDimens.Space10, vertical = SsDimens.Space6),
       ) {
         Text(
           text = "Undo stroke ($strokeCount)",
           style = SsType.BodyStrong,
-          color = if (strokeCount > 0) SsTextLabel else SsTextMuted,
+          color = if (strokeCount > 0) SsTheme.textLabel else SsTheme.textMuted,
         )
       }
       Box(
         modifier = Modifier
           .clip(RoundedCornerShape(SsDimens.RadiusPill))
-          .background(SsSurfaceClose)
-          .border(1.dp, SsBorderClose, RoundedCornerShape(SsDimens.RadiusPill))
+          .background(SsTheme.surfaceClose)
+          .border(1.dp, SsTheme.borderClose, RoundedCornerShape(SsDimens.RadiusPill))
           .clickable(role = Role.Button, enabled = strokeCount > 0, onClick = { viewModel.healingClearStrokes() })
           .padding(horizontal = SsDimens.Space10, vertical = SsDimens.Space6),
       ) {
         Text(
           text = "Clear",
           style = SsType.BodyStrong,
-          color = if (strokeCount > 0) SsDanger else SsTextMuted,
+          color = if (strokeCount > 0) SsTheme.danger else SsTheme.textMuted,
         )
       }
     }
@@ -772,7 +761,7 @@ private fun TextStrips(
   params: app.softseed.editor.engine.model.JsonMap,
 ) {
   Column(modifier = Modifier.fillMaxWidth()) {
-    Text(text = "Font", style = SsType.Body, color = SsTextMuted, modifier = Modifier.padding(horizontal = SsDimens.Space10).padding(top = SsDimens.Space8))
+    Text(text = "Font", style = SsType.Body, color = SsTheme.textMuted, modifier = Modifier.padding(horizontal = SsDimens.Space10).padding(top = SsDimens.Space8))
     Row(
       modifier = Modifier
         .fillMaxWidth()
@@ -785,15 +774,15 @@ private fun TextStrips(
         Box(
           modifier = Modifier
             .clip(RoundedCornerShape(SsDimens.RadiusPill))
-            .background(if (selected) SsAccent else SsSurfaceChip)
-            .border(1.dp, if (selected) SsAccent else SsBorderSoft, RoundedCornerShape(SsDimens.RadiusPill))
+            .background(if (selected) SsTheme.accent else SsTheme.surfaceChip)
+            .border(1.dp, if (selected) SsTheme.accent else SsTheme.borderSoft, RoundedCornerShape(SsDimens.RadiusPill))
             .clickable(role = Role.Button) { viewModel.setTextParam("font", font) }
             .padding(horizontal = SsDimens.Space10, vertical = SsDimens.Space6),
         ) {
           Text(
             text = font,
             style = SsType.BodyStrong,
-            color = if (selected) SsBg else SsTextLabel,
+            color = if (selected) SsTheme.accentContent else SsTheme.textLabel,
             maxLines = 1,
             overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
           )
@@ -812,15 +801,15 @@ private fun TextStrips(
         Box(
           modifier = Modifier
             .clip(RoundedCornerShape(SsDimens.RadiusPill))
-            .background(if (selected) SsAccent else SsSurfaceChip)
-            .border(1.dp, if (selected) SsAccent else SsBorderSoft, RoundedCornerShape(SsDimens.RadiusPill))
+            .background(if (selected) SsTheme.accent else SsTheme.surfaceChip)
+            .border(1.dp, if (selected) SsTheme.accent else SsTheme.borderSoft, RoundedCornerShape(SsDimens.RadiusPill))
             .clickable(role = Role.Button) { viewModel.setTextParam("style", style.toDouble()) }
             .padding(horizontal = SsDimens.Space10, vertical = SsDimens.Space6),
         ) {
           Text(
             text = "Style $style",
             style = SsType.BodyStrong,
-            color = if (selected) SsBg else SsTextLabel,
+            color = if (selected) SsTheme.accentContent else SsTheme.textLabel,
           )
         }
       }
@@ -837,7 +826,7 @@ private fun DoubleExposureStrips(
 ) {
   Column(modifier = Modifier.fillMaxWidth()) {
     // Blend mode chips
-    Text(text = "Blend mode", style = SsType.Body, color = SsTextMuted, modifier = Modifier.padding(horizontal = SsDimens.Space10).padding(top = SsDimens.Space8))
+    Text(text = "Blend mode", style = SsType.Body, color = SsTheme.textMuted, modifier = Modifier.padding(horizontal = SsDimens.Space10).padding(top = SsDimens.Space8))
     Row(
       modifier = Modifier
         .fillMaxWidth()
@@ -849,15 +838,15 @@ private fun DoubleExposureStrips(
         Box(
           modifier = Modifier
             .clip(RoundedCornerShape(SsDimens.RadiusPill))
-            .background(if (selected) SsAccent else SsSurfaceChip)
-            .border(1.dp, if (selected) SsAccent else SsBorderSoft, RoundedCornerShape(SsDimens.RadiusPill))
+            .background(if (selected) SsTheme.accent else SsTheme.surfaceChip)
+            .border(1.dp, if (selected) SsTheme.accent else SsTheme.borderSoft, RoundedCornerShape(SsDimens.RadiusPill))
             .clickable(role = Role.Button) { viewModel.setBlendMode(mode) }
             .padding(horizontal = SsDimens.Space10, vertical = SsDimens.Space6),
         ) {
           Text(
             text = mode.replaceFirstChar { it.uppercase() },
             style = SsType.BodyStrong,
-            color = if (selected) SsBg else SsTextLabel,
+            color = if (selected) SsTheme.accentContent else SsTheme.textLabel,
           )
         }
       }
@@ -873,15 +862,15 @@ private fun DoubleExposureStrips(
       Box(
         modifier = Modifier
           .clip(RoundedCornerShape(SsDimens.RadiusPill))
-          .background(SsSurfaceChip)
-          .border(1.dp, SsBorderSoft, RoundedCornerShape(SsDimens.RadiusPill))
+          .background(SsTheme.surfaceChip)
+          .border(1.dp, SsTheme.borderSoft, RoundedCornerShape(SsDimens.RadiusPill))
           .clickable(role = Role.Button, enabled = onPickSecondImage != null, onClick = { onPickSecondImage?.invoke() })
           .padding(horizontal = SsDimens.Space10, vertical = SsDimens.Space6),
       ) {
         Text(
           text = if (state.secondImageRef != null) "Second image: set" else "Pick second image",
           style = SsType.BodyStrong,
-          color = if (state.secondImageRef != null) SsSuccess else SsTextLabel,
+          color = if (state.secondImageRef != null) SsTheme.success else SsTheme.textLabel,
         )
       }
     }
@@ -968,8 +957,8 @@ fun ActiveToolDock(
           ActionCircleButton(
             icon = Icons.Outlined.Rotate90DegreesCw,
             contentDescription = "Rotate 90°",
-            background = SsSurfaceCard,
-            tint = SsTextPrimary,
+            background = SsTheme.surfaceCard,
+            tint = SsTheme.textPrimary,
             size = SsDimens.CenterPill,
             iconSize = SsDimens.CenterPillIconSize,
             onClick = viewModel::rotateCrop90,
@@ -978,8 +967,8 @@ fun ActiveToolDock(
           ActionCircleButton(
             icon = Icons.Outlined.Flip,
             contentDescription = if (flipH) "Flip horizontal (on)" else "Flip horizontal",
-            background = if (flipH) SsAccent else SsSurfaceCard,
-            tint = if (flipH) SsBg else SsTextPrimary,
+            background = if (flipH) SsTheme.accent else SsTheme.surfaceCard,
+            tint = if (flipH) SsTheme.accentContent else SsTheme.textPrimary,
             size = SsDimens.CenterPill,
             iconSize = SsDimens.CenterPillIconSize,
             onClick = { viewModel.flipCrop(horizontal = true, vertical = false) },
@@ -988,8 +977,8 @@ fun ActiveToolDock(
           ActionCircleButton(
             icon = Icons.Outlined.Flip,
             contentDescription = if (flipV) "Flip vertical (on)" else "Flip vertical",
-            background = if (flipV) SsAccent else SsSurfaceCard,
-            tint = if (flipV) SsBg else SsTextPrimary,
+            background = if (flipV) SsTheme.accent else SsTheme.surfaceCard,
+            tint = if (flipV) SsTheme.accentContent else SsTheme.textPrimary,
             size = SsDimens.CenterPill,
             iconSize = SsDimens.CenterPillIconSize,
             iconRotation = 90f,
@@ -998,8 +987,8 @@ fun ActiveToolDock(
           ActionCircleButton(
             icon = Icons.Outlined.SwapHoriz,
             contentDescription = "Swap aspect ratio",
-            background = SsSurfaceCard,
-            tint = SsTextPrimary,
+            background = SsTheme.surfaceCard,
+            tint = SsTheme.textPrimary,
             size = SsDimens.CenterPill,
             iconSize = SsDimens.CenterPillIconSize,
             onClick = viewModel::swapCropRatio,
@@ -1007,8 +996,8 @@ fun ActiveToolDock(
           ActionCircleButton(
             icon = Icons.Outlined.Refresh,
             contentDescription = "Reset tool",
-            background = SsSurfaceCard,
-            tint = SsTextPrimary,
+            background = SsTheme.surfaceCard,
+            tint = SsTheme.textPrimary,
             size = SsDimens.CenterPill,
             iconSize = SsDimens.CenterPillIconSize,
             onClick = viewModel::resetActiveTool,
@@ -1019,8 +1008,8 @@ fun ActiveToolDock(
           ActionCircleButton(
             icon = Icons.Outlined.Add,
             contentDescription = "Add point",
-            background = if (addMode) SsAccent else SsSuccessBg,
-            tint = if (addMode) SsBg else SsSuccess,
+            background = if (addMode) SsTheme.accent else SsTheme.successBg,
+            tint = if (addMode) SsTheme.accentContent else SsTheme.success,
             size = SsDimens.CenterPill,
             iconSize = SsDimens.CenterPillIconSize,
             onClick = { viewModel.setSelectiveAddMode(true) },
@@ -1029,8 +1018,8 @@ fun ActiveToolDock(
           ActionCircleButton(
             icon = if (pointsVisible) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
             contentDescription = if (pointsVisible) "Hide points" else "Show points",
-            background = SsSurfaceCard,
-            tint = SsTextPrimary,
+            background = SsTheme.surfaceCard,
+            tint = SsTheme.textPrimary,
             size = SsDimens.CenterPill,
             iconSize = SsDimens.CenterPillIconSize,
             onClick = viewModel::toggleSelectivePoints,
@@ -1039,8 +1028,8 @@ fun ActiveToolDock(
           ActionCircleButton(
             icon = Icons.Outlined.BlurOn,
             contentDescription = if (maskOn) "Hide mask" else "Show mask",
-            background = if (maskOn) SsAccent else SsSurfaceCard,
-            tint = if (maskOn) SsBg else SsTextPrimary,
+            background = if (maskOn) SsTheme.accent else SsTheme.surfaceCard,
+            tint = if (maskOn) SsTheme.accentContent else SsTheme.textPrimary,
             size = SsDimens.CenterPill,
             iconSize = SsDimens.CenterPillIconSize,
             onClick = viewModel::toggleSelectiveMask,
@@ -1048,8 +1037,8 @@ fun ActiveToolDock(
           ActionCircleButton(
             icon = Icons.Outlined.Refresh,
             contentDescription = "Reset tool",
-            background = SsSurfaceCard,
-            tint = SsTextPrimary,
+            background = SsTheme.surfaceCard,
+            tint = SsTheme.textPrimary,
             size = SsDimens.CenterPill,
             iconSize = SsDimens.CenterPillIconSize,
             onClick = viewModel::resetActiveTool,
@@ -1058,8 +1047,8 @@ fun ActiveToolDock(
           ActionCircleButton(
             icon = Icons.Outlined.KeyboardArrowUp,
             contentDescription = "Parameter list",
-            background = SsSurfaceCard,
-            tint = SsTextPrimary,
+            background = SsTheme.surfaceCard,
+            tint = SsTheme.textPrimary,
             size = SsDimens.CenterPill,
             iconSize = SsDimens.CenterPillIconSize,
             onClick = viewModel::toggleParamMenu,
@@ -1068,8 +1057,8 @@ fun ActiveToolDock(
             ActionCircleButton(
               icon = Icons.Outlined.AutoAwesome,
               contentDescription = "Auto white balance",
-              background = SsSurfaceCard,
-              tint = SsTextPrimary,
+              background = SsTheme.surfaceCard,
+              tint = SsTheme.textPrimary,
               size = SsDimens.CenterPill,
               iconSize = SsDimens.CenterPillIconSize,
               onClick = viewModel::autoWhiteBalanceActiveTool,
@@ -1077,8 +1066,8 @@ fun ActiveToolDock(
             ActionCircleButton(
               icon = Icons.Outlined.Colorize,
               contentDescription = if (state.eyedropperActive) "Cancel eyedropper" else "Pick neutral color",
-              background = if (state.eyedropperActive) SsAccent else SsSurfaceCard,
-              tint = if (state.eyedropperActive) SsBg else SsTextPrimary,
+              background = if (state.eyedropperActive) SsTheme.accent else SsTheme.surfaceCard,
+              tint = if (state.eyedropperActive) SsTheme.accentContent else SsTheme.textPrimary,
               size = SsDimens.CenterPill,
               iconSize = SsDimens.CenterPillIconSize,
               onClick = viewModel::toggleWhiteBalancePickMode,
@@ -1089,8 +1078,8 @@ fun ActiveToolDock(
               ActionCircleButton(
                 icon = Icons.Outlined.AutoAwesome,
                 contentDescription = "Auto enhance",
-                background = SsSurfaceCard,
-                tint = SsTextPrimary,
+                background = SsTheme.surfaceCard,
+                tint = SsTheme.textPrimary,
                 size = SsDimens.CenterPill,
                 iconSize = SsDimens.CenterPillIconSize,
                 onClick = viewModel::autoWandActiveTool,
@@ -1100,8 +1089,8 @@ fun ActiveToolDock(
           ActionCircleButton(
             icon = Icons.Outlined.Refresh,
             contentDescription = "Reset tool",
-            background = SsSurfaceCard,
-            tint = SsTextPrimary,
+            background = SsTheme.surfaceCard,
+            tint = SsTheme.textPrimary,
             size = SsDimens.CenterPill,
             iconSize = SsDimens.CenterPillIconSize,
             onClick = viewModel::resetActiveTool,

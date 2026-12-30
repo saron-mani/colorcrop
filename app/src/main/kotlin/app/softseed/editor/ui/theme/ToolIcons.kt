@@ -1,5 +1,7 @@
 package app.softseed.editor.ui.theme
 
+import app.softseed.editor.ui.theme.SsTheme
+
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Adjust
@@ -98,7 +100,7 @@ fun ToolIcon(
   toolId: String,
   modifier: Modifier = Modifier,
   size: Dp = SsDimens.ToolIconSize,
-  tint: Color = SsTextPrimary,
+  tint: Color = SsTheme.textPrimary,
   contentDescription: String? = null,
 ) {
   Icon(

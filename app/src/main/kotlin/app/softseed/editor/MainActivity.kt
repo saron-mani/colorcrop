@@ -12,13 +12,16 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -26,7 +29,9 @@ import app.softseed.editor.engine.io.SharedImageImporter
 import app.softseed.editor.ui.EditorScreen
 import app.softseed.editor.ui.EditorViewModel
 import app.softseed.editor.ui.theme.SoftseedTheme
-import app.softseed.editor.ui.theme.SsBg
+import app.softseed.editor.ui.theme.SsTheme
+import app.softseed.editor.ui.theme.ThemeMode
+import app.softseed.editor.ui.theme.ThemePreferences
 
 class MainActivity : ComponentActivity() {
   /** Incoming ACTION_SEND / ACTION_EDIT image URI, handled once by Compose. */
@@ -34,14 +39,29 @@ class MainActivity : ComponentActivity() {
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
-    // Dark-only app: transparent system bars, light icons drawn over the black canvas.
-    enableEdgeToEdge(
-      statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
-      navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
-    )
     handleIncomingIntent(intent)
     setContent {
-      SoftseedTheme {
+      val appContext = applicationContext
+      var themeMode by remember { mutableStateOf(ThemePreferences.load(appContext)) }
+      val dark = themeMode.isDark(isSystemInDarkTheme())
+      // System bar icons follow the resolved theme: light icons on dark chrome,
+      // dark icons on light chrome, transparent bars over the app background.
+      DisposableEffect(dark) {
+        enableEdgeToEdge(
+          statusBarStyle = if (dark) {
+            SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+          } else {
+            SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
+          },
+          navigationBarStyle = if (dark) {
+            SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+          } else {
+            SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
+          },
+        )
+        onDispose {}
+      }
+      SoftseedTheme(dark = dark) {
         val factory = remember { EditorViewModel.Factory(applicationContext) }
         val viewModel: EditorViewModel = viewModel(factory = factory)
         val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -75,7 +95,7 @@ class MainActivity : ComponentActivity() {
         Box(
           modifier = Modifier
             .fillMaxSize()
-            .background(SsBg)
+            .background(SsTheme.bg)
             .safeDrawingPadding(),
         ) {
           EditorScreen(
@@ -93,6 +113,11 @@ class MainActivity : ComponentActivity() {
             },
             onOpenSample = viewModel::loadSample,
             viewModel = viewModel,
+            themeMode = themeMode,
+            onThemeModeChange = { mode: ThemeMode ->
+              themeMode = mode
+              ThemePreferences.save(appContext, mode)
+            },
           )
         }
       }

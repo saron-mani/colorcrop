@@ -1,5 +1,7 @@
 package app.softseed.editor.ui.overlays
 
+import app.softseed.editor.ui.theme.SsTheme
+
 import android.graphics.Bitmap
 import android.graphics.Paint
 import android.graphics.Typeface
@@ -49,15 +51,6 @@ import app.softseed.editor.engine.model.intOr
 import app.softseed.editor.engine.model.selectivePoints
 import app.softseed.editor.ui.EditorViewModel
 import app.softseed.editor.ui.StageInteractions
-import app.softseed.editor.ui.theme.SsAccent
-import app.softseed.editor.ui.theme.SsBg
-import app.softseed.editor.ui.theme.SsBorderPill
-import app.softseed.editor.ui.theme.SsDanger
-import app.softseed.editor.ui.theme.SsLoupeBg
-import app.softseed.editor.ui.theme.SsLoupeCross
-import app.softseed.editor.ui.theme.SsMenuBg
-import app.softseed.editor.ui.theme.SsPointBg
-import app.softseed.editor.ui.theme.SsTextPrimary
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
@@ -119,6 +112,11 @@ fun SelectiveOverlay(
   }
 
   Box(modifier = modifier) {
+    val ssAccent = SsTheme.accent
+    val ssBg = SsTheme.bg
+    val ssPointBg = SsTheme.pointBg
+    val ssLoupeBg = SsTheme.loupeBg
+    val ssLoupeCross = SsTheme.loupeCross
     Canvas(
       modifier = Modifier
         .fillMaxSize()
@@ -329,9 +327,9 @@ fun SelectiveOverlay(
             val rPx = radiusNorm * min(size.width, size.height)
             val guideVisible = showMask || liveRadius != null || liveLoupeUv != null
             if (guideVisible) {
-              drawCircle(color = SsAccent.copy(alpha = 0.16f), center = pos, radius = rPx)
+              drawCircle(color = ssAccent.copy(alpha = 0.16f), center = pos, radius = rPx)
               drawCircle(
-                color = SsAccent,
+                color = ssAccent,
                 center = pos,
                 radius = rPx,
                 style = Stroke(width = 2f * d),
@@ -339,19 +337,19 @@ fun SelectiveOverlay(
               // Right-edge radius handle.
               val handleX = (pos.x + rPx).coerceIn(0.03f * size.width, 0.97f * size.width)
               val handle = Offset(handleX, pos.y)
-              drawCircle(color = SsBg.copy(alpha = 0.6f), center = handle, radius = 9f * d)
+              drawCircle(color = ssBg.copy(alpha = 0.6f), center = handle, radius = 9f * d)
               drawCircle(color = Color.White, center = handle, radius = 8f * d)
-              drawCircle(color = SsAccent, center = handle, radius = 3.5f * d)
+              drawCircle(color = ssAccent, center = handle, radius = 3.5f * d)
             }
           }
           val badgeR = 12f * d
-          drawCircle(color = SsBg.copy(alpha = 0.75f), center = pos, radius = badgeR + 2f * d)
+          drawCircle(color = ssBg.copy(alpha = 0.75f), center = pos, radius = badgeR + 2f * d)
           drawCircle(
-            color = if (isActive) SsAccent else SsPointBg,
+            color = if (isActive) ssAccent else ssPointBg,
             center = pos,
             radius = badgeR,
           )
-          badgePaint.color = (if (isActive) SsBg else SsTextPrimary).toArgb()
+          badgePaint.color = (if (isActive) ssBg else Color.White).toArgb()
           val label = StageInteractions.selectiveBadgeLabel(isActive, index, activeParamKey)
           drawContext.canvas.nativeCanvas.drawText(
             label,
@@ -375,7 +373,7 @@ fun SelectiveOverlay(
           anchorX.coerceIn(minCenter, maxX),
           (anchorY - StageInteractions.SELECTIVE_LOUPE_OFFSET_DP * d).coerceIn(minCenter, maxY),
         )
-        drawCircle(color = SsLoupeBg.copy(alpha = 0.92f), center = loupePos, radius = loupeRadius)
+        drawCircle(color = ssLoupeBg.copy(alpha = 0.92f), center = loupePos, radius = loupeRadius)
         if (sourceImage != null) {
           val imgW = sourceImage.width
           val imgH = sourceImage.height
@@ -414,19 +412,19 @@ fun SelectiveOverlay(
           }
         }
         drawCircle(
-          color = SsAccent,
+          color = ssAccent,
           center = loupePos,
           radius = loupeRadius,
           style = Stroke(width = 2f * d),
         )
         drawLine(
-          color = SsLoupeCross,
+          color = ssLoupeCross,
           start = Offset(loupePos.x - loupeRadius * 0.35f, loupePos.y),
           end = Offset(loupePos.x + loupeRadius * 0.35f, loupePos.y),
           strokeWidth = 1.5f * d,
         )
         drawLine(
-          color = SsLoupeCross,
+          color = ssLoupeCross,
           start = Offset(loupePos.x, loupePos.y - loupeRadius * 0.35f),
           end = Offset(loupePos.x, loupePos.y + loupeRadius * 0.35f),
           strokeWidth = 1.5f * d,
@@ -447,13 +445,13 @@ fun SelectiveOverlay(
           modifier = Modifier
             .offset { IntOffset(pillX.roundToInt(), pillY.roundToInt()) }
             .clip(pillShape)
-            .background(SsMenuBg)
-            .border(1.dp, SsBorderPill, pillShape),
+            .background(SsTheme.menuBg)
+            .border(1.dp, SsTheme.borderPill, pillShape),
           verticalAlignment = Alignment.CenterVertically,
         ) {
           Text(
             text = "Reset",
-            color = SsTextPrimary,
+            color = SsTheme.textPrimary,
             fontSize = 12.sp,
             modifier = Modifier
               .clickable(role = Role.Button) {
@@ -466,11 +464,11 @@ fun SelectiveOverlay(
             modifier = Modifier
               .width(1.dp)
               .height(20.dp)
-              .background(SsBorderPill),
+              .background(SsTheme.borderPill),
           )
           Text(
             text = "Delete",
-            color = SsDanger,
+            color = SsTheme.danger,
             fontSize = 12.sp,
             modifier = Modifier
               .clickable(role = Role.Button) {

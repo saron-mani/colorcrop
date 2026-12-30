@@ -72,34 +72,9 @@ import app.softseed.editor.engine.model.EditLayer
 import app.softseed.editor.engine.model.ToolCatalog
 import app.softseed.editor.engine.model.ToolSpec
 import app.softseed.editor.ui.components.UiRefColors
-import app.softseed.editor.ui.theme.SsAccent
-import app.softseed.editor.ui.theme.SsAccentDim
-import app.softseed.editor.ui.theme.SsBg
-import app.softseed.editor.ui.theme.SsBorder
-import app.softseed.editor.ui.theme.SsBorderChip
-import app.softseed.editor.ui.theme.SsBorderSoft
-import app.softseed.editor.ui.theme.SsDanger
 import app.softseed.editor.ui.theme.SsDimens
-import app.softseed.editor.ui.theme.SsScrimDialog
-import app.softseed.editor.ui.theme.SsScrimExport
-import app.softseed.editor.ui.theme.SsBorderClose
-import app.softseed.editor.ui.theme.SsScrimTools
-import app.softseed.editor.ui.theme.SsSuccess
-import app.softseed.editor.ui.theme.SsSuccessBg
-import app.softseed.editor.ui.theme.SsSurface
-import app.softseed.editor.ui.theme.SsSurfaceClose
-import app.softseed.editor.ui.theme.SsSurfaceCard
-import app.softseed.editor.ui.theme.SsSurfaceChip
-import app.softseed.editor.ui.theme.SsSurfaceIcon
-import app.softseed.editor.ui.theme.SsSurfaceInput
-import app.softseed.editor.ui.theme.SsSurfacePrompt
-import app.softseed.editor.ui.theme.SsSurfacePromptInput
-import app.softseed.editor.ui.theme.SsSurfaceRaised
-import app.softseed.editor.ui.theme.SsTextLabel
-import app.softseed.editor.ui.theme.SsTextMuted
-import app.softseed.editor.ui.theme.SsTextPrimary
-import app.softseed.editor.ui.theme.SsTextSub
-import app.softseed.editor.ui.theme.SsTextTabAlt
+import app.softseed.editor.ui.theme.SsTheme
+import app.softseed.editor.ui.theme.ThemeMode
 import app.softseed.editor.ui.theme.SsType
 import app.softseed.editor.ui.theme.ToolIcon
 
@@ -109,12 +84,14 @@ fun SheetOverlay(
   catalog: ToolCatalog,
   viewModel: EditorViewModel,
   compact: Boolean = false,
+  themeMode: ThemeMode = ThemeMode.SYSTEM,
+  onThemeModeChange: (ThemeMode) -> Unit = {},
 ) {
   val sheet = state.sheet ?: return
   val scrim = when (sheet) {
-    EditorSheet.Tools, EditorSheet.Stack -> SsScrimTools
-    EditorSheet.Export -> SsScrimExport
-    EditorSheet.SaveLook -> SsScrimDialog
+    EditorSheet.Tools, EditorSheet.Stack -> SsTheme.scrimTools
+    EditorSheet.Export -> SsTheme.scrimExport
+    EditorSheet.SaveLook, EditorSheet.Appearance -> SsTheme.scrimDialog
   }
   val isDialog = sheet == EditorSheet.SaveLook
   val scrimInteraction = remember { MutableInteractionSource() }
@@ -134,6 +111,12 @@ fun SheetOverlay(
       EditorSheet.Stack -> StackSheet(state, viewModel, compact)
       EditorSheet.Export -> ExportSheet(state, viewModel, compact)
       EditorSheet.SaveLook -> SaveLookDialog(state, viewModel)
+      EditorSheet.Appearance -> AppearanceSheet(
+        themeMode = themeMode,
+        onThemeModeChange = onThemeModeChange,
+        onClose = viewModel::closeSheet,
+        compact = compact,
+      )
     }
   }
 }
@@ -364,7 +347,7 @@ private fun StackSheet(
         Text(
           text = "Original photo — no layers yet",
           style = SsType.Body,
-          color = SsTextMuted,
+          color = SsTheme.textMuted,
         )
       }
     } else {
@@ -436,7 +419,7 @@ private fun StackSheet(
             clipboard.setPrimaryClip(clip)
             pasteFeedback = "Stack copied to clipboard"
           },
-          tint = SsAccent,
+          tint = SsTheme.accent,
         )
         StackIconButton(
           icon = Icons.Outlined.ContentPaste,
@@ -448,18 +431,18 @@ private fun StackSheet(
             val ok = if (text.isNullOrBlank()) false else viewModel.pasteStack(text)
             pasteFeedback = if (ok) "Stack pasted" else "Invalid stack JSON"
           },
-          tint = SsAccent,
+          tint = SsTheme.accent,
         )
         val pill = RoundedCornerShape(SsDimens.RadiusPill)
         Box(
           modifier = Modifier
             .clip(pill)
-            .background(SsAccentDim)
-            .border(1.dp, SsAccent, pill)
+            .background(SsTheme.accentDim)
+            .border(1.dp, SsTheme.accent, pill)
             .clickable(role = Role.Button) { viewModel.openSaveLookDialog() }
             .padding(horizontal = SsDimens.Space16, vertical = SsDimens.Space10),
         ) {
-          Text(text = "Save as Look", style = SsType.BodyStrong, color = SsAccent)
+          Text(text = "Save as Look", style = SsType.BodyStrong, color = SsTheme.accent)
         }
       }
     }
@@ -473,14 +456,14 @@ private fun StackSheet(
         Box(
           modifier = Modifier
             .clip(RoundedCornerShape(SsDimens.RadiusPill))
-            .background(if (msg == "Stack pasted") SsSuccessBg else SsSurfaceClose)
-            .border(1.dp, if (msg == "Stack pasted") SsSuccess else SsBorderClose, RoundedCornerShape(SsDimens.RadiusPill))
+            .background(if (msg == "Stack pasted") SsTheme.successBg else SsTheme.surfaceClose)
+            .border(1.dp, if (msg == "Stack pasted") SsTheme.success else SsTheme.borderClose, RoundedCornerShape(SsDimens.RadiusPill))
             .padding(horizontal = SsDimens.Space12, vertical = SsDimens.Space6),
         ) {
           Text(
             text = msg,
             style = SsType.BodyStrong,
-            color = if (msg == "Stack pasted") SsSuccess else SsDanger,
+            color = if (msg == "Stack pasted") SsTheme.success else SsTheme.danger,
           )
         }
       }
@@ -502,8 +485,8 @@ private fun StackLayerRow(
     modifier = Modifier
       .fillMaxWidth()
       .clip(shape)
-      .background(SsSurfaceIcon)
-      .border(1.dp, SsBorderSoft, shape)
+      .background(SsTheme.surfaceIcon)
+      .border(1.dp, SsTheme.borderSoft, shape)
       .padding(horizontal = SsDimens.Space12, vertical = SsDimens.Space10),
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.spacedBy(SsDimens.Space4),
@@ -511,27 +494,27 @@ private fun StackLayerRow(
     ToolIcon(
       toolId = layer.tool,
       size = SsDimens.LayersIconSize,
-      tint = if (layer.enabled) SsTextPrimary else SsTextMuted,
+      tint = if (layer.enabled) SsTheme.textPrimary else SsTheme.textMuted,
     )
     Column(modifier = Modifier.weight(1f).padding(start = SsDimens.Space4)) {
       Text(
         text = name,
         style = SsType.BodyStrong,
-        color = if (layer.enabled) SsTextPrimary else SsTextMuted,
+        color = if (layer.enabled) SsTheme.textPrimary else SsTheme.textMuted,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
       )
       Text(
         text = "Layer $layerNumber",
         style = SsType.QuickLabel,
-        color = SsTextSub,
+        color = SsTheme.textSub,
       )
     }
     StackIconButton(
       icon = Icons.Outlined.RemoveRedEye,
       contentDescription = if (layer.enabled) "Disable layer" else "Enable layer",
       enabled = true,
-      tint = if (layer.enabled) SsTextPrimary else SsTextMuted,
+      tint = if (layer.enabled) SsTheme.textPrimary else SsTheme.textMuted,
       onClick = onToggle,
     )
     StackIconButton(
@@ -544,7 +527,7 @@ private fun StackLayerRow(
       icon = Icons.Outlined.Delete,
       contentDescription = "Delete layer",
       enabled = true,
-      tint = SsDanger,
+      tint = SsTheme.danger,
       onClick = onDelete,
     )
   }
@@ -556,7 +539,7 @@ private fun StackIconButton(
   contentDescription: String,
   enabled: Boolean,
   onClick: () -> Unit,
-  tint: Color = SsTextLabel,
+  tint: Color = SsTheme.textLabel,
 ) {
   Box(
     modifier = Modifier
@@ -568,7 +551,7 @@ private fun StackIconButton(
     Icon(
       imageVector = icon,
       contentDescription = contentDescription,
-      tint = if (enabled) tint else SsTextSub,
+      tint = if (enabled) tint else SsTheme.textSub,
       modifier = Modifier.size(18.dp),
     )
   }
@@ -612,7 +595,7 @@ private fun ExportSheet(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(SsDimens.Space8),
       ) {
-        Text(text = "Quality", style = SsType.Body, color = SsTextMuted)
+        Text(text = "Quality", style = SsType.Body, color = SsTheme.textMuted)
         ExportFormat.QUALITIES.forEach { quality ->
           ExportChip(
             label = quality.toString(),
@@ -626,7 +609,7 @@ private fun ExportSheet(
       Text(
         text = "PNG is lossless (quality is ignored)",
         style = SsType.SampleHeading,
-        color = SsTextSub,
+        color = SsTheme.textSub,
         modifier = Modifier.padding(horizontal = SsDimens.SheetFilterPaddingH, vertical = SsDimens.Space6),
       )
     }
@@ -642,21 +625,21 @@ private fun ExportSheet(
       ) {
         CircularProgressIndicator(
           modifier = Modifier.size(SsDimens.HudProgressSize),
-          color = SsAccent,
+          color = SsTheme.accent,
           strokeWidth = SsDimens.HudProgressStroke,
         )
-        Text(text = export.message, style = SsType.Body, color = SsTextLabel)
+        Text(text = export.message, style = SsType.Body, color = SsTheme.textLabel)
       }
       is ExportUiState.Success -> Text(
         text = export.message,
         style = SsType.BodyStrong,
-        color = SsSuccess,
+        color = SsTheme.success,
         modifier = Modifier.padding(horizontal = SsDimens.SheetFilterPaddingH, vertical = SsDimens.Space8),
       )
       is ExportUiState.Error -> Text(
         text = export.message,
         style = SsType.BodyStrong,
-        color = SsDanger,
+        color = SsTheme.danger,
         modifier = Modifier.padding(horizontal = SsDimens.SheetFilterPaddingH, vertical = SsDimens.Space8),
       )
     }
@@ -696,8 +679,8 @@ private fun ExportChip(
   Box(
     modifier = Modifier
       .clip(shape)
-      .background(if (selected) SsAccent else SsSurfaceChip)
-      .border(1.dp, if (selected) SsAccent else SsBorderSoft, shape)
+      .background(if (selected) SsTheme.accent else SsTheme.surfaceChip)
+      .border(1.dp, if (selected) SsTheme.accent else SsTheme.borderSoft, shape)
       .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
       .padding(horizontal = SsDimens.Space14, vertical = SsDimens.Space6),
   ) {
@@ -705,9 +688,9 @@ private fun ExportChip(
       text = label,
       style = SsType.BodyStrong,
       color = when {
-        !enabled -> SsTextSub
-        selected -> SsBg
-        else -> SsTextLabel
+        !enabled -> SsTheme.textSub
+        selected -> SsTheme.accentContent
+        else -> SsTheme.textLabel
       },
     )
   }
@@ -727,8 +710,8 @@ private fun ExportActionRow(
       .fillMaxWidth()
       .padding(horizontal = SsDimens.SheetFilterPaddingH, vertical = SsDimens.Space4)
       .clip(shape)
-      .background(SsSurfaceCard)
-      .border(1.dp, SsBorderSoft, shape)
+      .background(SsTheme.surfaceCard)
+      .border(1.dp, SsTheme.borderSoft, shape)
       .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
       .padding(horizontal = SsDimens.Space12, vertical = SsDimens.Space10),
     verticalAlignment = Alignment.CenterVertically,
@@ -738,13 +721,13 @@ private fun ExportActionRow(
       modifier = Modifier
         .size(SsDimens.ExportIconCircle)
         .clip(CircleShape)
-        .background(SsAccentDim),
+        .background(SsTheme.accentDim),
       contentAlignment = Alignment.Center,
     ) {
       Icon(
         imageVector = icon,
         contentDescription = null,
-        tint = if (enabled) SsAccent else SsTextSub,
+        tint = if (enabled) SsTheme.accent else SsTheme.textSub,
         modifier = Modifier.size(20.dp),
       )
     }
@@ -752,10 +735,69 @@ private fun ExportActionRow(
       Text(
         text = title,
         style = SsType.BodyStrong,
-        color = if (enabled) SsTextPrimary else SsTextMuted,
+        color = if (enabled) SsTheme.textPrimary else SsTheme.textMuted,
       )
-      Text(text = subtitle, style = SsType.SampleHeading, color = SsTextSub)
+      Text(text = subtitle, style = SsType.SampleHeading, color = SsTheme.textSub)
     }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Appearance sheet (System / Light / Dark)
+// ---------------------------------------------------------------------------
+
+@Composable
+private fun AppearanceSheet(
+  themeMode: ThemeMode,
+  onThemeModeChange: (ThemeMode) -> Unit,
+  onClose: () -> Unit,
+  compact: Boolean = false,
+) {
+  BottomSheet(compact = compact) {
+    SheetHeader(title = "Appearance", onClose = onClose, compact = compact)
+    Text(
+      text = "Theme",
+      style = SsType.Body,
+      color = SsTheme.textMuted,
+      modifier = Modifier.padding(horizontal = SsDimens.SheetFilterPaddingH, vertical = SsDimens.Space4),
+    )
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = SsDimens.SheetFilterPaddingH, vertical = SsDimens.Space4),
+      horizontalArrangement = Arrangement.spacedBy(SsDimens.Space8),
+    ) {
+      ThemeMode.entries.forEach { mode ->
+        ThemeChip(
+          label = mode.label,
+          selected = themeMode == mode,
+          onClick = { onThemeModeChange(mode) },
+        )
+      }
+    }
+  }
+}
+
+@Composable
+private fun ThemeChip(
+  label: String,
+  selected: Boolean,
+  onClick: () -> Unit,
+) {
+  val shape = RoundedCornerShape(SsDimens.RadiusPill)
+  Box(
+    modifier = Modifier
+      .clip(shape)
+      .background(if (selected) SsTheme.accent else SsTheme.surfaceChip)
+      .border(1.dp, if (selected) SsTheme.accent else SsTheme.borderSoft, shape)
+      .clickable(role = Role.Button, onClick = onClick)
+      .padding(horizontal = SsDimens.Space16, vertical = SsDimens.Space8),
+  ) {
+    Text(
+      text = label,
+      style = SsType.BodyStrong,
+      color = if (selected) SsTheme.accentContent else SsTheme.textLabel,
+    )
   }
 }
 
@@ -775,25 +817,25 @@ private fun SaveLookDialog(
       .fillMaxWidth()
       .padding(horizontal = SsDimens.Space24)
       .clip(shape)
-      .background(SsSurfacePrompt)
-      .border(1.dp, SsBorderSoft, shape)
+      .background(SsTheme.surfacePrompt)
+      .border(1.dp, SsTheme.borderSoft, shape)
       .consumeSheetClicks()
       .padding(SsDimens.Space18),
   ) {
-    Text(text = "Save Custom Look", style = SsType.DialogTitle, color = SsTextPrimary)
+    Text(text = "Save Custom Look", style = SsType.DialogTitle, color = SsTheme.textPrimary)
     Spacer(modifier = Modifier.height(SsDimens.Space12))
     val inputShape = RoundedCornerShape(SsDimens.Radius8)
     BasicTextField(
       value = name,
       onValueChange = { name = it },
       singleLine = true,
-      textStyle = SsType.DialogInput.copy(color = SsTextPrimary),
-      cursorBrush = SolidColor(SsAccent),
+      textStyle = SsType.DialogInput.copy(color = SsTheme.textPrimary),
+      cursorBrush = SolidColor(SsTheme.accent),
       modifier = Modifier
         .fillMaxWidth()
         .clip(inputShape)
-        .background(SsSurfacePromptInput)
-        .border(1.dp, SsBorderChip, inputShape)
+        .background(SsTheme.surfacePromptInput)
+        .border(1.dp, SsTheme.borderChip, inputShape)
         .padding(horizontal = SsDimens.Space12, vertical = SsDimens.Space10),
     )
     Spacer(modifier = Modifier.height(SsDimens.Space16))
@@ -805,7 +847,7 @@ private fun SaveLookDialog(
       Text(
         text = "Cancel",
         style = SsType.DialogAction,
-        color = SsTextMuted,
+        color = SsTheme.textMuted,
         modifier = Modifier
           .clip(RoundedCornerShape(SsDimens.Radius8))
           .clickable(role = Role.Button, onClick = viewModel::closeSheet)
@@ -815,7 +857,7 @@ private fun SaveLookDialog(
       Text(
         text = "Save",
         style = SsType.DialogActionStrong,
-        color = SsAccent,
+        color = SsTheme.accent,
         modifier = Modifier
           .clip(RoundedCornerShape(SsDimens.Radius8))
           .clickable(role = Role.Button) {

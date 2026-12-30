@@ -1,5 +1,7 @@
 package app.softseed.editor.ui.components
 
+import app.softseed.editor.ui.theme.SsTheme
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -24,6 +26,7 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Compare
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Layers
+import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.RemoveRedEye
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -44,22 +47,21 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.softseed.editor.ui.EditorUiState
 import app.softseed.editor.ui.EditorViewModel
-import app.softseed.editor.ui.theme.SsAccent
 
 /** Exact surfaces/typography measured in UI_REF_SPEC.md (reference 360x800 dp). */
 internal object UiRefColors {
-  val Bg = Color(0xFF131313)
-  val Panel = Color(0xFF1A1A1A)
-  val PanelRaised = Color(0xFF222222)
-  val RowSelected = Color(0xFF2A2A2A)
-  val Divider = Color(0xFF333333)
-  val TextPrimary = Color(0xFFFFFFFF)
-  val Text = Color(0xFFE0E0E0)
-  val TextSecondary = Color(0xFF9E9E9E)
-  val InactiveTab = Color(0xFF9E9E9E).copy(alpha = 0.60f)
-  val IconInactive = Color(0xFFFFFFFF).copy(alpha = 0.87f)
-  val Disabled = Color(0xFF5A5A5A)
-  val Accent = SsAccent
+  val Bg: Color @Composable get() = SsTheme.bg
+  val Panel: Color @Composable get() = SsTheme.panel
+  val PanelRaised: Color @Composable get() = SsTheme.panelRaised
+  val RowSelected: Color @Composable get() = SsTheme.rowSelected
+  val Divider: Color @Composable get() = SsTheme.divider
+  val TextPrimary: Color @Composable get() = SsTheme.textPrimary
+  val Text: Color @Composable get() = SsTheme.text
+  val TextSecondary: Color @Composable get() = SsTheme.textSecondary
+  val InactiveTab: Color @Composable get() = SsTheme.inactiveTab
+  val IconInactive: Color @Composable get() = SsTheme.iconInactive
+  val Disabled: Color @Composable get() = SsTheme.textDisabledSoft
+  val Accent: Color @Composable get() = SsTheme.accent
 }
 
 @Composable
@@ -101,21 +103,31 @@ fun EditorTopBar(
         horizontalArrangement = Arrangement.End,
       ) {
         TopBarAction(
+          icon = Icons.Outlined.Palette,
+          contentDescription = "Appearance",
+          enabled = true,
+          onClick = viewModel::openAppearanceSheet,
+          compact = compact,
+        )
+        TopBarAction(
           icon = Icons.AutoMirrored.Outlined.Undo,
           contentDescription = "Undo",
           enabled = hasPhoto && state.canUndo,
           onClick = viewModel::undo,
+          compact = compact,
         )
         LayersButton(
           count = if (hasPhoto) state.layers.size else 0,
           enabled = hasPhoto,
           onClick = viewModel::openStackSheet,
+          compact = compact,
         )
         TopBarAction(
           icon = Icons.AutoMirrored.Outlined.Redo,
           contentDescription = "Redo",
           enabled = hasPhoto && state.canRedo,
           onClick = viewModel::redo,
+          compact = compact,
         )
         TopBarAction(
           icon = Icons.Outlined.Compare,
@@ -123,6 +135,7 @@ fun EditorTopBar(
           enabled = hasPhoto,
           active = state.splitCompareEnabled,
           onClick = viewModel::toggleSplitCompare,
+          compact = compact,
         )
         HoldIconButton(
           icon = Icons.Outlined.RemoveRedEye,
@@ -131,6 +144,7 @@ fun EditorTopBar(
           active = state.isComparingOriginal,
           onStart = { viewModel.setCompareOriginal(true) },
           onEnd = { viewModel.setCompareOriginal(false) },
+          compact = compact,
         )
       }
     } else {
@@ -184,6 +198,7 @@ private fun TopBarAction(
   enabled: Boolean,
   onClick: () -> Unit,
   active: Boolean = false,
+  compact: Boolean = false,
 ) {
   val tint = when {
     !enabled -> UiRefColors.Disabled
@@ -192,7 +207,7 @@ private fun TopBarAction(
   }
   Box(
     modifier = Modifier
-      .size(48.dp)
+      .size(if (compact) 40.dp else 48.dp)
       .clip(RoundedCornerShape(12.dp))
       .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
     contentAlignment = Alignment.Center,
@@ -201,7 +216,7 @@ private fun TopBarAction(
       imageVector = icon,
       contentDescription = contentDescription,
       tint = tint,
-      modifier = Modifier.size(24.dp),
+      modifier = Modifier.size(if (compact) 22.dp else 24.dp),
     )
   }
 }
@@ -214,6 +229,7 @@ private fun HoldIconButton(
   active: Boolean,
   onStart: () -> Unit,
   onEnd: () -> Unit,
+  compact: Boolean = false,
 ) {
   val tint = when {
     !enabled -> UiRefColors.Disabled
@@ -246,7 +262,7 @@ private fun HoldIconButton(
   }
   Box(
     modifier = Modifier
-      .size(48.dp)
+      .size(if (compact) 40.dp else 48.dp)
       .clip(RoundedCornerShape(12.dp))
       .then(holdModifier),
     contentAlignment = Alignment.Center,
@@ -255,7 +271,7 @@ private fun HoldIconButton(
       imageVector = icon,
       contentDescription = contentDescription,
       tint = tint,
-      modifier = Modifier.size(24.dp),
+      modifier = Modifier.size(if (compact) 22.dp else 24.dp),
     )
   }
 }
@@ -265,10 +281,11 @@ private fun LayersButton(
   count: Int,
   enabled: Boolean,
   onClick: () -> Unit,
+  compact: Boolean = false,
 ) {
   Box(
     modifier = Modifier
-      .size(48.dp)
+      .size(if (compact) 40.dp else 48.dp)
       .clip(RoundedCornerShape(12.dp))
       .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
     contentAlignment = Alignment.Center,
@@ -277,7 +294,7 @@ private fun LayersButton(
       imageVector = Icons.Outlined.Layers,
       contentDescription = "Layers",
       tint = if (enabled) UiRefColors.IconInactive else UiRefColors.Disabled,
-      modifier = Modifier.size(24.dp),
+      modifier = Modifier.size(if (compact) 22.dp else 24.dp),
     )
     if (count > 0) {
       Box(
@@ -293,7 +310,7 @@ private fun LayersButton(
         Text(
           text = count.toString(),
           style = TextStyle(fontSize = 10.sp, fontWeight = FontWeight.Bold),
-          color = UiRefColors.Bg,
+          color = SsTheme.accentContent,
         )
       }
     }
