@@ -688,6 +688,14 @@
           "default": 0
         },
         {
+          "id": "structure",
+          "label": "Structure",
+          "min": -100,
+          "max": 100,
+          "step": 1,
+          "default": 0
+        },
+        {
           "id": "saturation",
           "label": "Saturation",
           "min": -100,
@@ -696,8 +704,16 @@
           "default": 0
         },
         {
-          "id": "structure",
-          "label": "Structure",
+          "id": "temperature",
+          "label": "Temperature",
+          "min": -100,
+          "max": 100,
+          "step": 1,
+          "default": 0
+        },
+        {
+          "id": "tint",
+          "label": "Tint",
           "min": -100,
           "max": 100,
           "step": 1,

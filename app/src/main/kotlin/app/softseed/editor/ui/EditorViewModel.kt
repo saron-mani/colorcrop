@@ -269,6 +269,7 @@ class EditorViewModel(
         eyedropperActive = false,
         loupePosition = null,
         showSelectiveMask = false,
+        showSelectivePoints = true,
         selectiveAddMode = true,
         bottomTab = BottomTab.STYLES,
         splitCompareEnabled = false,
@@ -345,6 +346,7 @@ class EditorViewModel(
         eyedropperActive = false,
         loupePosition = null,
         showSelectiveMask = false,
+        showSelectivePoints = true,
         edit = s.edit.openTool(spec.id, spec.createDefaultParams(), editingIndex = null),
       )
     }
@@ -363,6 +365,7 @@ class EditorViewModel(
         eyedropperActive = false,
         loupePosition = null,
         showSelectiveMask = false,
+        showSelectivePoints = true,
         edit = s.edit.reopenLayer(index),
       )
     }
@@ -440,6 +443,7 @@ class EditorViewModel(
         eyedropperActive = false,
         loupePosition = null,
         showSelectiveMask = false,
+        showSelectivePoints = true,
         selectiveAddMode = true,
         edit = s.edit.resetActiveTool(defaults),
       )
@@ -456,6 +460,7 @@ class EditorViewModel(
         eyedropperActive = false,
         loupePosition = null,
         showSelectiveMask = false,
+        showSelectivePoints = true,
         edit = s.edit.cancelActiveTool(),
       )
     }
@@ -471,6 +476,7 @@ class EditorViewModel(
         eyedropperActive = false,
         loupePosition = null,
         showSelectiveMask = false,
+        showSelectivePoints = true,
         edit = s.edit.applyActiveTool(),
       )
     }
@@ -516,11 +522,13 @@ class EditorViewModel(
     val state = _uiState.value
     val draft = state.edit.activeTool ?: return
     val spec = catalog.tool(draft.tool) ?: return
-    val params = spec.params
-    if (params.isEmpty()) return
-    val next = ((state.activeParamIndex + steps) % params.size + params.size) % params.size
+    val indices = paramMenuIndices(draft.tool)
+    if (indices.isEmpty()) return
+    val currentPos = indices.indexOf(state.activeParamIndex).let { if (it < 0) 0 else it }
+    val nextPos = ((currentPos + steps) % indices.size + indices.size) % indices.size
+    val next = indices[nextPos]
     updateState { it.copy(activeParamIndex = next, showParamMenu = true) }
-    val param = params[next]
+    val param = spec.params[next]
     val current = activeParamValue(param, draft)
     showHud("${param.label}  ${current.toInt()}")
   }
@@ -1031,11 +1039,72 @@ class EditorViewModel(
     }
   }
 
-  /** Shows/hides the red mask overlay while dragging. */
+  /** Shows/hides the red mask overlay while dragging or when toggled on. */
   fun toggleSelectiveMask() {
     val state = _uiState.value
     if (state.edit.activeTool?.tool != "selective") return
     setSelectiveMaskVisible(!state.showSelectiveMask)
+  }
+
+  /** Shows/hides all selective point badges and guides on the stage. */
+  fun toggleSelectivePoints() {
+    val state = _uiState.value
+    if (state.edit.activeTool?.tool != "selective") return
+    setSelectivePointsVisible(!state.showSelectivePoints)
+  }
+
+  /** Toggles the stage points visibility flag. */
+  fun setSelectivePointsVisible(visible: Boolean) {
+    val state = _uiState.value
+    if (state.edit.activeTool?.tool != "selective") return
+    if (state.showSelectivePoints == visible) return
+    updateState { it.copy(showSelectivePoints = visible) }
+  }
+
+  /**
+   * Parameter indices shown in the floating parameter menu. Selective hides the
+   * six per-point adjustments there — radius is driven by pinch/handle instead.
+   */
+  fun paramMenuIndices(toolId: String): List<Int> {
+    val params = catalog.tool(toolId)?.params ?: return emptyList()
+    return if (toolId == "selective") {
+      params.indices.filter { params[it].id != "radius" }
+    } else {
+      params.indices.toList()
+    }
+  }
+
+  /** Resets one selective point's six adjustments and radius to defaults. */
+  fun resetSelectivePoint(index: Int) {
+    val state = _uiState.value
+    val draft = state.edit.activeTool ?: return
+    if (draft.tool != "selective") return
+    val points = draft.params.selectivePoints()
+    val point = points.getOrNull(index) ?: return
+    val reset = point.copy(
+      radius = 0.28,
+      brightness = 0.0,
+      contrast = 0.0,
+      saturation = 0.0,
+      structure = 0.0,
+      temperature = 0.0,
+      tint = 0.0,
+    )
+    val next = points.toMutableList().apply { this[index] = reset }
+    val patch = linkedMapOf<String, Any?>(
+      "points" to next.toList(),
+      "showMask" to false,
+    )
+    val activeIndex = draft.params["activePoint"]?.let { (it as? Number)?.toInt() } ?: 0
+    if (activeIndex == index) patch.putAll(StageInteractions.selectiveTopLevelPatch(reset))
+    updateState(render = true) { s ->
+      if (s.edit.activeTool?.tool != "selective") return@updateState s
+      s.copy(
+        loupePosition = null,
+        showSelectiveMask = false,
+        edit = s.edit.updateDraftParams(patch),
+      )
+    }
   }
 
   /** Writes the shader's `showMask` flag and the UI mask state together. */
@@ -1083,6 +1152,8 @@ class EditorViewModel(
       "contrast" to 0.0,
       "saturation" to 0.0,
       "structure" to 0.0,
+      "temperature" to 0.0,
+      "tint" to 0.0,
       "radius" to 28.0,
     )
     updateState(render = true) { s ->
@@ -1181,6 +1252,15 @@ class EditorViewModel(
     }
   }
 
+  /** Two-finger pinch from a captured start raw radius; clamps to 5..80 and shows mask. */
+  fun pinchActiveSelectiveRadius(startRaw: Double, startDistPx: Float, distPx: Float) {
+    val state = _uiState.value
+    val draft = state.edit.activeTool ?: return
+    if (draft.tool != "selective") return
+    val raw = StageInteractions.pinchSelectiveRadius(startRaw, startDistPx, distPx)
+    setActiveSelectiveRadius(raw)
+  }
+
   /** Resizes the active selective point's radius (raw 5..80) while dragging its handle. */
   fun setActiveSelectiveRadius(raw: Double) {
     val state = _uiState.value
@@ -1228,6 +1308,18 @@ class EditorViewModel(
     )
     if (next.isNotEmpty()) {
       patch.putAll(StageInteractions.selectiveTopLevelPatch(next[newActive]))
+    } else {
+      patch.putAll(
+        linkedMapOf(
+          "brightness" to 0.0,
+          "contrast" to 0.0,
+          "saturation" to 0.0,
+          "structure" to 0.0,
+          "temperature" to 0.0,
+          "tint" to 0.0,
+          "radius" to 28.0,
+        ),
+      )
     }
     updateState(render = true) { s ->
       s.copy(
@@ -1728,7 +1820,7 @@ class EditorViewModel(
 
   companion object {
     private val SELECTIVE_POINT_KEYS = setOf(
-      "brightness", "contrast", "saturation", "structure", "radius",
+      "brightness", "contrast", "saturation", "structure", "temperature", "tint", "radius",
     )
 
     private fun defaultRenderDispatcher(): CoroutineDispatcher =

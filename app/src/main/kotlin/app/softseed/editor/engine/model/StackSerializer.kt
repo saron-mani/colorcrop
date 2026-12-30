@@ -35,9 +35,10 @@ object StackSerializer {
                 val tool = obj.optString("tool", "")
                 if (tool.isEmpty()) return null
                 val paramsObj = if (obj.has("params") && !obj.isNull("params")) obj.optJSONObject("params") else null
-                val params = JsonSupport.deepCopyMap(
+                val rawParams = JsonSupport.deepCopyMap(
                     paramsObj?.let { JsonSupport.normalizeMap(it) } ?: emptyMap(),
                 )
+                val params = if (tool == "selective") normalizeSelectiveParams(rawParams) else rawParams
                 val maskObj = if (obj.has("mask") && !obj.isNull("mask")) obj.optJSONObject("mask") else null
                 val mask = maskObj?.let { maskFromMap(JsonSupport.normalizeMap(it)) }
                 val enabledVal = if (obj.has("enabled") && !obj.isNull("enabled")) {
@@ -59,6 +60,23 @@ object StackSerializer {
         } catch (_: Exception) {
             null
         }
+    }
+
+    /**
+     * Backward-compatible selective params: stacks written before temperature/tint
+     * existed get 0 defaults for both per-point fields (and the top-level mirror).
+     */
+    private fun normalizeSelectiveParams(params: JsonMap): JsonMap {
+        val out = LinkedHashMap<String, Any?>(params)
+        if (!out.containsKey("temperature")) out["temperature"] = 0.0
+        if (!out.containsKey("tint")) out["tint"] = 0.0
+        val points = params["points"] as? List<*>
+        if (points != null) {
+            out["points"] = points.map { item ->
+                selectivePointFromAny(item)?.toJsonMap() ?: item
+            }
+        }
+        return out
     }
 
     fun layerToMap(layer: EditLayer, stripRasters: Boolean): LinkedHashMap<String, Any?> {

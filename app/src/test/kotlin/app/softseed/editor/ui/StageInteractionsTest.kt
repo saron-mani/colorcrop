@@ -153,6 +153,10 @@ class StageInteractionsTest {
     assertEquals(40.0, sat.saturation, 0.0)
     val structure = StageInteractions.withSelectiveParam(samplePoint, "structure", -12.0)
     assertEquals(-12.0, structure.structure, 0.0)
+    val temperature = StageInteractions.withSelectiveParam(samplePoint, "temperature", 130.0)
+    assertEquals(100.0, temperature.temperature, 0.0)
+    val tint = StageInteractions.withSelectiveParam(samplePoint, "tint", -45.0)
+    assertEquals(-45.0, tint.tint, 0.0)
     // Radius accepts raw 5..80 (normalized to 0.05..0.8).
     val radius = StageInteractions.withSelectiveParam(samplePoint, "radius", 50.0)
     assertEquals(0.5, radius.radius, 1e-9)
@@ -168,12 +172,16 @@ class StageInteractionsTest {
       contrast = -34.0,
       saturation = 56.0,
       structure = -78.0,
+      temperature = 23.0,
+      tint = -19.0,
       radius = 0.45,
     )
     assertEquals(12.0, StageInteractions.selectiveParamValue(edited, "brightness", 0.0), 0.0)
     assertEquals(-34.0, StageInteractions.selectiveParamValue(edited, "contrast", 0.0), 0.0)
     assertEquals(56.0, StageInteractions.selectiveParamValue(edited, "saturation", 0.0), 0.0)
     assertEquals(-78.0, StageInteractions.selectiveParamValue(edited, "structure", 0.0), 0.0)
+    assertEquals(23.0, StageInteractions.selectiveParamValue(edited, "temperature", 0.0), 0.0)
+    assertEquals(-19.0, StageInteractions.selectiveParamValue(edited, "tint", 0.0), 0.0)
     assertEquals(45.0, StageInteractions.selectiveParamValue(edited, "radius", 0.0), 1e-9)
     assertEquals(7.5, StageInteractions.selectiveParamValue(edited, "unknown", 7.5), 0.0)
 
@@ -182,7 +190,32 @@ class StageInteractionsTest {
     assertEquals(-34.0, patch["contrast"] as Double, 0.0)
     assertEquals(56.0, patch["saturation"] as Double, 0.0)
     assertEquals(-78.0, patch["structure"] as Double, 0.0)
+    assertEquals(23.0, patch["temperature"] as Double, 0.0)
+    assertEquals(-19.0, patch["tint"] as Double, 0.0)
     assertEquals(45.0, patch["radius"] as Double, 1e-9)
+  }
+
+  @Test
+  fun selectivePinchRadius_scalesFromStartAndClampsToRange() {
+    assertEquals(40.0, StageInteractions.pinchSelectiveRadius(20.0, 100f, 200f), 1e-9)
+    assertEquals(10.0, StageInteractions.pinchSelectiveRadius(20.0, 100f, 50f), 1e-9)
+    assertEquals(80.0, StageInteractions.pinchSelectiveRadius(50.0, 100f, 400f), 1e-9)
+    assertEquals(5.0, StageInteractions.pinchSelectiveRadius(20.0, 100f, 5f), 1e-9)
+    // Degenerate start distance falls back to the clamped start value.
+    assertEquals(28.0, StageInteractions.pinchSelectiveRadius(28.0, 0f, 100f), 1e-9)
+  }
+
+  @Test
+  fun selectiveBadgeLabels_mapActiveParamAndIndex() {
+    assertEquals("B", StageInteractions.selectiveParamBadge("brightness"))
+    assertEquals("C", StageInteractions.selectiveParamBadge("contrast"))
+    assertEquals("D", StageInteractions.selectiveParamBadge("structure"))
+    assertEquals("S", StageInteractions.selectiveParamBadge("saturation"))
+    assertEquals("T", StageInteractions.selectiveParamBadge("temperature"))
+    assertEquals("Ti", StageInteractions.selectiveParamBadge("tint"))
+    assertEquals("R", StageInteractions.selectiveParamBadge("radius"))
+    assertEquals("Ti", StageInteractions.selectiveBadgeLabel(true, 3, "tint"))
+    assertEquals("2", StageInteractions.selectiveBadgeLabel(false, 1, "tint"))
   }
 
   // ---- Fix 3: lens-blur guides matching the shader ------------------------

@@ -1538,24 +1538,36 @@ class EditorViewModelTest {
     // Per-point dial edits touch only the active point and mirror top-level.
     vm.updateDraftParam("brightness", 25.0)
     vm.updateDraftParam("contrast", -15.0)
-    vm.updateDraftParam("saturation", 10.0)
     vm.updateDraftParam("structure", 5.0)
+    vm.updateDraftParam("saturation", 10.0)
+    vm.updateDraftParam("temperature", 9.0)
+    vm.updateDraftParam("tint", -7.0)
     vm.updateDraftParam("radius", 46.0)
     draft = vm.uiState.value.activeTool!!
     points = draft.params.selectivePoints()
     assertEquals(25.0, points[1].brightness, 0.0)
     assertEquals(-15.0, points[1].contrast, 0.0)
-    assertEquals(10.0, points[1].saturation, 0.0)
     assertEquals(5.0, points[1].structure, 0.0)
+    assertEquals(10.0, points[1].saturation, 0.0)
+    assertEquals(9.0, points[1].temperature, 0.0)
+    assertEquals(-7.0, points[1].tint, 0.0)
     assertEquals(0.46, points[1].radius, 1e-9)
     assertEquals(0.0, points[0].brightness, 0.0)
     assertEquals(0.0, points[0].contrast, 0.0)
+    assertEquals(0.0, points[0].temperature, 0.0)
+    assertEquals(0.0, points[0].tint, 0.0)
     assertEquals(46.0, draft.params.num("radius"), 0.0)
+    assertEquals(9.0, draft.params.num("temperature"), 0.0)
+    assertEquals(-7.0, draft.params.num("tint"), 0.0)
 
     val spec = vm.catalog.requireTool("selective")
     val brightnessSpec = spec.params.first { it.id == "brightness" }
+    val temperatureSpec = spec.params.first { it.id == "temperature" }
+    val tintSpec = spec.params.first { it.id == "tint" }
     val radiusSpec = spec.params.first { it.id == "radius" }
     assertEquals(25.0, vm.activeParamValue(brightnessSpec), 0.0)
+    assertEquals(9.0, vm.activeParamValue(temperatureSpec), 0.0)
+    assertEquals(-7.0, vm.activeParamValue(tintSpec), 0.0)
     assertEquals(46.0, vm.activeParamValue(radiusSpec), 1e-6)
 
     // showMask is mirrored into the draft params the shader binder reads.
@@ -1651,8 +1663,186 @@ class EditorViewModelTest {
     assertTrue(state.activeTool!!.params.selectivePoints().isEmpty())
     assertTrue(state.selectiveAddMode)
     assertFalse(state.showSelectiveMask)
+    assertTrue(state.showSelectivePoints)
     assertNull(state.loupePosition)
     assertFalse(state.showParamMenu)
+  }
+
+  @Test
+  fun selective_sixPointParams_autoAddAndEightPointCap() = runEditorTest { env ->
+    val vm = env.vm
+    vm.loadSample(SamplePhotos.PORTRAIT)
+    advanceUntilIdle()
+    assertTrue(vm.openTool("selective"))
+    advanceUntilIdle()
+
+    // Spec exposes the six per-point params plus radius, in badge order.
+    val spec = vm.catalog.requireTool("selective")
+    assertEquals(
+      listOf("brightness", "contrast", "structure", "saturation", "temperature", "tint", "radius"),
+      spec.params.map { it.id },
+    )
+    assertTrue(
+      spec.params.filter { it.id != "radius" }.all { it.min == -100.0 && it.max == 100.0 && it.default == 0.0 },
+    )
+    val radiusSpec = spec.params.first { it.id == "radius" }
+    assertEquals(5.0, radiusSpec.min, 0.0)
+    assertEquals(80.0, radiusSpec.max, 0.0)
+    assertEquals(28.0, radiusSpec.default, 0.0)
+
+    // The vertical menu exposes only the six adjustments, not radius.
+    assertEquals(listOf(0, 1, 2, 3, 4, 5), vm.paramMenuIndices("selective"))
+    assertEquals(
+      vm.catalog.requireTool("tuneImage").params.indices.toList(),
+      vm.paramMenuIndices("tuneImage"),
+    )
+
+    // First tap auto-adds Point 1 and exits add mode.
+    assertTrue(vm.uiState.value.selectiveAddMode)
+    vm.addSelectivePoint(0.2f, 0.3f)
+    advanceUntilIdle()
+    assertFalse(vm.uiState.value.selectiveAddMode)
+    assertFalse(vm.uiState.value.activeTool!!.params.bool("addMode"))
+    assertEquals(1, vm.uiState.value.activeTool!!.params.selectivePoints().size)
+
+    // Adding seven more reaches the cap of 8; the ninth is ignored.
+    for (i in 2..9) {
+      vm.addSelectivePoint(0.1f * i, 0.1f * i)
+    }
+    advanceUntilIdle()
+    assertEquals(8, vm.uiState.value.activeTool!!.params.selectivePoints().size)
+
+    // Each point owns six adjustments + radius independently.
+    vm.beginSelectivePointDrag(0)
+    vm.updateDraftParam("brightness", 11.0)
+    vm.updateDraftParam("contrast", 22.0)
+    vm.updateDraftParam("structure", 33.0)
+    vm.updateDraftParam("saturation", 44.0)
+    vm.updateDraftParam("temperature", 55.0)
+    vm.updateDraftParam("tint", 66.0)
+    vm.setActiveSelectiveRadius(64.0)
+    advanceUntilIdle()
+    var points = vm.uiState.value.activeTool!!.params.selectivePoints()
+    assertEquals(11.0, points[0].brightness, 0.0)
+    assertEquals(22.0, points[0].contrast, 0.0)
+    assertEquals(33.0, points[0].structure, 0.0)
+    assertEquals(44.0, points[0].saturation, 0.0)
+    assertEquals(55.0, points[0].temperature, 0.0)
+    assertEquals(66.0, points[0].tint, 0.0)
+    assertEquals(0.64, points[0].radius, 1e-9)
+    assertEquals(0.0, points[7].brightness, 0.0)
+    assertEquals(0.0, points[7].temperature, 0.0)
+    assertEquals(0.0, points[7].tint, 0.0)
+    assertEquals(0.28, points[7].radius, 1e-9)
+
+    // Cycling the active param wraps across the six menu params, never radius.
+    vm.selectActiveParam(0)
+    vm.cycleActiveParam(-1)
+    advanceUntilIdle()
+    assertEquals(5, vm.uiState.value.activeParamIndex)
+    vm.cycleActiveParam(1)
+    advanceUntilIdle()
+    assertEquals(0, vm.uiState.value.activeParamIndex)
+  }
+
+  @Test
+  fun selectivePinchRadius_clampsShowsMask_andQuickResetAndVisibility() = runEditorTest { env ->
+    val vm = env.vm
+    vm.loadSample(SamplePhotos.PORTRAIT)
+    advanceUntilIdle()
+    assertTrue(vm.openTool("selective"))
+    advanceUntilIdle()
+    vm.addSelectivePoint(0.25f, 0.25f)
+    vm.addSelectivePoint(0.75f, 0.75f)
+    advanceUntilIdle()
+
+    // Pinch scales from the captured start raw radius and clamps to 5..80.
+    vm.beginSelectivePointDrag(1)
+    vm.pinchActiveSelectiveRadius(startRaw = 28.0, startDistPx = 100f, distPx = 200f)
+    advanceUntilIdle()
+    var state = vm.uiState.value
+    var points = state.activeTool!!.params.selectivePoints()
+    assertEquals(0.56, points[1].radius, 1e-9)
+    assertEquals(56.0, state.activeTool!!.params.num("radius"), 1e-6)
+    assertTrue(state.showSelectiveMask)
+    assertTrue(state.activeTool!!.params.bool("showMask"))
+
+    vm.pinchActiveSelectiveRadius(28.0, 100f, 5000f)
+    assertEquals(0.8, vm.uiState.value.activeTool!!.params.selectivePoints()[1].radius, 1e-9)
+    vm.pinchActiveSelectiveRadius(28.0, 100f, 1f)
+    assertEquals(0.05, vm.uiState.value.activeTool!!.params.selectivePoints()[1].radius, 1e-9)
+
+    // Release hides the auto-shown mask and loupe.
+    vm.endSelectiveDrag()
+    advanceUntilIdle()
+    state = vm.uiState.value
+    assertFalse(state.showSelectiveMask)
+    assertFalse(state.activeTool!!.params.bool("showMask"))
+    assertNull(state.loupePosition)
+
+    // Edit point 1, then quick-reset only that point to defaults.
+    vm.beginSelectivePointDrag(1)
+    vm.updateDraftParam("brightness", 40.0)
+    vm.updateDraftParam("contrast", -30.0)
+    vm.updateDraftParam("structure", 20.0)
+    vm.updateDraftParam("saturation", -10.0)
+    vm.updateDraftParam("temperature", 15.0)
+    vm.updateDraftParam("tint", -25.0)
+    vm.setActiveSelectiveRadius(70.0)
+    advanceUntilIdle()
+    vm.resetSelectivePoint(1)
+    advanceUntilIdle()
+    state = vm.uiState.value
+    points = state.activeTool!!.params.selectivePoints()
+    assertEquals(0.25, points[0].x, 1e-6)
+    assertEquals(0.28, points[1].radius, 1e-9)
+    assertEquals(0.0, points[1].brightness, 0.0)
+    assertEquals(0.0, points[1].contrast, 0.0)
+    assertEquals(0.0, points[1].structure, 0.0)
+    assertEquals(0.0, points[1].saturation, 0.0)
+    assertEquals(0.0, points[1].temperature, 0.0)
+    assertEquals(0.0, points[1].tint, 0.0)
+    assertEquals(0.0, state.activeTool!!.params.num("brightness"), 0.0)
+    assertEquals(0.0, state.activeTool!!.params.num("temperature"), 0.0)
+    assertEquals(0.0, state.activeTool!!.params.num("tint"), 0.0)
+    assertEquals(28.0, state.activeTool!!.params.num("radius"), 1e-6)
+    assertFalse(state.showSelectiveMask)
+    assertNull(state.loupePosition)
+
+    // Resetting an absent index is a safe no-op.
+    vm.resetSelectivePoint(99)
+
+    // Hide/show points toggle is independent of the mask toggle.
+    assertTrue(vm.uiState.value.showSelectivePoints)
+    vm.toggleSelectivePoints()
+    advanceUntilIdle()
+    assertFalse(vm.uiState.value.showSelectivePoints)
+    vm.toggleSelectivePoints()
+    advanceUntilIdle()
+    assertTrue(vm.uiState.value.showSelectivePoints)
+    vm.setSelectivePointsVisible(false)
+    assertFalse(vm.uiState.value.showSelectivePoints)
+    vm.toggleSelectiveMask()
+    advanceUntilIdle()
+    assertTrue(vm.uiState.value.showSelectiveMask)
+    assertFalse(vm.uiState.value.showSelectivePoints)
+    vm.toggleSelectiveMask()
+    advanceUntilIdle()
+    assertFalse(vm.uiState.value.showSelectiveMask)
+
+    // Deleting every point resets the top-level mirrors, including temp/tint.
+    vm.beginSelectivePointDrag(0)
+    vm.updateDraftParam("temperature", 33.0)
+    vm.updateDraftParam("tint", -44.0)
+    vm.deleteSelectivePoint(0)
+    vm.deleteSelectivePoint(0)
+    advanceUntilIdle()
+    state = vm.uiState.value
+    assertTrue(state.activeTool!!.params.selectivePoints().isEmpty())
+    assertEquals(0.0, state.activeTool!!.params.num("temperature"), 0.0)
+    assertEquals(0.0, state.activeTool!!.params.num("tint"), 0.0)
+    assertEquals(28.0, state.activeTool!!.params.num("radius"), 1e-6)
+    assertFalse(state.showSelectiveMask)
   }
 
   @Test

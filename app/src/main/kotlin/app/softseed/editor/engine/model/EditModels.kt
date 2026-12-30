@@ -48,6 +48,8 @@ data class SelectivePoint(
     val contrast: Double = 0.0,
     val saturation: Double = 0.0,
     val structure: Double = 0.0,
+    val temperature: Double = 0.0,
+    val tint: Double = 0.0,
     val sampleR: Double = 0.5,
     val sampleG: Double = 0.5,
     val sampleB: Double = 0.5,

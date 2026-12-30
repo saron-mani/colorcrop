@@ -34,6 +34,13 @@ object StageInteractions {
 
     const val SELECTIVE_MIN_UV = 0.02
     const val SELECTIVE_MAX_UV = 0.98
+
+    /** 44 dp diameter touch target for selective points and the radius handle. */
+    const val SELECTIVE_HIT_ZONE_DP = 44f
+    const val SELECTIVE_HIT_RADIUS_DP = SELECTIVE_HIT_ZONE_DP * 0.5f
+
+    /** Loupe is centred this many dp above the finger so the point stays visible. */
+    const val SELECTIVE_LOUPE_OFFSET_DP = 84f
     const val FOCUS_MIN_UV = 0.05
     const val FOCUS_MAX_UV = 0.95
 
@@ -148,6 +155,8 @@ object StageInteractions {
             "contrast" -> point.copy(contrast = value.coerceIn(-100.0, 100.0))
             "saturation" -> point.copy(saturation = value.coerceIn(-100.0, 100.0))
             "structure" -> point.copy(structure = value.coerceIn(-100.0, 100.0))
+            "temperature" -> point.copy(temperature = value.coerceIn(-100.0, 100.0))
+            "tint" -> point.copy(tint = value.coerceIn(-100.0, 100.0))
             "radius" -> point.copy(radius = normalizedRadius(value))
             else -> point
         }
@@ -159,6 +168,8 @@ object StageInteractions {
             "contrast" -> point.contrast
             "saturation" -> point.saturation
             "structure" -> point.structure
+            "temperature" -> point.temperature
+            "tint" -> point.tint
             "radius" -> normalizedRadius(point.radius) * 100.0
             else -> fallback
         }
@@ -169,6 +180,8 @@ object StageInteractions {
         "contrast" to point.contrast,
         "saturation" to point.saturation,
         "structure" to point.structure,
+        "temperature" to point.temperature,
+        "tint" to point.tint,
         "radius" to normalizedRadius(point.radius) * 100.0,
     )
 
@@ -226,12 +239,32 @@ object StageInteractions {
         return (norm * 100.0).roundToInt().toDouble().coerceIn(LENS_RADIUS_MIN, LENS_RADIUS_MAX)
     }
 
+    /** Short badge label for the active selective adjustment (B/C/D/S/T/Ti, R for radius). */
+    fun selectiveParamBadge(paramId: String): String = when (paramId) {
+        "brightness" -> "B"
+        "contrast" -> "C"
+        "structure" -> "D"
+        "saturation" -> "S"
+        "temperature" -> "T"
+        "tint" -> "Ti"
+        "radius" -> "R"
+        else -> "B"
+    }
+
+    /** Label drawn in a point badge: active point shows its active param, others show index. */
+    fun selectiveBadgeLabel(isActive: Boolean, index: Int, activeParamId: String): String =
+        if (isActive) selectiveParamBadge(activeParamId) else (index + 1).toString()
+
     /** Two-finger pinch radius scaling, clamped to the param range. */
     fun pinchRadius(startRaw: Double, startDistPx: Float, distPx: Float): Double {
         if (startDistPx <= 0.01f) return startRaw.coerceIn(LENS_RADIUS_MIN, LENS_RADIUS_MAX)
         return (startRaw * (distPx / startDistPx)).roundToInt().toDouble()
             .coerceIn(LENS_RADIUS_MIN, LENS_RADIUS_MAX)
     }
+
+    /** Two-finger pinch scaling for a selective point radius (raw 5..80, clamps). */
+    fun pinchSelectiveRadius(startRaw: Double, startDistPx: Float, distPx: Float): Double =
+        pinchRadius(startRaw, startDistPx, distPx)
 }
 
 /** Lens-blur guide geometry matching the AGSL shader math in image-height units. */

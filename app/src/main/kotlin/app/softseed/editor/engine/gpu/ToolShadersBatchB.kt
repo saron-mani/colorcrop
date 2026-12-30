@@ -739,7 +739,7 @@ object ToolShadersBatchB {
         uniform int uCount;
         uniform int uShowMaskIndex;      // -1 = normal, 0..7 = highlight point mask
         uniform float uPointPosRad[32];  // per point: x, y (top-left UV), radius, unused
-        uniform float uPointAdj[32];     // per point: brightness, contrast, saturation, structure
+        uniform float uPointAdj[48];     // per point: brightness, contrast, structure, saturation, temperature, tint
         uniform float uPointColor[24];   // per point: sampled target RGB
         """
 
@@ -777,16 +777,25 @@ object ToolShadersBatchB {
                         activeOverlay = w;
                     }
 
-                    float adjB = uPointAdj[i * 4 + 0];
-                    float adjC = uPointAdj[i * 4 + 1];
-                    float adjS = uPointAdj[i * 4 + 2];
-                    float adjW = uPointAdj[i * 4 + 3];
+                    float adjB = uPointAdj[i * 6 + 0];
+                    float adjC = uPointAdj[i * 6 + 1];
+                    float adjD = uPointAdj[i * 6 + 2];
+                    float adjS = uPointAdj[i * 6 + 3];
+                    float adjT = uPointAdj[i * 6 + 4];
+                    float adjTi = uPointAdj[i * 6 + 5];
                     vec3 ed = c;
                     ed += vec3(adjB * 0.42);
                     ed = (ed - 0.5) * (adjC >= 0.0 ? 1.0 + adjC * 0.92 : 1.0 + adjC * 0.55) + 0.5;
                     float lEd = getLuma(ed);
                     ed = mix(vec3(lEd), ed, adjS >= 0.0 ? 1.0 + adjS * 0.95 : 1.0 + adjS);
-                    ed += vec3(detail * adjW * 0.95);
+                    ed += vec3(detail * adjD * 0.95);
+                    // Temperature and Tint: chromatic adaptation, the same model
+                    // whiteBalance uses (gains normalized so exposure is stable).
+                    float tAdjR = pow(2.0, adjT * 0.36 + adjTi * 0.14);
+                    float tAdjG = pow(2.0, -adjTi * 0.24);
+                    float tAdjB = pow(2.0, -adjT * 0.36 + adjTi * 0.14);
+                    float tNorm = 1.0 / (0.2126 * tAdjR + 0.7152 * tAdjG + 0.0722 * tAdjB);
+                    ed *= vec3(tAdjR, tAdjG, tAdjB) * tNorm;
                     c = mix(c, clamp(ed, 0.0, 1.0), w);
                 }
             }
@@ -802,17 +811,19 @@ object ToolShadersBatchB {
         fun bindUniforms(writer: UniformSink, params: JsonMap, ctx: ToolRenderContext) {
             val pts = params.mapList("points").take(8)
             val posRad = FloatArray(32)
-            val adj = FloatArray(32)
+            val adj = FloatArray(48)
             val col = FloatArray(24)
             for ((i, pt) in pts.withIndex()) {
                 posRad[i * 4 + 0] = pt.num("x", 0.5).toFloat()
                 posRad[i * 4 + 1] = pt.num("y", 0.5).toFloat()
                 val rawRadius = pt.num("radius", 0.28)
                 posRad[i * 4 + 2] = (if (rawRadius > 1.0) rawRadius / 100.0 else rawRadius).toFloat()
-                adj[i * 4 + 0] = (pt.num("brightness", 0.0) / 100.0).toFloat()
-                adj[i * 4 + 1] = (pt.num("contrast", 0.0) / 100.0).toFloat()
-                adj[i * 4 + 2] = (pt.num("saturation", 0.0) / 100.0).toFloat()
-                adj[i * 4 + 3] = (pt.num("structure", 0.0) / 100.0).toFloat()
+                adj[i * 6 + 0] = (pt.num("brightness", 0.0) / 100.0).toFloat()
+                adj[i * 6 + 1] = (pt.num("contrast", 0.0) / 100.0).toFloat()
+                adj[i * 6 + 2] = (pt.num("structure", 0.0) / 100.0).toFloat()
+                adj[i * 6 + 3] = (pt.num("saturation", 0.0) / 100.0).toFloat()
+                adj[i * 6 + 4] = (pt.num("temperature", 0.0) / 100.0).toFloat()
+                adj[i * 6 + 5] = (pt.num("tint", 0.0) / 100.0).toFloat()
                 col[i * 3 + 0] = pt.num("sampleR", 0.5).toFloat()
                 col[i * 3 + 1] = pt.num("sampleG", 0.5).toFloat()
                 col[i * 3 + 2] = pt.num("sampleB", 0.5).toFloat()

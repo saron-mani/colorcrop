@@ -450,7 +450,7 @@ class ToolShadersBatchBTest {
         assertNoGlslOnly("selective", source); assertBalanced("selective", source)
         assertHasUniforms(source, commonUniforms + listOf(
             "uniform float uAspect;", "uniform int uCount;", "uniform int uShowMaskIndex;",
-            "uniform float uPointPosRad[32];", "uniform float uPointAdj[32];",
+            "uniform float uPointPosRad[32];", "uniform float uPointAdj[48];",
             "uniform float uPointColor[24];",
         ))
         assertHasHelpers(source, commonHelpers)
@@ -460,6 +460,18 @@ class ToolShadersBatchBTest {
         assertTrue(source.contains("lDiff * lDiff * 16.0"))
         assertTrue(source.contains("adjC * 0.92"))
         assertTrue(source.contains("adjS * 0.95"))
+        assertTrue(source.contains("float adjB = uPointAdj[i * 6 + 0];"))
+        assertTrue(source.contains("float adjC = uPointAdj[i * 6 + 1];"))
+        assertTrue(source.contains("float adjD = uPointAdj[i * 6 + 2];"))
+        assertTrue(source.contains("float adjS = uPointAdj[i * 6 + 3];"))
+        assertTrue(source.contains("float adjT = uPointAdj[i * 6 + 4];"))
+        assertTrue(source.contains("float adjTi = uPointAdj[i * 6 + 5];"))
+        // Temperature/tint use the white-balance style chromatic adaptation.
+        assertTrue(source.contains("float tAdjR = pow(2.0, adjT * 0.36 + adjTi * 0.14);"))
+        assertTrue(source.contains("float tAdjG = pow(2.0, -adjTi * 0.24);"))
+        assertTrue(source.contains("float tAdjB = pow(2.0, -adjT * 0.36 + adjTi * 0.14);"))
+        assertTrue(source.contains("float tNorm = 1.0 / (0.2126 * tAdjR + 0.7152 * tAdjG + 0.0722 * tAdjB);"))
+        assertTrue(source.contains("ed *= vec3(tAdjR, tAdjG, tAdjB) * tNorm;"))
         assertTrue(source.contains("vec3(0.95, 0.18, 0.22)"))
         assertTrue(source.contains("activeOverlay * 0.58"))
     }
@@ -472,7 +484,7 @@ class ToolShadersBatchBTest {
         assertEquals(0, w.ints["uCount"]!!)
         assertEquals(-1, w.ints["uShowMaskIndex"]!!)
         assertEquals(32, w.floatArrays["uPointPosRad"]!!.size)
-        assertEquals(32, w.floatArrays["uPointAdj"]!!.size)
+        assertEquals(48, w.floatArrays["uPointAdj"]!!.size)
         assertEquals(24, w.floatArrays["uPointColor"]!!.size)
         assertTrue(w.floatArrays["uPointPosRad"]!!.all { it == 0f })
     }
@@ -488,6 +500,8 @@ class ToolShadersBatchBTest {
                 "contrast" to -40.0,
                 "saturation" to 60.0,
                 "structure" to -80.0,
+                "temperature" to 35.0,
+                "tint" to -25.0,
                 "sampleR" to 0.25,
                 "sampleG" to 0.5,
                 "sampleB" to 0.75,
@@ -512,8 +526,10 @@ class ToolShadersBatchBTest {
         assertEquals(50.0f / 100f, pos[4 + 2], 1e-6f)
         assertEquals(0.2f, adj[0], 1e-6f)
         assertEquals(-0.4f, adj[1], 1e-6f)
-        assertEquals(0.6f, adj[2], 1e-6f)
-        assertEquals(-0.8f, adj[3], 1e-6f)
+        assertEquals(-0.8f, adj[2], 1e-6f)
+        assertEquals(0.6f, adj[3], 1e-6f)
+        assertEquals(0.35f, adj[4], 1e-6f)
+        assertEquals(-0.25f, adj[5], 1e-6f)
         assertEquals(0.25f, col[0], 1e-6f)
         assertEquals(0.5f, col[1], 1e-6f)
         assertEquals(0.75f, col[2], 1e-6f)
@@ -535,6 +551,8 @@ class ToolShadersBatchBTest {
                 contrast = -20.0,
                 saturation = 10.0,
                 structure = -10.0,
+                temperature = 15.0,
+                tint = 5.0,
                 sampleR = 0.2,
                 sampleG = 0.4,
                 sampleB = 0.6,
@@ -556,8 +574,10 @@ class ToolShadersBatchBTest {
         assertEquals(0.4f, pos[2], 1e-6f)
         assertEquals(0.3f, adj[0], 1e-6f)
         assertEquals(-0.2f, adj[1], 1e-6f)
-        assertEquals(0.1f, adj[2], 1e-6f)
-        assertEquals(-0.1f, adj[3], 1e-6f)
+        assertEquals(-0.1f, adj[2], 1e-6f)
+        assertEquals(0.1f, adj[3], 1e-6f)
+        assertEquals(0.15f, adj[4], 1e-6f)
+        assertEquals(0.05f, adj[5], 1e-6f)
         assertEquals(0.2f, col[0], 1e-6f)
         assertEquals(0.4f, col[1], 1e-6f)
         assertEquals(0.6f, col[2], 1e-6f)

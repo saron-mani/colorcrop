@@ -1,16 +1,16 @@
 ﻿## Current Handoff State
-- **Last Updated:** 2026-12-29 (Core UI shell modularized into `ui/components/` with UI_REF_SPEC parity: IDLE top/bottom chrome, Tools sheet grid/tabs, active-tool value bar + 280 dp scrub rail + floating 52 dp parameter menu; Crop overlay untouched; JVM tests + release build green; on-device QA pending — no device attached)
+- **Last Updated:** 2026-12-30 (Selective tool rebuilt end-to-end: 6 per-point params + radius, temperature/tint shader + JSON + legacy stack defaults, new `SelectiveOverlay` with auto-add/drag/loupe/pinch radius/quick Reset-Delete pill, dock controls, 6-param menu; JVM tests + release build green; on-device QA pending — no device attached)
 - **Active Phase:** Phase 5 on-device QA & polish on OPPO A74 5G (CPH2197, API 33)
-- **Next Exact Task ID:** QA priority queue item 7 - `curves` on-device re-check (install release APK `f8d4a84`+curves fix, enter Curves, verify no crash + preset/channel/point editing), then item 8 `details`, and item 10 `crop` on-device verification (implementation complete, JVM-verified)
-- **Last Verified Command & Result (2026-12-29):** `.\gradlew.bat :app:testDebugUnitTest --console=plain` -> BUILD SUCCESSFUL (313 tests, 0 failed); `.\gradlew.bat :app:assembleRelease --console=plain` -> BUILD SUCCESSFUL (not installed: `adb devices` reported no attached devices)
-- **Git HEAD:** this commit (Core UI shell & active-tool gestures rebuild on top of `94f2909`)
+- **Next Exact Task ID:** On-device verification of the Selective rebuild (6-param menu, auto-add, drag/loupe, pinch radius + mask, quick pill, dock hide/show points + mask, max 8), then QA priority queue item 7 `curves` on-device re-check, item 8 `details`, and item 10 `crop` on-device verification
+- **Last Verified Command & Result (2026-12-30):** `.\gradlew.bat :app:testDebugUnitTest --console=plain` -> BUILD SUCCESSFUL (318 tests, 0 failed); `.\gradlew.bat :app:assembleRelease --console=plain` -> BUILD SUCCESSFUL (not installed: `adb devices` reported no attached devices)
+- **Git HEAD:** this commit (Selective rebuild on top of `ac8a0b7`)
 
 ## On-Device QA Log — 2026-12-22 (OPPO A74 5G / CPH2197 / API 33)
 
 ### Priority tool checklist
 | # | Tool | Device verified | Notes |
 |---|---|---|---|
-| 1 | selective | YES | Add up to 8 points, drag/sample/RGB loupe #F5B800, red mask on drag, per-point brightness scrub, delete point, reset, Apply, Undo/Redo; no AGSL errors |
+| 1 | selective | YES (old build; rebuild JVM-verified, on-device pending) | Old device pass: add up to 8 points, drag/sample/RGB loupe #F5B800, red mask on drag, per-point brightness scrub, delete point, reset, Apply, Undo/Redo; no AGSL errors. Rebuild adds 6 per-point params + temperature/tint shader, new `SelectiveOverlay` (auto-add, drag, offset loupe, pinch radius + mask, quick Reset/Delete pill), dock hide/show points + mask, 6-param vertical menu |
 | 2 | lensBlur | YES | Radial + Linear mode strip (missing UI added), draggable focus ring/HUD, strength scrub, radial/linear guides, Apply + Undo/Redo; pinch covered by JVM tests (multi-touch not scriptable via adb); no AGSL errors |
 | 3 | grainyFilm | YES | 8-style horizontal strip (missing UI added), Grain scrub 30→100, Mono/Fuji renders distinct, Apply + Undo; no AGSL errors |
 | 4 | tuneImage | YES | Auto enhance (Brightness +6, Contrast +12, Ambiance +18, Highlights -10, Shadows +14), floating 7-param menu, Contrast scrub→100, Reset, Apply + Undo; no AGSL errors |
@@ -24,6 +24,14 @@
 | 12 | full-res export | pending | — |
 
 ### Decision & Bug Log
+- **Selective — full rebuild (JVM-verified, on-device pending, 2026-12-30):** Scope limited to Selective only; Crop and other tools/shaders untouched.
+  - Spec/schema: `tools.json` selective params reordered to `brightness, contrast, structure` (label Structure), `saturation, temperature, tint, radius`; `SelectivePoint` + JSON helpers + stack serializer gained `temperature`/`tint`, with legacy stacks defaulting missing fields to 0.
+  - Shader/binder: `uPointAdj[48]` (8×6 order B/C/D/S/T/Ti, stride 6); temperature/tint use the whiteBalance-style chromatic adaptation block; binder reads all six values per point.
+  - ViewModel/state: 6 per-point keys + top-level mirror; `showSelectivePoints` with `toggleSelectivePoints`/`setSelectivePointsVisible`; `resetSelectivePoint`; `pinchActiveSelectiveRadius`; selective param menu excludes radius (6-param menu, `cycleActiveParam` never selects radius); deleting the last point resets top-level mirrors including temp/tint/radius.
+  - `ui/overlays/SelectiveOverlay.kt` (new): fitted UV `0.02..0.98`; real RGB sampling from source preview bitmap; auto-add deferred to tap release when 0 points (single tap places Point 1 and exits Add mode); `+` re-arms Add (max 8); 44 dp point hit zone with draw-phase drag; source-preview loupe offset above finger (`#F5B800` border + red crosshair); two-finger pinch anywhere resizes active radius (raw 5..80 / normalized 0.05..0.80), auto-showing the red mask + radius guide and hiding both on release; tapping the selected point shows a quick Reset/Delete pill; blank single-finger touches stay unconsumed for the stage axis-locked scrub/6-param menu. Active badge is amber with active-param letter `B/C/D/S/T/Ti`; inactive badges use `SsPointBg` with the point index.
+  - Dock: selective action row `✕`, `+`, hide/show points (`Visibility`/`VisibilityOff`), mask toggle (`BlurOn`), reset (`Refresh`), `✓`; removed old inline selective pointer/Canvas code from `EditorScreen` and filtered selective menus to 6 params in `ActiveToolDock`/`EditorScreen`.
+  - Tests added/updated: `ToolShadersBatchBTest` (48-float shader assertions, temp/tint map + typed point binder), `SelectiveSupportTest` (temp/tint round-trip, legacy stack defaults), `StageInteractionsTest` (temp/tint clamp/mirror, pinch radius clamp, badge labels), `EditorViewModelTest` (6 params per point, param order/menu, auto-add + 8-point cap, pinch radius + mask/loupe lifecycle, quick reset, visibility/mask toggles, delete-all reset).
+  - Verification: `.\gradlew.bat :app:testDebugUnitTest --console=plain` -> BUILD SUCCESSFUL (318 tests, 0 failed); `.\gradlew.bat :app:assembleRelease --console=plain` -> BUILD SUCCESSFUL. On-device QA pending (`adb devices` empty).
 - **Core UI shell & active-tool gestures — UI_REF_SPEC rebuild (JVM-verified, on-device pending, 2026-12-29):** Scope limited to shell chrome + active-tool gestures; `CropOverlay.kt`, `CropMath.kt`, and tool shaders untouched.
   - Extracted `ui/components/EditorTopBar.kt` (56 dp bars, status-bar inset, 48 dp icon targets, 24 dp icons, active tool back/title/info), `EditorBottomChrome.kt` (56 dp bottom tabs, Looks strip with Original/None first + 56 dp square chips / 2 dp amber ring / 10 sp captions, quick tools strip, navigation-bar inset), and `ActiveToolDock.kt` (live top param value bar, 280 dp DialSlider rail with 4 dp `#333333` track / amber fill / 16 dp thumb / ticks, option strips, 56 dp action bar, floating parameter menu).
   - Surfaces/typography pinned to UI_REF_SPEC: `#131313` global, `#1A1A1A` menu/sheet, `#2A2A2A` active menu row, `#333333` dividers, `#9E9E9E` secondary, `#E0E0E0` text, amber `SsAccent` (`#F5B800`) active accents; 48 dp minimum touch targets on top/bottom chrome and tool actions.

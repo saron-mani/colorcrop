@@ -109,8 +109,10 @@ data class EditorUiState(
   val curvesSelectedPoint: Int = -1,
   /** `selective` tool: whether taps add a new point (true) or move the current one. */
   val selectiveAddMode: Boolean = true,
-  /** `selective` tool: show the red mask overlay while dragging. */
+  /** `selective` tool: show the red mask overlay while dragging or when toggled on. */
   val showSelectiveMask: Boolean = false,
+  /** `selective` tool: whether control-point badges/guides are drawn on the stage. */
+  val showSelectivePoints: Boolean = true,
   /** `selective` tool: loupe position in image UV while dragging a point, null when idle. */
   val loupePosition: Pair<Float, Float>? = null,
   /** `doubleExposure` tool: whether the second-image picker is busy. */

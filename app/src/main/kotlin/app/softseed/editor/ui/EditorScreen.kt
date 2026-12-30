@@ -1,7 +1,5 @@
 package app.softseed.editor.ui
 
-import android.graphics.Paint
-import android.graphics.Typeface
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animate
@@ -83,10 +81,7 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.nativeCanvas
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -97,8 +92,6 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -114,12 +107,10 @@ import app.softseed.editor.engine.model.EditLayer
 import app.softseed.editor.engine.model.JsonMap
 import app.softseed.editor.engine.model.LookStack
 import app.softseed.editor.engine.model.QuickLooks
-import app.softseed.editor.engine.model.SelectivePoint
 import app.softseed.editor.engine.model.ToolCatalog
 import app.softseed.editor.engine.model.bool
 import app.softseed.editor.engine.model.intOr
 import app.softseed.editor.engine.model.num
-import app.softseed.editor.engine.model.selectivePoints
 import app.softseed.editor.engine.model.str
 import app.softseed.editor.ui.components.ActiveToolDock
 import app.softseed.editor.ui.components.EditorBottomChrome
@@ -128,6 +119,7 @@ import app.softseed.editor.ui.components.ParamMenuOverlay
 import app.softseed.editor.ui.components.ParamMenuRowHeight
 import app.softseed.editor.ui.components.UiRefColors
 import app.softseed.editor.ui.overlays.CropOverlay
+import app.softseed.editor.ui.overlays.SelectiveOverlay
 import app.softseed.editor.ui.theme.SsAccent
 import app.softseed.editor.ui.theme.SsAccentDim
 import app.softseed.editor.ui.theme.SsBg
@@ -146,11 +138,6 @@ import app.softseed.editor.ui.theme.SsDanger
 import app.softseed.editor.ui.theme.SsDialBg
 import app.softseed.editor.ui.theme.SsDimens
 import app.softseed.editor.ui.theme.SsHudBg
-import app.softseed.editor.ui.theme.SsLoupeBg
-import app.softseed.editor.ui.theme.SsLoupeBorder
-import app.softseed.editor.ui.theme.SsLoupeCross
-import app.softseed.editor.ui.theme.SsMenuBg
-import app.softseed.editor.ui.theme.SsPointBg
 import app.softseed.editor.ui.theme.SsSelectPoint
 import app.softseed.editor.ui.theme.SsSuccess
 import app.softseed.editor.ui.theme.SsSuccessBg
@@ -633,7 +620,7 @@ private fun ZoomableCanvas(
               DragAxis.VERTICAL -> {
                 val st = viewModel.uiState.value
                 val draft = st.edit.activeTool
-                val count = draft?.let { viewModel.catalog.tool(it.tool)?.params?.size } ?: 0
+                val count = draft?.let { viewModel.paramMenuIndices(it.tool).size } ?: 0
                 if (count <= 0) {
                   change.consume()
                   break
@@ -658,7 +645,7 @@ private fun ZoomableCanvas(
             DragAxis.VERTICAL -> {
               val st = viewModel.uiState.value
               val draft = st.edit.activeTool
-              val count = draft?.let { viewModel.catalog.tool(it.tool)?.params?.size } ?: 0
+              val count = draft?.let { viewModel.paramMenuIndices(it.tool).size } ?: 0
               if (count > 0) {
                 val next = (startIndex + (dy / rowHeightPx).roundToInt()).coerceIn(0, count - 1)
                 if (next != lastIndex) {
@@ -812,8 +799,6 @@ private fun ActiveToolOverlay(
   val sourceBitmap = remember(state.sourceVersion, state.photo?.source) {
     viewModel.previewSourceBitmap()
   }
-  val sourceImage = remember(sourceBitmap) { sourceBitmap?.asImageBitmap() }
-
   // Lens blur guides start visible and fade gently after finger release.
   val guideAlpha = remember(toolId) { mutableStateOf(1f) }
   val guideFadeJob = remember(toolId) { arrayOfNulls<Job>(1) }
@@ -842,105 +827,6 @@ private fun ActiveToolOverlay(
     Offset((u * widthPx).toFloat(), (v * heightPx).toFloat())
 
   val overlayPointerModifier = when (toolId) {
-    "selective" -> Modifier.pointerInput("selective", widthPx, heightPx, densityD) {
-      val hitPx = 22f * densityD
-      awaitEachGesture {
-        val down = awaitFirstDown(requireUnconsumed = false)
-        if (down.isConsumed) return@awaitEachGesture
-        val draft = viewModel.uiState.value.edit.activeTool
-        if (draft?.tool != "selective") return@awaitEachGesture
-        val pts = draft.params.selectivePoints()
-        val activeIndex = (draft.params["activePoint"] as? Number)?.toInt() ?: 0
-        val activePoint = pts.getOrNull(activeIndex)
-
-        // Active point radius handle (right edge of the focus circle).
-        if (activePoint != null) {
-          val rPx = StageInteractions.normalizeRadius(activePoint.radius).toFloat() * heightPx
-          val handleX = (activePoint.x.toFloat() * widthPx + rPx)
-            .coerceIn(0.03f * widthPx, 0.97f * widthPx)
-          val handleY = activePoint.y.toFloat() * heightPx
-          if (hypot(down.position.x - handleX, down.position.y - handleY) <= hitPx) {
-            down.consume()
-            viewModel.beginSelectivePointDrag(activeIndex)
-            while (true) {
-              val event = awaitPointerEvent()
-              val change = event.changes.firstOrNull { it.id == down.id } ?: break
-              if (!change.pressed) {
-                change.consume()
-                break
-              }
-              val cur = viewModel.uiState.value.edit.activeTool ?: break
-              val curPts = cur.params.selectivePoints()
-              val idx = (cur.params["activePoint"] as? Number)?.toInt() ?: activeIndex
-              val pt = curPts.getOrNull(idx) ?: break
-              val dx = change.position.x - pt.x.toFloat() * widthPx
-              val dy = change.position.y - pt.y.toFloat() * heightPx
-              viewModel.setActiveSelectiveRadius(hypot(dx, dy) / heightPx * 100.0)
-              change.consume()
-            }
-            viewModel.endSelectiveDrag()
-            return@awaitEachGesture
-          }
-        }
-
-        // Tap/drag an existing point: move that point and update its sample.
-        val hitIndex = StageInteractions.hitSelectivePoint(
-          points = pts,
-          touchX = down.position.x,
-          touchY = down.position.y,
-          widthPx = widthPx,
-          heightPx = heightPx,
-          hitRadiusPx = hitPx,
-        )
-        if (hitIndex != null) {
-          down.consume()
-          viewModel.beginSelectivePointDrag(hitIndex)
-          while (true) {
-            val event = awaitPointerEvent()
-            val change = event.changes.firstOrNull { it.id == down.id } ?: break
-            if (!change.pressed) {
-              change.consume()
-              break
-            }
-            val uv = StageInteractions.canvasToUv(
-              change.position.x,
-              change.position.y,
-              widthPx,
-              heightPx,
-              0.02,
-              0.98,
-            )
-            viewModel.moveActiveSelectivePointTo(uv.x.toFloat(), uv.y.toFloat())
-            change.consume()
-          }
-          viewModel.endSelectiveDrag()
-          return@awaitEachGesture
-        }
-
-        // Blank tap in add mode (or when no points exist) adds a sampled point.
-        val addMode = draft.params.bool("addMode", true)
-        if (addMode || pts.isEmpty()) {
-          down.consume()
-          val uv = StageInteractions.canvasToUv(
-            down.position.x,
-            down.position.y,
-            widthPx,
-            heightPx,
-            0.02,
-            0.98,
-          )
-          viewModel.addSelectivePoint(uv.x.toFloat(), uv.y.toFloat())
-          while (true) {
-            val event = awaitPointerEvent()
-            val change = event.changes.firstOrNull { it.id == down.id } ?: break
-            change.consume()
-            if (!change.pressed) break
-          }
-          return@awaitEachGesture
-        }
-        // Otherwise leave the touch unconsumed so the stage scrub/menu handles it.
-      }
-    }
     "whiteBalance" -> Modifier.pointerInput("whiteBalancePick", widthPx, heightPx) {
       awaitEachGesture {
         val down = awaitFirstDown(requireUnconsumed = false)
@@ -1111,13 +997,22 @@ private fun ActiveToolOverlay(
     else -> Modifier
   }
 
-  // Number paint for the selective point badges (1..8, shader cap).
-  val badgePaint = remember(densityD) {
-    Paint(Paint.ANTI_ALIAS_FLAG).apply {
-      textAlign = Paint.Align.CENTER
-      textSize = 11f * densityD
-      typeface = Typeface.DEFAULT_BOLD
-    }
+  if (toolId == "selective") {
+    SelectiveOverlay(
+      params = params,
+      activeParamKey = viewModel.catalog.tool("selective")?.params
+        ?.getOrNull(state.activeParamIndex.coerceAtLeast(0))?.id ?: "brightness",
+      showMask = state.showSelectiveMask || params.bool("showMask"),
+      showPoints = state.showSelectivePoints,
+      loupePosition = state.loupePosition,
+      sourceBitmap = sourceBitmap,
+      widthPx = widthPx,
+      heightPx = heightPx,
+      density = densityD,
+      viewModel = viewModel,
+      modifier = Modifier.fillMaxSize(),
+    )
+    return
   }
 
   if (toolId == "crop") {
@@ -1208,96 +1103,6 @@ private fun ActiveToolOverlay(
         drawCircle(color = SsAccent, center = center, radius = rPx, style = Stroke(width = 2f * densityD))
         drawCircle(color = SsBg.copy(alpha = 0.6f), center = center, radius = 9f * densityD)
         drawCircle(color = SsAccent, center = center, radius = 4.5f * densityD)
-      }
-      "selective" -> {
-        val points = params.selectivePoints()
-        val activeIndex = params.intOr("activePoint")
-        points.forEachIndexed { index: Int, point: SelectivePoint ->
-          val isActive = index == activeIndex
-          val pos = uvToPx(point.x, point.y)
-          if (isActive) {
-            val rPx = StageInteractions.normalizedRadius(point.radius).toFloat() * heightPx
-            drawCircle(color = SsAccent.copy(alpha = 0.16f), center = pos, radius = rPx)
-            drawCircle(
-              color = SsAccent,
-              center = pos,
-              radius = rPx,
-              style = Stroke(width = 2f * densityD),
-            )
-            // Right-edge radius handle (matches the pointer hit test).
-            val handleX = (pos.x + rPx).coerceIn(0.03f * widthPx, 0.97f * widthPx)
-            val handle = Offset(handleX, pos.y)
-            drawCircle(color = SsBg.copy(alpha = 0.6f), center = handle, radius = 9f * densityD)
-            drawCircle(color = Color.White, center = handle, radius = 8f * densityD)
-            drawCircle(color = SsAccent, center = handle, radius = 3.5f * densityD)
-          }
-          val badgeR = 12f * densityD
-          drawCircle(color = SsBg.copy(alpha = 0.75f), center = pos, radius = badgeR + 2f * densityD)
-          drawCircle(color = if (isActive) SsAccent else SsPointBg, center = pos, radius = badgeR)
-          badgePaint.color = (if (isActive) SsBg else SsTextPrimary).toArgb()
-          drawContext.canvas.nativeCanvas.drawText(
-            (index + 1).toString(),
-            pos.x,
-            pos.y + badgePaint.textSize * 0.36f,
-            badgePaint,
-          )
-        }
-        // Magnifier loupe: circular crop of the original source preview with crosshair.
-        state.loupePosition?.let { (lx, ly) ->
-          val loupePos = uvToPx(lx.toDouble(), ly.toDouble())
-          val loupeRadius = 56f * densityD
-          drawCircle(color = SsLoupeBg.copy(alpha = 0.92f), center = loupePos, radius = loupeRadius)
-          if (sourceImage != null) {
-            val imgW = sourceImage.width
-            val imgH = sourceImage.height
-            if (imgW > 0 && imgH > 0) {
-              val srcW = (0.22 * imgW).roundToInt().coerceIn(1, imgW)
-              val srcH = (0.22 * imgH).roundToInt().coerceIn(1, imgH)
-              val sx = StageInteractions.pixelCoord(lx.toDouble(), imgW)
-              val sy = StageInteractions.pixelCoord(ly.toDouble(), imgH)
-              val srcX = (sx - srcW / 2).coerceIn(0, max(0, imgW - srcW))
-              val srcY = (sy - srcH / 2).coerceIn(0, max(0, imgH - srcH))
-              val circle = Path().apply {
-                addOval(
-                  Rect(
-                    loupePos.x - loupeRadius,
-                    loupePos.y - loupeRadius,
-                    loupePos.x + loupeRadius,
-                    loupePos.y + loupeRadius,
-                  ),
-                )
-              }
-              clipPath(circle) {
-                drawImage(
-                  image = sourceImage,
-                  srcOffset = IntOffset(srcX, srcY),
-                  srcSize = IntSize(srcW, srcH),
-                  dstOffset = IntOffset(
-                    (loupePos.x - loupeRadius).roundToInt(),
-                    (loupePos.y - loupeRadius).roundToInt(),
-                  ),
-                  dstSize = IntSize(
-                    (loupeRadius * 2f).roundToInt().coerceAtLeast(1),
-                    (loupeRadius * 2f).roundToInt().coerceAtLeast(1),
-                  ),
-                )
-              }
-            }
-          }
-          drawCircle(color = SsAccent, center = loupePos, radius = loupeRadius, style = Stroke(width = 2f * densityD))
-          drawLine(
-            color = SsLoupeCross,
-            start = Offset(loupePos.x - loupeRadius * 0.35f, loupePos.y),
-            end = Offset(loupePos.x + loupeRadius * 0.35f, loupePos.y),
-            strokeWidth = 1.5f * densityD,
-          )
-          drawLine(
-            color = SsLoupeCross,
-            start = Offset(loupePos.x, loupePos.y - loupeRadius * 0.35f),
-            end = Offset(loupePos.x, loupePos.y + loupeRadius * 0.35f),
-            strokeWidth = 1.5f * densityD,
-          )
-        }
       }
       "brush", "healing" -> {
         // Strokes are stored as canonical JSON maps in params; accept typed

@@ -28,6 +28,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.BlurOn
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Colorize
@@ -37,6 +38,8 @@ import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Rotate90DegreesCw
 import androidx.compose.material.icons.outlined.SwapHoriz
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -119,9 +122,10 @@ fun ParamMenuOverlay(
 ) {
   val activeTool = state.activeTool ?: return
   val spec = viewModel.catalog.tool(activeTool.tool) ?: return
-  val params = spec.params
+  val menuIndices = viewModel.paramMenuIndices(activeTool.tool)
+  val params = menuIndices.mapNotNull { spec.params.getOrNull(it) }
   if (params.isEmpty()) return
-  val activeIndex = state.activeParamIndex.coerceIn(0, params.lastIndex)
+  val activeIndex = menuIndices.indexOf(state.activeParamIndex).let { if (it < 0) 0 else it }
   val scrollState = rememberScrollState()
   val density = LocalDensity.current
   LaunchedEffect(activeIndex, params.size) {
@@ -156,7 +160,7 @@ fun ParamMenuOverlay(
           .height(ParamMenuRowHeight)
           .background(if (isActive) UiRefColors.RowSelected else UiRefColors.Panel)
           .clickable(role = Role.Button) {
-            viewModel.selectActiveParam(index)
+            viewModel.selectActiveParam(menuIndices[index])
             viewModel.closeParamMenu()
           },
         verticalAlignment = Alignment.CenterVertically,
@@ -1003,6 +1007,47 @@ fun ActiveToolDock(
             iconSize = SsDimens.CenterPillIconSize,
             onClick = viewModel::resetActiveTool,
           )
+        } else if (activeTool.tool == "selective") {
+          // Selective dock: + add point, hide/show points, mask, reset.
+          val addMode = state.selectiveAddMode || activeTool.params.bool("addMode", true)
+          ActionCircleButton(
+            icon = Icons.Outlined.Add,
+            contentDescription = "Add point",
+            background = if (addMode) SsAccent else SsSuccessBg,
+            tint = if (addMode) SsBg else SsSuccess,
+            size = SsDimens.CenterPill,
+            iconSize = SsDimens.CenterPillIconSize,
+            onClick = { viewModel.setSelectiveAddMode(true) },
+          )
+          val pointsVisible = state.showSelectivePoints
+          ActionCircleButton(
+            icon = if (pointsVisible) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+            contentDescription = if (pointsVisible) "Hide points" else "Show points",
+            background = SsSurfaceCard,
+            tint = SsTextPrimary,
+            size = SsDimens.CenterPill,
+            iconSize = SsDimens.CenterPillIconSize,
+            onClick = viewModel::toggleSelectivePoints,
+          )
+          val maskOn = state.showSelectiveMask
+          ActionCircleButton(
+            icon = Icons.Outlined.BlurOn,
+            contentDescription = if (maskOn) "Hide mask" else "Show mask",
+            background = if (maskOn) SsAccent else SsSurfaceCard,
+            tint = if (maskOn) SsBg else SsTextPrimary,
+            size = SsDimens.CenterPill,
+            iconSize = SsDimens.CenterPillIconSize,
+            onClick = viewModel::toggleSelectiveMask,
+          )
+          ActionCircleButton(
+            icon = Icons.Outlined.Refresh,
+            contentDescription = "Reset tool",
+            background = SsSurfaceCard,
+            tint = SsTextPrimary,
+            size = SsDimens.CenterPill,
+            iconSize = SsDimens.CenterPillIconSize,
+            onClick = viewModel::resetActiveTool,
+          )
         } else {
           ActionCircleButton(
             icon = Icons.Outlined.KeyboardArrowUp,
@@ -1043,30 +1088,6 @@ fun ActiveToolDock(
                 size = SsDimens.CenterPill,
                 iconSize = SsDimens.CenterPillIconSize,
                 onClick = viewModel::autoWandActiveTool,
-              )
-            }
-          }
-          if (activeTool.tool == "selective") {
-            val points = activeTool.params.selectivePoints()
-            ActionCircleButton(
-              icon = Icons.Outlined.Add,
-              contentDescription = "Add point",
-              background = SsSuccessBg,
-              tint = SsSuccess,
-              size = SsDimens.CenterPill,
-              iconSize = SsDimens.CenterPillIconSize,
-              onClick = { viewModel.setSelectiveAddMode(true) },
-            )
-            if (points.isNotEmpty()) {
-              val activeIndex = activeTool.params.intOr("activePoint").coerceIn(0, points.lastIndex)
-              ActionCircleButton(
-                icon = Icons.Outlined.Delete,
-                contentDescription = "Delete point",
-                background = SsSurfaceClose,
-                tint = SsDanger,
-                size = SsDimens.CenterPill,
-                iconSize = SsDimens.CenterPillIconSize,
-                onClick = { viewModel.deleteSelectivePoint(activeIndex) },
               )
             }
           }

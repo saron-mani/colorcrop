@@ -24,6 +24,8 @@ class SelectiveSupportTest {
     contrast = -20.0,
     saturation = 35.0,
     structure = -5.0,
+    temperature = 12.0,
+    tint = -8.0,
     sampleR = 0.1,
     sampleG = 0.2,
     sampleB = 0.3,
@@ -47,6 +49,9 @@ class SelectiveSupportTest {
     assertEquals(0.5, parsed.sampleR, 0.0)
     assertEquals(0.5, parsed.sampleG, 0.0)
     assertEquals(0.5, parsed.sampleB, 0.0)
+    // Legacy points written before temperature/tint existed default both to 0.
+    assertEquals(0.0, parsed.temperature, 0.0)
+    assertEquals(0.0, parsed.tint, 0.0)
     assertNull(selectivePointFromAny("not a point"))
   }
 
@@ -111,8 +116,43 @@ class SelectiveSupportTest {
     assertEquals(0.42, p.getDouble("radius"), 0.0)
     assertEquals(15.0, p.getDouble("brightness"), 0.0)
     assertEquals(-20.0, p.getDouble("contrast"), 0.0)
+    assertEquals(35.0, p.getDouble("saturation"), 0.0)
+    assertEquals(-5.0, p.getDouble("structure"), 0.0)
+    assertEquals(12.0, p.getDouble("temperature"), 0.0)
+    assertEquals(-8.0, p.getDouble("tint"), 0.0)
     assertEquals(0.1, p.getDouble("sampleR"), 0.0)
     assertTrue(json.getBoolean("showMask"))
+  }
+
+  @Test
+  fun legacySelectiveStack_defaultsTemperatureAndTintToZero() {
+    val legacy = """
+      {"app":"softseed","version":1,"layers":[{"id":"old","tool":"selective","enabled":true,
+      "params":{"activePoint":0.0,"addMode":false,"showMask":false,
+      "points":[{"id":"p1","x":0.3,"y":0.4,"radius":0.5,"brightness":20.0,"contrast":-10.0,
+      "saturation":5.0,"structure":7.0,"sampleR":0.1,"sampleG":0.2,"sampleB":0.3}]}}]}
+    """.trimIndent()
+    val layers = StackSerializer.deserialize(legacy)
+    assertNotNull(layers)
+    val params = layers!!.single().params
+    assertEquals(0.0, params.num("temperature"), 0.0)
+    assertEquals(0.0, params.num("tint"), 0.0)
+    val restored = params.selectivePoints().single()
+    assertEquals("p1", restored.id)
+    assertEquals(0.3, restored.x, 0.0)
+    assertEquals(0.4, restored.y, 0.0)
+    assertEquals(0.5, restored.radius, 0.0)
+    assertEquals(20.0, restored.brightness, 0.0)
+    assertEquals(-10.0, restored.contrast, 0.0)
+    assertEquals(5.0, restored.saturation, 0.0)
+    assertEquals(7.0, restored.structure, 0.0)
+    assertEquals(0.0, restored.temperature, 0.0)
+    assertEquals(0.0, restored.tint, 0.0)
+    // Round-trip now carries the new keys explicitly.
+    val json = JsonSupport.toOrgJson(mapOf("points" to listOf(restored))) as JSONObject
+    val obj = json.getJSONArray("points").getJSONObject(0)
+    assertTrue(obj.has("temperature"))
+    assertTrue(obj.has("tint"))
   }
 
   @Test
