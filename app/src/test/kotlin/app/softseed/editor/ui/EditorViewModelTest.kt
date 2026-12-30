@@ -339,13 +339,13 @@ class EditorViewModelTest {
     assertEquals(EditState.DRAFT_LAYER_ID, effective.single().id)
     assertEquals(35.0, effective.single().params.num("brightness"), 0.0)
     // Live path active: the brightness update must not queue a redundant
-    // offscreen render; only the transition request (draft layer, default
-    // params) stands.
+    // offscreen render; only the transition request (prefix layers, draft
+    // excluded) stands.
     assertEquals(2, env.engine.requests.size)
     val draftRequest = env.engine.requests.last()
-    assertEquals(1, draftRequest.layers.size)
-    assertEquals(EditState.DRAFT_LAYER_ID, draftRequest.layers.single().id)
-    assertEquals(0.0, draftRequest.layers.single().params.num("brightness"), 0.0)
+    // Prefix layers only: the draft is applied via the live RenderEffect,
+    // never passed into the offscreen prefix render while live mode is active.
+    assertTrue(draftRequest.layers.isEmpty())
 
     vm.resetActiveTool()
     assertEquals(0.0, vm.uiState.value.activeTool!!.params.num("brightness"), 0.0)
@@ -394,6 +394,68 @@ class EditorViewModelTest {
     assertTrue(vm.uiState.value.layers.isEmpty())
     advanceUntilIdle()
     assertTrue(env.engine.requests.last().layers.isEmpty())
+  }
+
+  @Test
+  fun liveEntryUsesPrefixLayers_draftExcludedFromOffscreenRender() = runEditorTest { env ->
+    val vm = env.vm
+    vm.loadSample(SamplePhotos.PORTRAIT)
+    advanceUntilIdle()
+    env.engine.requests.clear()
+
+    // Commit a layer first so the live base has content.
+    assertTrue(vm.applyQuickLook("Pop"))
+    advanceUntilIdle()
+    val committedCount = vm.uiState.value.layers.size
+    assertTrue(committedCount > 0)
+    env.engine.requests.clear()
+
+    // Entering a live tool queues ONE transition render with prefix layers
+    // (committed enabled layers only — the draft is excluded from offscreen).
+    assertTrue(vm.openTool("tuneImage"))
+    advanceUntilIdle()
+    assertEquals(1, env.engine.requests.size)
+    val transitionRequest = env.engine.requests.single()
+    assertEquals(committedCount, transitionRequest.layers.size)
+    assertTrue(transitionRequest.layers.all { it.id != EditState.DRAFT_LAYER_ID })
+    assertTrue(transitionRequest.layers.all { it.enabled })
+
+    // Draft param updates while live must NOT queue additional renders.
+    vm.updateDraftParam("brightness", 35.0)
+    advanceUntilIdle()
+    assertEquals(1, env.engine.requests.size)
+
+    // Exiting live mode (cancel) queues a render with previewLayersFor
+    // (committed layers + draft reapplied as effective layer).
+    vm.cancelActiveTool()
+    advanceUntilIdle()
+    assertEquals(2, env.engine.requests.size)
+    val exitRequest = env.engine.requests.last()
+    assertFalse(exitRequest.layers.isEmpty())
+  }
+
+  @Test
+  fun liveExitReturnsToOffscreenPreview() = runEditorTest { env ->
+    val vm = env.vm
+    vm.loadSample(SamplePhotos.PORTRAIT)
+    advanceUntilIdle()
+    env.engine.requests.clear()
+
+    assertTrue(vm.openTool("tuneImage"))
+    advanceUntilIdle()
+    env.engine.requests.clear()
+
+    // While live, param updates are silent (no offscreen renders).
+    vm.updateDraftParam("contrast", 10.0)
+    advanceUntilIdle()
+    assertTrue(env.engine.requests.isEmpty())
+
+    // Canceling the tool exits live mode and queues one offscreen render.
+    vm.cancelActiveTool()
+    advanceUntilIdle()
+    assertEquals(1, env.engine.requests.size)
+    assertNull(vm.uiState.value.activeTool)
+    assertEquals(EditorMode.IDLE, vm.uiState.value.mode)
   }
 
   @Test
@@ -546,7 +608,8 @@ class EditorViewModelTest {
     // Live path active: rapid draft param updates must not queue redundant
     // offscreen renders (zero redundant renders during live scrubbing).
     assertTrue(env.engine.requests.isEmpty())
-    // Only the transition frame (draft layer, default params) was rendered.
+    // Only the transition frame (prefix layers) was rendered; draft updates
+    // go through the live zero-copy RenderEffect path instead.
     assertEquals(640, vm.uiState.value.preview?.width)
   }
 

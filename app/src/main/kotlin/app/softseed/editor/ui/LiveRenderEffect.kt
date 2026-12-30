@@ -1,0 +1,245 @@
+package app.softseed.editor.ui
+
+import android.graphics.Bitmap
+import android.graphics.BitmapShader
+import android.graphics.RenderEffect
+import android.graphics.RuntimeShader
+import android.graphics.Shader
+import app.softseed.editor.engine.gpu.AgslProgramCache
+import app.softseed.editor.engine.gpu.AuxTexture
+import app.softseed.editor.engine.gpu.CurvesLutCache
+import app.softseed.editor.engine.gpu.StackRenderer
+import app.softseed.editor.engine.gpu.ToolAuxInputs
+import app.softseed.editor.engine.gpu.ToolRenderContext
+import app.softseed.editor.engine.gpu.ToolShaderRegistry
+import app.softseed.editor.engine.gpu.UniformWriter
+import app.softseed.editor.engine.model.BrushStroke
+import app.softseed.editor.engine.model.EditLayer
+import app.softseed.editor.engine.model.FacePose
+import app.softseed.editor.engine.model.mapList
+import app.softseed.editor.engine.raster.MaskRaster
+import app.softseed.editor.engine.raster.PortraitMask
+import kotlin.math.max
+
+/**
+ * Live zero-copy RenderEffect host (Step 2 of the scrub optimization).
+ *
+ * While a [LiveToolSupport] live tool draft is active, the stage preview is
+ * no longer re-rendered offscreen (the ViewModel stops queuing redundant
+ * renders). Instead the stage `Image` draws the base (prefix) frame and this
+ * host applies the active draft's tool shader directly on the GPU:
+ *
+ * - one `RuntimeShader` per tool id is compiled once (`AgslProgramCache`) and
+ *   reused; param changes only rewrite uniforms on the cached shader;
+ * - auxiliary bitmaps (brush mask, curves LUT, portrait mask, doubleExposure
+ *   second image/mask) are built/cached only when their inputs change;
+ * - [bind] (called from the stage's `graphicsLayer` block with the layer
+ *   size in pixels) re-binds the pass uniforms for the draft layer via
+ *   [ToolShaderRegistry];
+ * - [effectFor] wraps the cached [RuntimeShader] in
+ *   `RenderEffect.createRuntimeShaderEffect(shader, "uTex")`; failures fall
+ *   back to `null` so the stage cleanly reverts to the offscreen-rendered
+ *   base instead of crashing or freezing.
+ */
+class LiveRenderEffect {
+
+    private val programCache = AgslProgramCache()
+    private val shaderCache = HashMap<String, RuntimeShader>()
+    private val renderEffectCache = HashMap<String, RenderEffect>()
+    private val auxCache = HashMap<String, ToolAuxInputs>()
+    private val curvesCache = CurvesLutCache()
+    private var baseBitmap: Bitmap? = null
+    private var auxProvider: StackRenderer.AuxProvider = StackRenderer.DefaultAuxProvider()
+    private var fallbackShader: BitmapShader? = null
+
+    /** Base (prefix) bitmap; required for tools whose aux needs software input (portrait). */
+    fun setBaseBitmap(bitmap: Bitmap?) {
+        baseBitmap = bitmap
+    }
+
+    fun setAuxProvider(provider: StackRenderer.AuxProvider) {
+        auxProvider = provider
+    }
+
+    /**
+     * Cached [RuntimeShader] for [toolId], or null when the tool is unknown
+     * or the AGSL compile fails.
+     */
+    fun shaderFor(toolId: String): RuntimeShader? {
+        shaderCache[toolId]?.let { return it }
+        return try {
+            val spec = ToolShaderRegistry.requireSpec(toolId)
+            val compiled = programCache.getOrCreate("live:$toolId") { spec.assemble() }
+            shaderCache[toolId] = compiled
+            compiled
+        } catch (t: Throwable) {
+            null
+        }
+    }
+
+    /**
+     * [android.graphics.RenderEffect] wrapping the cached shader for
+     * [toolId], or null on any failure. Unlike [effectFor], this caches the
+     * [RenderEffect] per tool id so scrubbing (uniform-only updates) does not
+     * allocate a new [RenderEffect] object every frame.
+     */
+    fun renderEffectFor(toolId: String): RenderEffect? {
+        renderEffectCache[toolId]?.let { return it }
+        val shader = shaderFor(toolId) ?: return null
+        return try {
+            val effect = RenderEffect.createRuntimeShaderEffect(shader, "uTex")
+            renderEffectCache[toolId] = effect
+            effect
+        } catch (t: Throwable) {
+            null
+        }
+    }
+
+    /**
+     * [android.graphics.RenderEffect] wrapping the cached shader for
+     * [toolId], or null on any failure. (Non-cached variant; prefer
+     * [renderEffectFor] in the hot path.)
+     */
+    fun effectFor(toolId: String): RenderEffect? {
+        val shader = shaderFor(toolId) ?: return null
+        return try {
+            RenderEffect.createRuntimeShaderEffect(shader, "uTex")
+        } catch (t: Throwable) {
+            null
+        }
+    }
+
+    /**
+     * Binds the draft layer's uniforms on the cached shader for [layer],
+     * using [width]/[height] as the pass output/input size (the stage
+     * graphicsLayer size in pixels). Safe to call on every recomposition;
+     * failures leave the cached shader untouched and the caller falls back
+     * to the offscreen base.
+     */
+    fun bind(layer: EditLayer, width: Int, height: Int, frameSeed: Float = 0f) {
+        val shader = shaderFor(layer.tool) ?: return
+        return try {
+            val writer = UniformWriter(shader)
+            // `uSize` is always written by the renderer (never by a tool binder).
+            val ctx = ToolRenderContext(
+                width = width,
+                height = height,
+                inputWidth = width,
+                inputHeight = height,
+                frameSeed = frameSeed,
+            )
+            writer.vec2("uSize", ctx.w, ctx.h)
+            // Mask defaults + mandatory fallback binding for `uMask`.
+            val fallback = fallback()
+            writer.input("uMask", fallback)
+            writer.vec2("uMaskSize", 1f, 1f)
+            writer.float("uMaskEnabled", 0f)
+            writer.float("uMaskInverted", 0f)
+            writer.float("uMaskShowOverlay", 0f)
+            // Tools that need aux bitmap inputs get the fallback bound first.
+            for (auxInput in StackRenderer.TOOL_AUX_INPUTS[layer.tool].orEmpty()) {
+                writer.input(auxInput, fallback)
+            }
+            val aux = auxFor(layer, width, height)
+            ToolShaderRegistry.bind(layer.tool, writer, layer.params, ctx, frameSeed, aux)
+
+            // Layer mask (brush mask on the layer itself), if it has content.
+            applyLayerMask(writer, layer, width, height)
+        } catch (t: Throwable) {
+            // Live pass unavailable for this layer: leave the cached shader
+            // untouched and let the caller fall back to the offscreen base.
+        }
+    }
+
+    /**
+     * Auxiliary inputs for [layer] at [width]x[height], cached by input
+     * signature so they are only rebuilt when the layer's relevant inputs
+     * change. Null when the tool declares no aux inputs.
+     */
+    private fun auxFor(layer: EditLayer, width: Int, height: Int): ToolAuxInputs? {
+        if (layer.tool !in StackRenderer.TOOL_AUX_INPUTS.keys) return ToolAuxInputs()
+        val sig = auxSignature(layer, width, height)
+        auxCache[sig]?.let { return it }
+        val aux = buildAux(layer, width, height)
+        auxCache[sig] = aux
+        return aux
+    }
+
+    private fun auxSignature(layer: EditLayer, width: Int, height: Int): String {
+        val maskSig = layer.mask?.let { m -> m.strokes.toString() } ?: ""
+        return "${layer.tool}|${layer.params}|$width x $height|$maskSig"
+    }
+
+    private fun buildAux(layer: EditLayer, width: Int, height: Int): ToolAuxInputs {
+        val nodeW = max(1, width)
+        val nodeH = max(1, height)
+        return when (layer.tool) {
+            "brush" -> {
+                val strokes = layer.params.mapList("strokes").map { BrushStroke.fromJson(it) }
+                if (strokes.isEmpty()) {
+                    ToolAuxInputs()
+                } else {
+                    val bitmap = MaskRaster.renderBrushMaskBitmap(nodeW, nodeH, strokes)
+                    ToolAuxInputs(brushMask = AuxTexture(shaderForBitmap(bitmap), nodeW, nodeH))
+                }
+            }
+
+            "curves" -> {
+                val lut = curvesCache.textureFor(layer.params)
+                ToolAuxInputs(lut = lut)
+            }
+
+            "portrait" -> {
+                val input = baseBitmap
+                    ?: throw IllegalStateException("portrait live pass requires the base bitmap")
+                val face = FacePose.fromJson(layer.params["facePose"])
+                val mask = PortraitMask.render(input, face)
+                ToolAuxInputs(faceMask = AuxTexture(shaderForBitmap(mask), mask.width, mask.height))
+            }
+
+            "doubleExposure" -> {
+                val second = auxProvider.secondImage(layer.params)
+                val maskStrokes = layer.params.mapList("maskStrokes").map { BrushStroke.fromJson(it) }
+                val secondMask = if (maskStrokes.isEmpty()) {
+                    null
+                } else {
+                    val bitmap = MaskRaster.renderBrushMaskBitmap(nodeW, nodeH, maskStrokes)
+                    AuxTexture(shaderForBitmap(bitmap), nodeW, nodeH)
+                }
+                ToolAuxInputs(secondImage = second, secondMask = secondMask)
+            }
+
+            else -> ToolAuxInputs()
+        }
+    }
+
+    /**
+     * Binds a layer's own brush mask (when [EditLayer.mask] has content) to
+     * the `uMask` input, mirroring the offscreen pass setup.
+     */
+    private fun applyLayerMask(writer: UniformWriter, layer: EditLayer, width: Int, height: Int) {
+        val mask = layer.mask ?: return
+        if (!mask.hasContent) return
+        val nodeW = max(1, width)
+        val nodeH = max(1, height)
+        val maskBitmap = MaskRaster.renderBrushMaskBitmap(nodeW, nodeH, mask.strokes)
+        writer.input("uMask", shaderForBitmap(maskBitmap))
+        writer.vec2("uMaskSize", nodeW.toFloat(), nodeH.toFloat())
+        writer.float("uMaskEnabled", 1f)
+        writer.float("uMaskInverted", if (mask.inverted) 1f else 0f)
+        writer.float("uMaskShowOverlay", if (mask.showOverlay) 1f else 0f)
+    }
+
+    /** 1×1 transparent shader bound to unused shader uniforms (never released mid-bind). */
+    private fun fallback(): BitmapShader {
+        fallbackShader?.let { return it }
+        val bitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+        bitmap.eraseColor(0)
+        val shader = BitmapShader(bitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+        fallbackShader = shader
+        return shader
+    }
+
+    private fun shaderForBitmap(bitmap: Bitmap): Shader =
+        BitmapShader(bitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+}

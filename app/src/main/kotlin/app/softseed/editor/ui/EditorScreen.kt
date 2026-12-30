@@ -60,6 +60,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -79,6 +80,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
@@ -104,6 +106,7 @@ import app.softseed.editor.engine.model.CanonicalSpecs
 import app.softseed.editor.engine.model.CurvePoint
 import app.softseed.editor.engine.model.CurvePresets
 import app.softseed.editor.engine.model.EditLayer
+import app.softseed.editor.engine.model.EditState
 import app.softseed.editor.engine.model.JsonMap
 import app.softseed.editor.engine.model.LookStack
 import app.softseed.editor.engine.model.QuickLooks
@@ -456,6 +459,16 @@ private fun ZoomableCanvas(
 
   val imageBitmap = remember(frame) { frame?.bitmap?.asImageBitmap() }
 
+  // Live zero-copy RenderEffect host (Step 2): cached RuntimeShader per tool
+  // id; uniform-only param updates while a live tool draft is active.
+  val liveHost = remember { LiveRenderEffect() }
+  // The base (prefix) frame bitmap is the live effect's input (uTex); needed
+  // by tools whose aux (portrait mask) requires software input pixels.
+  val baseFrame = state.preview
+  LaunchedEffect(baseFrame?.bitmap) {
+    liveHost.setBaseBitmap(baseFrame?.bitmap)
+  }
+
   val transformModifier = if (zoomEnabled) {
     Modifier.pointerInput(Unit) {
       awaitEachGesture {
@@ -696,7 +709,38 @@ private fun ZoomableCanvas(
           bitmap = imageBitmap,
           contentDescription = state.photo?.displayName ?: "Photo preview",
           contentScale = ContentScale.FillBounds,
-          modifier = Modifier.fillMaxSize(),
+          modifier = Modifier
+            .fillMaxSize()
+            .graphicsLayer {
+              // Live zero-copy path (Step 2): while a live tool draft is
+              // active, apply the active tool's shader (cached RuntimeShader)
+              // to the stage content via a GPU RenderEffect. Uniforms are
+              // re-bound from the draft params on every recomposition, so
+              // scrubbing updates at 60 fps with no offscreen renders.
+              // Outside the live mode (IDLE, compare, split, dimension-
+              // changing / aux tools) the effect stays null and the
+              // offscreen-rendered bitmap displays unchanged.
+              val liveActive = LiveToolSupport.isLiveActive(state)
+              val liveDraft = state.edit.activeTool
+              if (liveActive && liveDraft != null && state.preview != null &&
+                size.width > 0f && size.height > 0f) {
+                val w = size.width.toInt()
+                val h = size.height.toInt()
+                // The active draft is applied as a single EditLayer on top of
+                // the base prefix frame via the live zero-copy RenderEffect.
+                val liveLayer = EditLayer(
+                    id = EditState.DRAFT_LAYER_ID,
+                    tool = liveDraft.tool,
+                    params = liveDraft.params,
+                    enabled = true,
+                )
+                liveHost.bind(liveLayer, w, h)
+                val effect = liveHost.renderEffectFor(liveDraft.tool)
+                renderEffect = effect?.asComposeRenderEffect()
+              } else {
+                renderEffect = null
+              }
+            },
         )
       } else {
         Box(

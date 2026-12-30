@@ -214,11 +214,20 @@ class EditorViewModel(
     liveMode = nowLive
     if (nowLive && wasLive) return
     val photo = state.photo ?: return
+    // When transitioning into the live mode, render only the prefix layers
+    // (the base) once; the active draft is applied on top via the live
+    // zero-copy RenderEffect path (never passed into the offscreen prefix
+    // render while live mode is active).
+    val layers = if (nowLive && !wasLive) {
+      LiveToolSupport.prefixLayers(state)
+    } else {
+      previewLayersFor(state)
+    }
     val request = PreviewRequest(
       sourceKey = "${photo.source}#${state.sourceVersion}",
       sourceWidth = photo.previewWidth,
       sourceHeight = photo.previewHeight,
-      layers = previewLayersFor(state),
+      layers = layers,
       scrubbing = state.isScrubbing,
       splitCompareX = state.splitX,
     )
