@@ -743,7 +743,15 @@ object ToolShadersBatchB {
         uniform float uPointColor[24];   // per point: sampled target RGB
         """
 
-        const val EXTRA_FUNCTIONS = ""
+        const val EXTRA_FUNCTIONS = """
+        float selectiveCb(float3 c) {
+            return dot(c, float3(-0.114572, -0.385428, 0.5));
+        }
+
+        float selectiveCr(float3 c) {
+            return dot(c, float3(0.5, -0.454153, -0.045847));
+        }
+        """
 
         const val BODY = """
         if (uCount > 0) {
@@ -753,25 +761,24 @@ object ToolShadersBatchB {
             float lBlur = getLuma(blurC);
             float detail = (l - lBlur) / (1.0 + abs(l - lBlur) * 4.0);
             float activeOverlay = 0.0;
+            float minDim = max(1.0, min(uSize.x, uSize.y));
 
             for (int i = 0; i < 8; i++) {
                 if (i < uCount) {
                     vec2 center = vec2(uPointPosRad[i * 4 + 0], uPointPosRad[i * 4 + 1]);
                     float radius = max(0.03, uPointPosRad[i * 4 + 2]);
-                    vec2 d = uv - center;
-                    d.x *= uAspect;
-                    float dist = length(d);
-                    float spatial = smoothstep(radius * 1.15, 0.0, dist);
-                    spatial = pow(spatial, 1.25);
+                    // Aspect-corrected circular falloff in min-dimension units.
+                    vec2 deltaPx = fragCoord - center * uSize;
+                    float distNorm = length(deltaPx) / max(4.0, radius * minDim);
+                    float wSpatial = smoothstep(1.0, 0.0, distNorm);
 
                     vec3 target = vec3(uPointColor[i * 3 + 0], uPointColor[i * 3 + 1], uPointColor[i * 3 + 2]);
-                    float lTarget = getLuma(target);
-                    float lDiff = abs(l - lTarget);
-                    vec3 cNorm = c / max(l, 0.06);
-                    vec3 tNorm = target / max(lTarget, 0.06);
-                    float chromaDiff = length(cNorm - tNorm);
-                    float sim = exp(-(lDiff * lDiff * 16.0 + chromaDiff * chromaDiff * 2.2));
-                    float w = clamp(spatial * mix(0.12, 1.0, sim), 0.0, 1.0);
+                    float dL = abs(getLuma(c) - getLuma(target));
+                    float dCb = abs(selectiveCb(c) - selectiveCb(target));
+                    float dCr = abs(selectiveCr(c) - selectiveCr(target));
+                    float colorDist = sqrt((dL * 1.35) * (dL * 1.35) + (dCb * 2.4) * (dCb * 2.4) + (dCr * 2.4) * (dCr * 2.4));
+                    float wColor = smoothstep(0.38, 0.06, colorDist);
+                    float w = wSpatial * wColor;
 
                     if (i == uShowMaskIndex) {
                         activeOverlay = w;

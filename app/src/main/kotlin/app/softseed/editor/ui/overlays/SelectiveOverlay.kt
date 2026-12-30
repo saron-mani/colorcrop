@@ -60,6 +60,7 @@ import app.softseed.editor.ui.theme.SsPointBg
 import app.softseed.editor.ui.theme.SsTextPrimary
 import kotlin.math.hypot
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 /** Local draw-phase override for the point currently being dragged. */
@@ -149,7 +150,7 @@ fun SelectiveOverlay(
             var pinchStartDist = 1f
 
             if (activePoint != null && currentShowPoints && currentShowMask) {
-              val rPx = StageInteractions.normalizedRadius(activePoint.radius).toFloat() * heightPx
+              val rPx = StageInteractions.normalizedRadius(activePoint.radius).toFloat() * min(widthPx, heightPx)
               val handleX = (activePoint.x.toFloat() * widthPx + rPx)
                 .coerceIn(0.03f * widthPx, 0.97f * widthPx)
               val handleY = activePoint.y.toFloat() * heightPx
@@ -243,7 +244,7 @@ fun SelectiveOverlay(
                     val pt = curPts.getOrNull(curIdx) ?: break
                     val dx = change.position.x - pt.x.toFloat() * widthPx
                     val dy = change.position.y - pt.y.toFloat() * heightPx
-                    val raw = hypot(dx, dy) / heightPx * 100.0
+                    val raw = hypot(dx, dy) / min(widthPx, heightPx) * 100.0
                     liveRadiusNorm = StageInteractions.normalizedRadius(raw).toFloat()
                     viewModel.setActiveSelectiveRadius(raw)
                     change.consume()
@@ -325,7 +326,7 @@ fun SelectiveOverlay(
           if (isActive) {
             val radiusNorm = liveRadius
               ?: StageInteractions.normalizedRadius(point.radius).toFloat()
-            val rPx = radiusNorm * size.height
+            val rPx = radiusNorm * min(size.width, size.height)
             val guideVisible = showMask || liveRadius != null || liveLoupeUv != null
             if (guideVisible) {
               drawCircle(color = SsAccent.copy(alpha = 0.16f), center = pos, radius = rPx)

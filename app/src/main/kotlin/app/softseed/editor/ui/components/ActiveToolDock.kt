@@ -82,13 +82,10 @@ import app.softseed.editor.ui.theme.SsAccentSoft
 import app.softseed.editor.ui.theme.SsBg
 import app.softseed.editor.ui.theme.SsBorderActive
 import app.softseed.editor.ui.theme.SsBorderClose
-import app.softseed.editor.ui.theme.SsBorderHud
-import app.softseed.editor.ui.theme.SsBorderPill
 import app.softseed.editor.ui.theme.SsBorderSoft
 import app.softseed.editor.ui.theme.SsDanger
 import app.softseed.editor.ui.theme.SsDialBg
 import app.softseed.editor.ui.theme.SsDimens
-import app.softseed.editor.ui.theme.SsHudBg
 import app.softseed.editor.ui.theme.SsSuccess
 import app.softseed.editor.ui.theme.SsSuccessBg
 import app.softseed.editor.ui.theme.SsSurfaceCard
@@ -240,7 +237,11 @@ private fun ActiveParamValueBar(
     )
     Text(
       text = formatParamValue(param, current),
-      style = TextStyle(fontSize = 16.sp, fontWeight = FontWeight.SemiBold),
+      style = TextStyle(
+        fontSize = 16.sp,
+        fontWeight = FontWeight.SemiBold,
+        fontFeatureSettings = "tnum",
+      ),
       color = if (edited) UiRefColors.Accent else UiRefColors.TextSecondary,
       maxLines = 1,
     )
@@ -360,30 +361,6 @@ private fun DialSlider(
           center = Offset(thumbX, centerY),
           radius = 3.dp.toPx(),
         )
-      }
-    }
-
-    state.hudMessage?.let { message ->
-      Row(
-        modifier = Modifier
-          .fillMaxWidth()
-          .padding(bottom = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center,
-      ) {
-        Box(
-          modifier = Modifier
-            .clip(RoundedCornerShape(50))
-            .background(UiRefColors.PanelRaised)
-            .border(1.dp, UiRefColors.Divider, RoundedCornerShape(50))
-            .padding(horizontal = 12.dp, vertical = 3.dp),
-        ) {
-          Text(
-            text = message,
-            style = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Medium),
-            color = UiRefColors.Text,
-          )
-        }
       }
     }
   }

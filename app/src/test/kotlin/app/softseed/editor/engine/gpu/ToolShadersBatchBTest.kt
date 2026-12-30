@@ -455,9 +455,29 @@ class ToolShadersBatchBTest {
         ))
         assertHasHelpers(source, commonHelpers)
         assertTrue(source.contains("max(4.0, min(uSize.x, uSize.y) * 0.014)"))
-        assertTrue(source.contains("smoothstep(radius * 1.15, 0.0, dist)"))
-        assertTrue(source.contains("pow(spatial, 1.25)"))
-        assertTrue(source.contains("lDiff * lDiff * 16.0"))
+        // Aspect-corrected circular spatial falloff in min-dimension units,
+        // hard-capped at the U-Point radius (no bleed past the ring).
+        assertTrue(source.contains("float minDim = max(1.0, min(uSize.x, uSize.y));"))
+        assertTrue(source.contains("vec2 deltaPx = fragCoord - center * uSize;"))
+        assertTrue(source.contains("float distNorm = length(deltaPx) / max(4.0, radius * minDim);"))
+        assertTrue(source.contains("float wSpatial = smoothstep(1.0, 0.0, distNorm);"))
+        // Tight perceptual luminance + BT.709 chroma similarity.
+        assertTrue(source.contains("float selectiveCb(float3 c)"))
+        assertTrue(source.contains("float selectiveCr(float3 c)"))
+        assertTrue(source.contains("float dL = abs(getLuma(c) - getLuma(target));"))
+        assertTrue(source.contains("float dCb = abs(selectiveCb(c) - selectiveCb(target));"))
+        assertTrue(source.contains("float dCr = abs(selectiveCr(c) - selectiveCr(target));"))
+        assertTrue(
+            source.contains(
+                "float colorDist = sqrt((dL * 1.35) * (dL * 1.35) + (dCb * 2.4) * (dCb * 2.4) + (dCr * 2.4) * (dCr * 2.4));",
+            ),
+        )
+        assertTrue(source.contains("float wColor = smoothstep(0.38, 0.06, colorDist);"))
+        assertTrue(source.contains("float w = wSpatial * wColor;"))
+        // Old loose mask (bleeding across colors/regions) must be gone.
+        assertFalse(source.contains("pow(spatial, 1.25)"))
+        assertFalse(source.contains("lDiff * lDiff * 16.0"))
+        assertFalse(source.contains("mix(0.12, 1.0, sim)"))
         assertTrue(source.contains("adjC * 0.92"))
         assertTrue(source.contains("adjS * 0.95"))
         assertTrue(source.contains("float adjB = uPointAdj[i * 6 + 0];"))
@@ -530,11 +550,98 @@ class ToolShadersBatchBTest {
         )
         // Regression guard for the on-device AGSL error:
         // "symbol 'tNorm' was already defined" (vec3 sample-chroma vs float WB gain).
+        // The chroma-normalization tNorm was replaced by YCbCr distances, and the
+        // white-balance gain keeps its distinct wbNorm name.
         assertEquals(
-            1,
+            0,
             Regex("""\b(?:float|vec3)\s+tNorm\b""").findAll(source).count(),
         )
+        assertEquals(
+            1,
+            Regex("""\bfloat\s+wbNorm\b""").findAll(source).count(),
+        )
         assertTrue(source.contains("float wbNorm = 1.0 / (0.2126 * tAdjR"))
+    }
+
+    // Reference Kotlin mirror of the selective shader mask math, used to verify
+    // the perceptual thresholds and aspect-corrected radius behave as intended.
+    private fun selectiveLuma(rgb: DoubleArray): Double =
+        0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]
+
+    private fun selectiveCb(rgb: DoubleArray): Double =
+        -0.114572 * rgb[0] - 0.385428 * rgb[1] + 0.5 * rgb[2]
+
+    private fun selectiveCr(rgb: DoubleArray): Double =
+        0.5 * rgb[0] - 0.454153 * rgb[1] - 0.045847 * rgb[2]
+
+    private fun smoothstepD(edge0: Double, edge1: Double, x: Double): Double {
+        val t = ((x - edge0) / (edge1 - edge0)).coerceIn(0.0, 1.0)
+        return t * t * (3.0 - 2.0 * t)
+    }
+
+    private fun selectiveColorWeight(pixel: DoubleArray, target: DoubleArray): Double {
+        val dL = kotlin.math.abs(selectiveLuma(pixel) - selectiveLuma(target))
+        val dCb = kotlin.math.abs(selectiveCb(pixel) - selectiveCb(target))
+        val dCr = kotlin.math.abs(selectiveCr(pixel) - selectiveCr(target))
+        val colorDist = kotlin.math.sqrt(
+            (dL * 1.35) * (dL * 1.35) + (dCb * 2.4) * (dCb * 2.4) + (dCr * 2.4) * (dCr * 2.4),
+        )
+        return smoothstepD(0.38, 0.06, colorDist)
+    }
+
+    private fun selectiveSpatialWeight(
+        uvX: Double,
+        uvY: Double,
+        pointX: Double,
+        pointY: Double,
+        radius: Double,
+        width: Double,
+        height: Double,
+    ): Double {
+        val minDim = kotlin.math.min(width, height)
+        val dx = (uvX - pointX) * width
+        val dy = (uvY - pointY) * height
+        val distNorm = kotlin.math.hypot(dx, dy) / kotlin.math.max(4.0, radius * minDim)
+        return smoothstepD(1.0, 0.0, distNorm)
+    }
+
+    @Test
+    fun selective_mask_separatesBrightSkyFromDarkStoneAndHasCrispRadius() {
+        val brightSky = doubleArrayOf(0.72, 0.82, 0.95)
+        val darkStone = doubleArrayOf(0.18, 0.17, 0.16)
+
+        // Exact target color is fully selected; bright sky vs dark stone is 0.
+        assertEquals(1.0, selectiveColorWeight(darkStone, darkStone), 1e-9)
+        assertEquals(1.0, selectiveColorWeight(brightSky, brightSky), 1e-9)
+        assertEquals(0.0, selectiveColorWeight(brightSky, darkStone), 1e-9)
+        assertEquals(0.0, selectiveColorWeight(darkStone, brightSky), 1e-9)
+
+        // Small shading variation on the same stone surface still passes.
+        val stoneVariant = doubleArrayOf(0.22, 0.21, 0.20)
+        assertTrue(selectiveColorWeight(stoneVariant, darkStone) > 0.85)
+
+        // Aspect-corrected circular radius: 1024x768, radius 0.28 covers
+        // 0.28 * min(1024, 768) = 215.04 px in every direction.
+        assertEquals(1.0, selectiveSpatialWeight(0.5, 0.5, 0.5, 0.5, 0.28, 1024.0, 768.0), 1e-9)
+        val horizontal = selectiveSpatialWeight(0.5 + 150.0 / 1024.0, 0.5, 0.5, 0.5, 0.28, 1024.0, 768.0)
+        val vertical = selectiveSpatialWeight(0.5, 0.5 + 150.0 / 768.0, 0.5, 0.5, 0.28, 1024.0, 768.0)
+        assertEquals(horizontal, vertical, 1e-9)
+        assertTrue(horizontal > 0.0 && horizontal < 0.5)
+        // Just outside the radius the weight is exactly zero (strict U-Point ring).
+        assertEquals(
+            0.0,
+            selectiveSpatialWeight(0.5 + 216.0 / 1024.0, 0.5, 0.5, 0.5, 0.28, 1024.0, 768.0),
+            1e-9,
+        )
+        // Combined mask: a sky-colored pixel inside the ring still has w == 0
+        // against a dark-stone target, so edits never bleed across objects.
+        val insideRing = selectiveSpatialWeight(0.5, 0.5, 0.5, 0.5, 0.28, 1024.0, 768.0)
+        assertEquals(0.0, insideRing * selectiveColorWeight(brightSky, darkStone), 1e-9)
+        assertEquals(
+            1.0,
+            insideRing * selectiveColorWeight(darkStone, darkStone),
+            1e-9,
+        )
     }
 
     @Test

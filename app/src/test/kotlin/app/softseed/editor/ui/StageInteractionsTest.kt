@@ -83,13 +83,20 @@ class StageInteractionsTest {
 
   @Test
   fun pixelCoord_samplesCorrectSourcePixel() {
+    // floor(uv * size) matches the shader's pixel grid (top-left origin, no flip).
     assertEquals(0, StageInteractions.pixelCoord(0.0, 10))
     assertEquals(9, StageInteractions.pixelCoord(1.0, 10))
-    assertEquals(4, StageInteractions.pixelCoord(0.5, 10))
+    assertEquals(5, StageInteractions.pixelCoord(0.5, 10))
+    assertEquals(2, StageInteractions.pixelCoord(0.25, 10))
+    assertEquals(7, StageInteractions.pixelCoord(0.75, 10))
+    assertEquals(9, StageInteractions.pixelCoord(0.999, 10))
     assertEquals(0, StageInteractions.pixelCoord(-3.0, 10))
     assertEquals(9, StageInteractions.pixelCoord(4.0, 10))
     assertEquals(0, StageInteractions.pixelCoord(0.5, 1))
     assertEquals(0, StageInteractions.pixelCoord(0.5, 0))
+    // Non-square bitmap: each axis uses its own dimension.
+    assertEquals(2, StageInteractions.pixelCoord(0.5, 5))
+    assertEquals(7, StageInteractions.pixelCoord(0.5, 15))
   }
 
   @Test
@@ -102,6 +109,23 @@ class StageInteractionsTest {
     assertEquals(0.0, black.first, 0.0)
     assertEquals(0.0, black.second, 0.0)
     assertEquals(0.0, black.third, 0.0)
+  }
+
+  @Test
+  fun rgbFromArgb_staysNormalizedUnitRangeForEveryChannelValue() {
+    for (v in 0..255) {
+      val argb = (0xFF shl 24) or (v shl 16) or ((255 - v) shl 8) or v
+      val (r, g, b) = StageInteractions.rgbFromArgb(argb)
+      assertEquals(v / 255.0, r, 1e-12)
+      assertEquals((255 - v) / 255.0, g, 1e-12)
+      assertEquals(v / 255.0, b, 1e-12)
+      assertTrue(r in 0.0..1.0 && g in 0.0..1.0 && b in 0.0..1.0)
+    }
+    // Alpha is ignored; channels are never returned on a 0..255 scale.
+    val translucent = StageInteractions.rgbFromArgb(0x80FF8040.toInt())
+    assertEquals(1.0, translucent.first, 1e-9)
+    assertEquals(128.0 / 255.0, translucent.second, 1e-9)
+    assertEquals(64.0 / 255.0, translucent.third, 1e-9)
   }
 
   @Test

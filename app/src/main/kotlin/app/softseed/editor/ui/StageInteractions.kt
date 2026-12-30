@@ -104,11 +104,11 @@ object StageInteractions {
         )
     }
 
-    /** Normalized sample coordinate → nearest bitmap pixel index. */
+    /** Normalized sample coordinate → bitmap pixel index `floor(uv * size)`. */
     fun pixelCoord(uv: Double, size: Int): Int {
         if (size <= 1) return 0
         val clamped = uv.coerceIn(0.0, 1.0)
-        return floor(clamped * (size - 1)).toInt().coerceIn(0, size - 1)
+        return floor(clamped * size).toInt().coerceIn(0, size - 1)
     }
 
     /** Android ARGB int → normalized (r, g, b) channels in [0, 1]. */
@@ -145,7 +145,7 @@ object StageInteractions {
     /** Normalizes a selective point radius matching the shader (raw > 1 is percent). */
     fun normalizeRadius(raw: Double): Double = if (raw > 1.0) raw / 100.0 else raw
 
-    /** Radius persisted on a point (normalized image-height units, clamped 0.05..0.8). */
+    /** Radius persisted on a point (normalized min-dimension units, clamped 0.05..0.8). */
     fun normalizedRadius(raw: Double): Double = normalizeRadius(raw).coerceIn(0.05, 0.8)
 
     /** Applies a dial param key to a selective point. */
