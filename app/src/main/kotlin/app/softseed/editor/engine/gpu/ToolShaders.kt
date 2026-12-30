@@ -144,7 +144,8 @@ object ToolShaders {
      * details — Structure (local contrast) + Sharpening (fine unsharp mask).
      *
      * Web uses a separate blur pass (radius = max(4, min(w,h)*0.014)) fed as uStructBlurTex.
-     * In AGSL we inline a disc blur approximation via blurDisc8.
+     * In AGSL we inline a golden-angle disc blur via blurDisc16 (17 taps) so local
+     * contrast stays smooth on fine texture instead of ringing from an 8-tap kernel.
      */
     object Details {
         const val SHADER_KEY = "tool:details"
@@ -162,7 +163,7 @@ object ToolShaders {
 
         // Structure: medium-radius local luminance clarity
         if (abs(uStructure) > 1e-4) {
-            float blurL = getLuma(blurDisc8(uv, max(4.0, min(uSize.x, uSize.y) * 0.014)));
+            float blurL = getLuma(blurDisc16(uv, max(4.0, min(uSize.x, uSize.y) * 0.014)));
             float hp = l - blurL;
             float clampedHp = hp / (1.0 + abs(hp) * 4.0);
             float delta = clampedHp * uStructure * 0.85;

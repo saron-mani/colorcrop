@@ -171,8 +171,8 @@ class ToolShadersBatchATest {
             "uniform float uStructure;",
             "uniform float uSharpening;",
         ))
-        assertHasHelpers(source, commonHelpers + listOf("blurDisc8("))
-        assertTrue(source.contains("max(4.0, min(uSize.x, uSize.y) * 0.014)"))
+        assertHasHelpers(source, commonHelpers + listOf("blurDisc16("))
+        assertTrue(source.contains("getLuma(blurDisc16(uv, max(4.0, min(uSize.x, uSize.y) * 0.014)))"))
         assertTrue(source.contains("hp / (1.0 + abs(hp) * 4.0)"))
         assertTrue(source.contains("uSharpening > 1e-4"))
         assertTrue(source.contains("smoothstep(0.004, 0.02, abs(detail))"))
@@ -188,6 +188,16 @@ class ToolShadersBatchATest {
 
         assertEquals(0f, writer.floats["uStructure"]!!, 1e-6f)
         assertEquals(0f, writer.floats["uSharpening"]!!, 1e-6f)
+    }
+
+    @Test
+    fun details_binderNormalizesRange() {
+        val spec = ToolShaders.BATCH_A_BY_ID["details"]!!
+        val writer = RecordingUniformSink()
+        val params: JsonMap = mapOf("structure" to -75.0, "sharpening" to 40.0)
+        spec.bindUniforms(writer, params, ToolRenderContext.full(1024, 768), 0f)
+        assertEquals(-0.75f, writer.floats["uStructure"]!!, 1e-6f)
+        assertEquals(0.4f, writer.floats["uSharpening"]!!, 1e-6f)
     }
 
     @Test
