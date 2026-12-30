@@ -606,9 +606,15 @@ class EditorViewModel(
       paramScrubStartValue = it
     }
     val raw = StageInteractions.scrubRaw(start, dxPx, density, param.min, param.max)
-    val snapped = param.snap(raw)
-    updateDraftParam(param.id, snapped.value)
-    showHud("${param.label}  ${snapped.value.toInt()}")
+    val snapped = param.snap(raw)
+    // Curves preset is an index into spline presets; the shader reads the four
+    // point arrays, so the scrub must rewrite them or the slider does nothing.
+    if (draft.tool == "curves" && param.id == "preset") {
+      setCurvesPreset(snapped.value.toInt())
+      return
+    }
+    updateDraftParam(param.id, snapped.value)
+    showHud("${param.label}  ${snapped.value.toInt()}")
   }
 
   /** Clears the captured scrub start when the finger lifts or cancels. */

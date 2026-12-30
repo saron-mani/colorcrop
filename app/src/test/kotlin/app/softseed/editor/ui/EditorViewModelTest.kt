@@ -1301,6 +1301,25 @@ class EditorViewModelTest {
   // ------------------------------------------------------------------
 
   @Test
+  fun curvesPresetScrub_rewritesSplineArrays() = runEditorTest { env ->
+    val vm = env.vm
+    vm.loadSample(SamplePhotos.PORTRAIT)
+    advanceUntilIdle()
+    assertTrue(vm.openTool("curves"))
+    advanceUntilIdle()
+    vm.beginActiveParamScrub()
+    // 48px of a 280px full-range track at density 1 moves preset 0 -> 1.
+    vm.scrubActiveParamBy(48f, 1f)
+    advanceUntilIdle()
+    val params = vm.uiState.value.activeTool!!.params
+    assertEquals(1.0, params.num("preset"), 0.0)
+    val rgbPoints = params["rgbPoints"] as? List<*>
+    assertNotNull(rgbPoints)
+    assertTrue(rgbPoints!!.isNotEmpty())
+    vm.endActiveParamScrub()
+  }
+
+  @Test
   fun curvesPreset_appliesAllFourChannelArrays() = runEditorTest { env ->
     val vm = env.vm
     vm.loadSample(SamplePhotos.PORTRAIT)
