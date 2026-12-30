@@ -1,5 +1,7 @@
 package app.softseed.editor
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -13,17 +15,23 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import app.softseed.editor.engine.io.SharedImageImporter
 import app.softseed.editor.ui.EditorScreen
 import app.softseed.editor.ui.EditorViewModel
 import app.softseed.editor.ui.theme.SoftseedTheme
 import app.softseed.editor.ui.theme.SsBg
 
 class MainActivity : ComponentActivity() {
+  /** Incoming ACTION_SEND / ACTION_EDIT image URI, handled once by Compose. */
+  private val incomingShareUri = mutableStateOf<Uri?>(null)
+
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     // Dark-only app: transparent system bars, light icons drawn over the black canvas.
@@ -31,6 +39,7 @@ class MainActivity : ComponentActivity() {
       statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
       navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
     )
+    handleIncomingIntent(intent)
     setContent {
       SoftseedTheme {
         val factory = remember { EditorViewModel.Factory(applicationContext) }
@@ -45,6 +54,20 @@ class MainActivity : ComponentActivity() {
           contract = ActivityResultContracts.PickVisualMedia(),
         ) { uri ->
           if (uri != null) viewModel.setSecondImageRef(uri.toString())
+        }
+        // Copy a shared image into app cache, then open it straight in the editor.
+        val pendingShare by incomingShareUri
+        LaunchedEffect(pendingShare) {
+          val uri = pendingShare ?: return@LaunchedEffect
+          // Copy first, then clear the keyed state: clearing before the copy
+          // would recompose this effect and cancel the import coroutine.
+          val imported = SharedImageImporter.importToCache(applicationContext, uri)
+          if (imported != null) {
+            viewModel.openUri(imported.uri)
+          } else {
+            viewModel.showPhotoError("Could not open shared image")
+          }
+          incomingShareUri.value = null
         }
         BackHandler(enabled = state.canHandleBack) {
           viewModel.handleBack()
@@ -74,5 +97,33 @@ class MainActivity : ComponentActivity() {
         }
       }
     }
+  }
+
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    setIntent(intent)
+    handleIncomingIntent(intent)
+  }
+
+  /** Accepts image shares (ACTION_SEND) and edits (ACTION_EDIT) via EXTRA_STREAM or data. */
+  private fun handleIncomingIntent(intent: Intent?) {
+    intent ?: return
+    val action = intent.action
+    if (action != Intent.ACTION_SEND && action != Intent.ACTION_EDIT) return
+    val mime = intent.type
+    if (mime != null && !mime.startsWith("image/")) return
+    val stream = extractStreamUri(intent)
+    val uri = if (action == Intent.ACTION_SEND) stream ?: intent.data else intent.data ?: stream
+    if (uri != null) incomingShareUri.value = uri
+  }
+
+  /** Reads EXTRA_STREAM whether a sender delivers a Parcelable Uri or a string URI. */
+  private fun extractStreamUri(intent: Intent): Uri? {
+    val parcelable = runCatching {
+      intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+    }.getOrNull()
+    if (parcelable != null) return parcelable
+    val asText = runCatching { intent.getStringExtra(Intent.EXTRA_STREAM) }.getOrNull()
+    return asText?.takeIf { it.isNotBlank() }?.let { Uri.parse(it) }
   }
 }

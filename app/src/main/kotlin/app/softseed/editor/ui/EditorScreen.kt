@@ -18,6 +18,7 @@ import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -110,7 +111,6 @@ import app.softseed.editor.engine.model.EditLayer
 import app.softseed.editor.engine.model.EditState
 import app.softseed.editor.engine.model.JsonMap
 import app.softseed.editor.engine.model.LookStack
-import app.softseed.editor.engine.model.QuickLooks
 import app.softseed.editor.engine.model.ToolCatalog
 import app.softseed.editor.engine.model.bool
 import app.softseed.editor.engine.model.intOr
@@ -197,9 +197,12 @@ fun EditorScreen(
   viewModel: EditorViewModel,
   modifier: Modifier = Modifier,
 ) {
-  Box(modifier = modifier.fillMaxSize().background(UiRefColors.Bg)) {
+  BoxWithConstraints(modifier = modifier.fillMaxSize().background(UiRefColors.Bg)) {
+    // Split-screen / floating windows: shrink chrome and strips so the photo
+    // stage keeps room and no control is clipped or overlapping.
+    val compact = maxHeight < 480.dp || maxWidth < 320.dp
     Column(modifier = Modifier.fillMaxSize()) {
-      EditorTopBar(state = state, viewModel = viewModel, onOpenPhoto = onOpenPhoto)
+      EditorTopBar(state = state, viewModel = viewModel, onOpenPhoto = onOpenPhoto, compact = compact)
 
       Box(
         modifier = Modifier
@@ -211,6 +214,7 @@ fun EditorScreen(
           state.photo == null -> EmptyStage(
             onOpenPhoto = onOpenPhoto,
             onOpenSample = onOpenSample,
+            compact = compact,
           )
           else -> PhotoStage(
             state = state,
@@ -246,12 +250,23 @@ fun EditorScreen(
       }
 
       when (state.mode) {
-        EditorMode.EMPTY -> EditorBottomChrome(state = state, viewModel = viewModel, enabled = false)
-        EditorMode.IDLE -> EditorBottomChrome(state = state, viewModel = viewModel, enabled = true)
+        EditorMode.EMPTY -> EditorBottomChrome(
+          state = state,
+          viewModel = viewModel,
+          enabled = false,
+          compact = compact,
+        )
+        EditorMode.IDLE -> EditorBottomChrome(
+          state = state,
+          viewModel = viewModel,
+          enabled = true,
+          compact = compact,
+        )
         EditorMode.ACTIVE_TOOL -> ActiveToolDock(
           state = state,
           viewModel = viewModel,
           onPickSecondImage = onPickSecondImage,
+          compact = compact,
         )
       }
     }
@@ -261,6 +276,7 @@ fun EditorScreen(
         state = state,
         catalog = catalog,
         viewModel = viewModel,
+        compact = compact,
       )
     }
   }
@@ -275,11 +291,14 @@ fun EditorScreen(
 private fun EmptyStage(
   onOpenPhoto: () -> Unit,
   onOpenSample: (SamplePhoto) -> Unit,
+  compact: Boolean = false,
 ) {
   Column(
     modifier = Modifier
       .fillMaxSize()
-      .padding(horizontal = SsDimens.Space20),
+      .then(if (compact) Modifier.verticalScroll(rememberScrollState()) else Modifier)
+      .padding(horizontal = SsDimens.Space20)
+      .padding(vertical = if (compact) SsDimens.Space8 else 0.dp),
     horizontalAlignment = Alignment.CenterHorizontally,
     verticalArrangement = Arrangement.Center,
   ) {
@@ -301,22 +320,26 @@ private fun EmptyStage(
       Text(text = "Open Photo", style = SsType.HeroLabel, color = SsBg)
     }
 
-    Spacer(modifier = Modifier.height(SsDimens.Space24))
+    Spacer(modifier = Modifier.height(if (compact) SsDimens.Space12 else SsDimens.Space24))
     Text(
       text = "Or test a sample photo:",
       style = SsType.SampleHeading,
       color = SsTextMuted,
     )
-    Spacer(modifier = Modifier.height(SsDimens.Space12))
+    Spacer(modifier = Modifier.height(if (compact) SsDimens.Space8 else SsDimens.Space12))
 
     Column(
       horizontalAlignment = Alignment.CenterHorizontally,
-      verticalArrangement = Arrangement.spacedBy(SsDimens.SampleGridGap),
+      verticalArrangement = Arrangement.spacedBy(if (compact) SsDimens.Space6 else SsDimens.SampleGridGap),
     ) {
       SamplePhotos.ALL.chunked(2).forEach { rowSamples ->
-        Row(horizontalArrangement = Arrangement.spacedBy(SsDimens.SampleGridGap)) {
+        Row(
+          horizontalArrangement = Arrangement.spacedBy(
+            if (compact) SsDimens.Space6 else SsDimens.SampleGridGap,
+          ),
+        ) {
           rowSamples.forEach { sample ->
-            SampleCard(sample = sample, onClick = { onOpenSample(sample) })
+            SampleCard(sample = sample, onClick = { onOpenSample(sample) }, compact = compact)
           }
         }
       }
@@ -328,6 +351,7 @@ private fun EmptyStage(
 private fun SampleCard(
   sample: SamplePhoto,
   onClick: () -> Unit,
+  compact: Boolean = false,
 ) {
   val context = LocalContext.current
   val thumbnail by produceState<ImageBitmap?>(initialValue = null, sample.assetPath) {
@@ -347,7 +371,7 @@ private fun SampleCard(
   val shape = RoundedCornerShape(SsDimens.Radius10)
   Column(
     modifier = Modifier
-      .width(SsDimens.SampleCardWidth)
+      .width(if (compact) 118.dp else SsDimens.SampleCardWidth)
       .clip(shape)
       .background(SsSurface)
       .border(1.dp, SsBorder, shape)
@@ -356,7 +380,7 @@ private fun SampleCard(
     Box(
       modifier = Modifier
         .fillMaxWidth()
-        .height(SsDimens.SampleThumbHeight)
+        .height(if (compact) 62.dp else SsDimens.SampleThumbHeight)
         .background(SsBgCanvas),
       contentAlignment = Alignment.Center,
     ) {

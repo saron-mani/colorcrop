@@ -30,7 +30,7 @@ import app.softseed.editor.engine.model.JsonMap
 import app.softseed.editor.engine.model.LookStack
 import app.softseed.editor.engine.model.ParamSpec
 import app.softseed.editor.engine.model.Point2D
-import app.softseed.editor.engine.model.QuickLooks
+import app.softseed.editor.engine.model.AutoEnhance
 import app.softseed.editor.engine.model.StackSerializer
 import app.softseed.editor.engine.model.SavedLook
 import app.softseed.editor.engine.model.SelectivePoint
@@ -290,7 +290,7 @@ class EditorViewModel(
         showSelectiveMask = false,
         showSelectivePoints = true,
         selectiveAddMode = true,
-        bottomTab = BottomTab.STYLES,
+        bottomTab = BottomTab.TOOLS,
         splitCompareEnabled = false,
         splitCompareX = EditorUiState.DEFAULT_SPLIT_X,
         isScrubbing = false,
@@ -303,6 +303,11 @@ class EditorViewModel(
 
   fun dismissError() {
     updateState { it.copy(photoError = null, previewError = null) }
+  }
+
+  /** Shows a photo-level error banner (for example a failed share import). */
+  fun showPhotoError(message: String) {
+    updateState { it.copy(photoError = message) }
   }
 
   // ------------------------------------------------------------------
@@ -612,7 +617,7 @@ class EditorViewModel(
   fun autoWandActiveTool() {
     val state = _uiState.value
     val draft = state.edit.activeTool ?: return
-    val params = QuickLooks.autoWandParams(draft.tool) ?: return
+    val params = AutoEnhance.paramsFor(draft.tool) ?: return
     updateState(render = true) { s -> s.copy(eyedropperActive = false, edit = s.edit.updateDraftParams(params)) }
     showHud("Auto-enhance applied")
   }
@@ -776,13 +781,6 @@ class EditorViewModel(
   // ------------------------------------------------------------------
   // Styles / looks
   // ------------------------------------------------------------------
-
-  fun applyQuickLook(name: String): Boolean {
-    if (_uiState.value.photo == null) return false
-    val look = QuickLooks.byName(name) ?: return false
-    applyLookSelection(LookStack.quickLookId(name), look.layers)
-    return true
-  }
 
   fun applySavedLook(look: SavedLook) {
     if (_uiState.value.photo == null) return

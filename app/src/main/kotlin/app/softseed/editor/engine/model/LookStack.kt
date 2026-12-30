@@ -16,8 +16,6 @@ data class LookApplyResult(
  *   collides with template or custom-look layer ids.
  */
 object LookStack {
-    fun quickLookId(name: String): String = "quick:$name"
-
     fun savedLookId(name: String): String = "saved:$name"
 
     fun select(

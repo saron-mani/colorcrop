@@ -30,6 +30,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Redo
 import androidx.compose.material.icons.automirrored.outlined.Undo
@@ -107,6 +108,7 @@ fun SheetOverlay(
   state: EditorUiState,
   catalog: ToolCatalog,
   viewModel: EditorViewModel,
+  compact: Boolean = false,
 ) {
   val sheet = state.sheet ?: return
   val scrim = when (sheet) {
@@ -128,9 +130,9 @@ fun SheetOverlay(
     contentAlignment = if (isDialog) Alignment.Center else Alignment.BottomCenter,
   ) {
     when (sheet) {
-      EditorSheet.Tools -> ToolsSheet(catalog, viewModel)
-      EditorSheet.Stack -> StackSheet(state, viewModel)
-      EditorSheet.Export -> ExportSheet(state, viewModel)
+      EditorSheet.Tools -> ToolsSheet(catalog, viewModel, compact)
+      EditorSheet.Stack -> StackSheet(state, viewModel, compact)
+      EditorSheet.Export -> ExportSheet(state, viewModel, compact)
       EditorSheet.SaveLook -> SaveLookDialog(state, viewModel)
     }
   }
@@ -149,6 +151,8 @@ private fun Modifier.consumeSheetClicks(): Modifier {
 @Composable
 private fun BottomSheet(
   modifier: Modifier = Modifier,
+  compact: Boolean = false,
+  scrollable: Boolean = false,
   content: @Composable ColumnScope.() -> Unit,
 ) {
   val shape = RoundedCornerShape(
@@ -163,9 +167,10 @@ private fun BottomSheet(
       .border(1.dp, UiRefColors.Divider, shape)
       .consumeSheetClicks()
       .navigationBarsPadding()
+      .then(if (scrollable) Modifier.verticalScroll(rememberScrollState()) else Modifier)
       .padding(
-        top = SsDimens.SheetPaddingTop,
-        bottom = SsDimens.SheetPaddingBottom,
+        top = if (compact) SsDimens.Space8 else SsDimens.SheetPaddingTop,
+        bottom = if (compact) SsDimens.Space10 else SsDimens.SheetPaddingBottom,
       ),
     content = content,
   )
@@ -175,11 +180,12 @@ private fun BottomSheet(
 private fun SheetHeader(
   title: String,
   onClose: () -> Unit,
+  compact: Boolean = false,
 ) {
   Row(
     modifier = Modifier
       .fillMaxWidth()
-      .height(56.dp)
+      .height(if (compact) 44.dp else 56.dp)
       .padding(start = 16.dp, end = 4.dp),
     verticalAlignment = Alignment.CenterVertically,
   ) {
@@ -214,10 +220,14 @@ private fun SheetHeader(
 private fun ToolsSheet(
   catalog: ToolCatalog,
   viewModel: EditorViewModel,
+  compact: Boolean = false,
 ) {
   var category by remember { mutableStateOf("ALL") }
-  BottomSheet(modifier = Modifier.fillMaxHeight(0.82f)) {
-    SheetHeader(title = "Tools", onClose = viewModel::closeSheet)
+  BottomSheet(
+    modifier = Modifier.fillMaxHeight(if (compact) 0.94f else 0.82f),
+    compact = compact,
+  ) {
+    SheetHeader(title = "Tools", onClose = viewModel::closeSheet, compact = compact)
     val tabs = listOf(
       "ALL" to "All",
       "REFINE" to "Refine",
@@ -276,7 +286,11 @@ private fun ToolsSheet(
       verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
       items(tools, key = { it.id }) { spec ->
-        ToolGridCell(spec = spec, onClick = { viewModel.openTool(spec.id) })
+        ToolGridCell(
+          spec = spec,
+          onClick = { viewModel.openTool(spec.id) },
+          compact = compact,
+        )
       }
     }
   }
@@ -286,11 +300,12 @@ private fun ToolsSheet(
 private fun ToolGridCell(
   spec: ToolSpec,
   onClick: () -> Unit,
+  compact: Boolean = false,
 ) {
   Column(
     modifier = Modifier
       .fillMaxWidth()
-      .height(124.dp)
+      .height(if (compact) 94.dp else 124.dp)
       .clip(RoundedCornerShape(12.dp))
       .clickable(role = Role.Button, onClick = onClick),
     horizontalAlignment = Alignment.CenterHorizontally,
@@ -330,14 +345,15 @@ private fun ToolGridCell(
 private fun StackSheet(
   state: EditorUiState,
   viewModel: EditorViewModel,
+  compact: Boolean = false,
 ) {
   val layers = state.layers
   var pasteFeedback by remember { mutableStateOf<String?>(null) }
   val context = LocalContext.current
   val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
 
-  BottomSheet {
-    SheetHeader(title = "Edit Stack", onClose = viewModel::closeSheet)
+  BottomSheet(compact = compact) {
+    SheetHeader(title = "Edit Stack", onClose = viewModel::closeSheet, compact = compact)
     if (layers.isEmpty()) {
       Box(
         modifier = Modifier
@@ -369,7 +385,7 @@ private fun StackSheet(
       LazyColumn(
         modifier = Modifier
           .fillMaxWidth()
-          .heightIn(max = 340.dp)
+          .heightIn(max = if (compact) 180.dp else 340.dp)
           .padding(horizontal = SsDimens.Space14),
         verticalArrangement = Arrangement.spacedBy(SsDimens.Space8),
       ) {
@@ -566,10 +582,11 @@ private fun StackIconButton(
 private fun ExportSheet(
   state: EditorUiState,
   viewModel: EditorViewModel,
+  compact: Boolean = false,
 ) {
   val exporting = state.export is ExportUiState.Progress
-  BottomSheet {
-    SheetHeader(title = "Export", onClose = viewModel::closeSheet)
+  BottomSheet(compact = compact, scrollable = compact) {
+    SheetHeader(title = "Export", onClose = viewModel::closeSheet, compact = compact)
 
     Row(
       modifier = Modifier

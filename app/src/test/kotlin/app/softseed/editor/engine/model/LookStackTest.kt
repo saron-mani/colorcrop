@@ -7,8 +7,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Fix 1: Look cards stack atomically — selecting a different Look replaces the
- * prior Look's layers, re-tapping the active Look toggles it off, and cloned
+ * Saved-look stacking rules: selecting a different saved look replaces the
+ * prior look's layers, re-tapping the active look toggles it off, and cloned
  * layers always get fresh ids.
  */
 class LookStackTest {
@@ -23,10 +23,10 @@ class LookStackTest {
       currentLayers = emptyList(),
       activeLookId = null,
       activeLookLayerIds = emptySet(),
-      targetLookId = LookStack.quickLookId("Pop"),
+      targetLookId = LookStack.savedLookId("Pop"),
       templateLayers = template,
     )
-    assertEquals("quick:Pop", result.activeLookId)
+    assertEquals("saved:Pop", result.activeLookId)
     assertEquals(2, result.layers.size)
     assertEquals(result.layers.map { it.id }.toSet(), result.activeLookLayerIds)
     assertTrue(result.layers.none { it.id in setOf("t1", "t2") })
@@ -41,7 +41,7 @@ class LookStackTest {
       currentLayers = emptyList(),
       activeLookId = null,
       activeLookLayerIds = emptySet(),
-      targetLookId = LookStack.quickLookId("Pop"),
+      targetLookId = LookStack.savedLookId("First"),
       templateLayers = listOf(layer("t1"), layer("t2", "details")),
     )
     val manual = layer("manual", "crop")
@@ -50,11 +50,11 @@ class LookStackTest {
       currentLayers = withManual,
       activeLookId = first.activeLookId,
       activeLookLayerIds = first.activeLookLayerIds,
-      targetLookId = LookStack.quickLookId("Drama"),
+      targetLookId = LookStack.savedLookId("Second"),
       templateLayers = listOf(layer("d1", "contrast"), layer("d2", "saturation"), layer("d3", "curves")),
     )
-    assertEquals("quick:Drama", second.activeLookId)
-    assertEquals(4, second.layers.size) // manual + 3 new Drama layers
+    assertEquals("saved:Second", second.activeLookId)
+    assertEquals(4, second.layers.size) // manual + 3 new layers
     assertTrue(second.layers.any { it.id == "manual" })
     assertTrue(second.layers.none { it.id in first.activeLookLayerIds })
     assertTrue(second.activeLookLayerIds.all { it in second.layers.map { layer -> layer.id } })
@@ -86,19 +86,18 @@ class LookStackTest {
   }
 
   @Test
-  fun lookIdsAreNamespacedByKind() {
-    assertEquals("quick:Pop", LookStack.quickLookId("Pop"))
-    assertEquals("saved:Pop", LookStack.savedLookId("Pop"))
-    assertNotEquals(LookStack.quickLookId("Pop"), LookStack.savedLookId("Pop"))
+  fun savedLookIdsAreNamespaced() {
+    assertEquals("saved:My Look", LookStack.savedLookId("My Look"))
+    assertNotEquals(LookStack.savedLookId("A"), LookStack.savedLookId("B"))
   }
 
   @Test
   fun emptyTemplate_clearsActiveLookWithoutAddingLayers() {
     val result = LookStack.select(
       currentLayers = listOf(layer("a")),
-      activeLookId = LookStack.quickLookId("Empty"),
+      activeLookId = LookStack.savedLookId("Empty"),
       activeLookLayerIds = setOf("missing"),
-      targetLookId = LookStack.quickLookId("Other"),
+      targetLookId = LookStack.savedLookId("Other"),
       templateLayers = emptyList(),
     )
     assertEquals(1, result.layers.size)

@@ -38,7 +38,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.softseed.editor.engine.model.LookStack
-import app.softseed.editor.engine.model.QuickLooks
 import app.softseed.editor.ui.BottomTab
 import app.softseed.editor.ui.EditorSheet
 import app.softseed.editor.ui.EditorUiState
@@ -51,6 +50,7 @@ fun EditorBottomChrome(
   state: EditorUiState,
   viewModel: EditorViewModel,
   enabled: Boolean,
+  compact: Boolean = false,
 ) {
   Column(
     modifier = Modifier
@@ -60,12 +60,13 @@ fun EditorBottomChrome(
   ) {
     Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(UiRefColors.Divider.copy(alpha = 0.55f)))
     if (enabled) {
-      if (state.bottomTab == BottomTab.STYLES) {
+      // Built-in presets were removed; only user-saved looks (if any) show here.
+      if (!compact && state.bottomTab == BottomTab.STYLES && state.customLooks.isNotEmpty()) {
         LooksStrip(state = state, viewModel = viewModel)
       }
-      QuickToolsStrip(state = state, viewModel = viewModel)
+      QuickToolsStrip(state = state, viewModel = viewModel, compact = compact)
     }
-    BottomTabs(state = state, viewModel = viewModel, enabled = enabled)
+    BottomTabs(state = state, viewModel = viewModel, enabled = enabled, compact = compact)
   }
 }
 
@@ -88,23 +89,11 @@ private fun LooksStrip(
       onClick = {
         val activeId = state.activeLookId
         if (activeId != null) {
-          val quick = QuickLooks.all().firstOrNull { LookStack.quickLookId(it.name) == activeId }
-          if (quick != null) {
-            viewModel.applyQuickLook(quick.name)
-          } else {
-            val saved = state.customLooks.firstOrNull { LookStack.savedLookId(it.name) == activeId }
-            if (saved != null) viewModel.applySavedLook(saved)
-          }
+          val saved = state.customLooks.firstOrNull { LookStack.savedLookId(it.name) == activeId }
+          if (saved != null) viewModel.applySavedLook(saved)
         }
       },
     )
-    QuickLooks.all().forEach { look ->
-      LookChip(
-        name = look.name,
-        selected = state.activeLookId == LookStack.quickLookId(look.name),
-        onClick = { viewModel.applyQuickLook(look.name) },
-      )
-    }
     state.customLooks.forEach { look ->
       LookChip(
         name = look.name,
@@ -203,35 +192,38 @@ private fun LookChip(
 private fun QuickToolsStrip(
   state: EditorUiState,
   viewModel: EditorViewModel,
+  compact: Boolean = false,
 ) {
   val scrollState = rememberScrollState()
+  val iconBox = if (compact) 40.dp else 48.dp
+  val iconSize = if (compact) 20.dp else 22.dp
   Row(
     modifier = Modifier
       .fillMaxWidth()
       .horizontalScroll(scrollState)
-      .padding(horizontal = 16.dp, vertical = 4.dp),
-    horizontalArrangement = Arrangement.spacedBy(12.dp),
+      .padding(horizontal = 16.dp, vertical = if (compact) 2.dp else 4.dp),
+    horizontalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 12.dp),
   ) {
     QUICK_TOOL_IDS.forEach { toolId ->
       Column(
         modifier = Modifier
-          .width(64.dp)
+          .width(if (compact) 58.dp else 64.dp)
           .clip(RoundedCornerShape(12.dp))
           .clickable(role = Role.Button) { viewModel.openTool(toolId) }
           .padding(vertical = 2.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+        verticalArrangement = Arrangement.spacedBy(if (compact) 2.dp else 4.dp),
       ) {
         Box(
           modifier = Modifier
-            .size(48.dp)
+            .size(iconBox)
             .clip(RoundedCornerShape(12.dp))
             .background(UiRefColors.Panel),
           contentAlignment = Alignment.Center,
         ) {
           ToolIcon(
             toolId = toolId,
-            size = 22.dp,
+            size = iconSize,
             tint = UiRefColors.TextPrimary,
           )
         }
@@ -254,6 +246,7 @@ private fun BottomTabs(
   state: EditorUiState,
   viewModel: EditorViewModel,
   enabled: Boolean,
+  compact: Boolean = false,
 ) {
   val stylesSelected = state.bottomTab == BottomTab.STYLES && state.sheet == null
   val toolsSelected = state.sheet == EditorSheet.Tools
@@ -261,7 +254,7 @@ private fun BottomTabs(
   Row(
     modifier = Modifier
       .fillMaxWidth()
-      .height(56.dp),
+      .height(if (compact) 48.dp else 56.dp),
     verticalAlignment = Alignment.CenterVertically,
   ) {
     BottomTabItem(

@@ -17,7 +17,6 @@ import app.softseed.editor.engine.model.CanonicalSpecs
 import app.softseed.editor.engine.model.EditLayer
 import app.softseed.editor.engine.model.EditState
 import app.softseed.editor.engine.model.LookStack
-import app.softseed.editor.engine.model.QuickLooks
 import app.softseed.editor.engine.model.ToolCatalog
 import app.softseed.editor.engine.model.TestFixtures
 import app.softseed.editor.engine.model.CurvePoint
@@ -147,6 +146,17 @@ class EditorViewModelTest {
     val exportRunner: FakeExportRunner?,
   )
 
+  /** Commits a default-params layer through the normal tool open/apply flow. */
+  private fun commitTool(vm: EditorViewModel, toolId: String) {
+    assertTrue(vm.openTool(toolId))
+    assertTrue(vm.applyActiveTool())
+  }
+
+  private fun commitTwoLayers(vm: EditorViewModel) {
+    commitTool(vm, "tuneImage")
+    commitTool(vm, "details")
+  }
+
   private fun runEditorTest(
     failLoaderWith: Throwable? = null,
     withExportRunner: Boolean = false,
@@ -241,31 +251,46 @@ class EditorViewModelTest {
   }
 
   @Test
-  fun looks_replaceToggle_areAtomicAndUndoable() = runEditorTest { env ->
+  fun savedLooks_replaceToggle_areAtomicAndUndoable() = runEditorTest { env ->
     val vm = env.vm
     vm.loadSample(SamplePhotos.LANDSCAPE)
     advanceUntilIdle()
     env.engine.requests.clear()
 
-    assertFalse(vm.applyQuickLook("No Such Look"))
-    assertTrue(vm.applyQuickLook("Pop"))
-
+    // Built-in presets are gone; a saved look is built from the normal stack.
+    commitTwoLayers(vm)
     var state = vm.uiState.value
     assertEquals(2, state.layers.size)
     assertEquals(listOf("tuneImage", "details"), state.layers.map { it.tool })
-    assertEquals(LookStack.quickLookId("Pop"), state.activeLookId)
-    assertEquals(state.layers.map { it.id }.toSet(), state.activeLookLayerIds)
     assertTrue(state.canUndo)
     assertFalse(state.canRedo)
-    val popIds = state.layers.map { it.id }.toSet()
-    val templateIds = QuickLooks.byName("Pop")!!.layers.map { it.id }.toSet()
-    assertTrue(state.layers.none { it.id in templateIds })
-    assertEquals(2, popIds.size)
+    val layerIdsBeforeSave = state.layers.map { it.id }.toSet()
+    assertEquals(2, layerIdsBeforeSave.size)
     advanceUntilIdle()
     assertEquals(2, env.engine.requests.last().layers.size)
 
-    // Re-tapping the active Look toggles it off in one step (never doubles).
-    assertTrue(vm.applyQuickLook("Pop"))
+    assertTrue(vm.saveCustomLook("  My Look  "))
+    state = vm.uiState.value
+    assertEquals(listOf("My Look"), state.customLooks.map { it.name })
+    assertNull(state.sheet)
+
+    // Clear the working stack, then apply the saved look in one step.
+    vm.undo()
+    vm.undo()
+    assertTrue(vm.uiState.value.layers.isEmpty())
+    advanceUntilIdle()
+    vm.applySavedLook(state.customLooks.single())
+    state = vm.uiState.value
+    assertEquals(2, state.layers.size)
+    assertEquals(LookStack.savedLookId("My Look"), state.activeLookId)
+    assertEquals(state.layers.map { it.id }.toSet(), state.activeLookLayerIds)
+    assertTrue(state.layers.none { it.id in layerIdsBeforeSave })
+    assertEquals(2, state.layers.map { it.id }.toSet().size)
+    advanceUntilIdle()
+    assertEquals(2, env.engine.requests.last().layers.size)
+
+    // Re-applying the active saved look toggles it off in one step (never doubles).
+    vm.applySavedLook(state.customLooks.single())
     state = vm.uiState.value
     assertTrue(state.layers.isEmpty())
     assertNull(state.activeLookId)
@@ -273,43 +298,11 @@ class EditorViewModelTest {
     advanceUntilIdle()
     assertTrue(env.engine.requests.last().layers.isEmpty())
 
-    // Undo restores the Look layers and redo removes them again.
+    // Undo restores the look layers and redo removes them again.
     vm.undo()
     assertEquals(2, vm.uiState.value.layers.size)
     vm.redo()
     assertTrue(vm.uiState.value.layers.isEmpty())
-
-    // Clear history back to the empty stack, then apply a fresh Pop.
-    vm.undo()
-    vm.undo()
-    assertTrue(vm.uiState.value.layers.isEmpty())
-    assertFalse(vm.uiState.value.canUndo)
-    advanceUntilIdle()
-    assertTrue(vm.applyQuickLook("Pop"))
-    state = vm.uiState.value
-    assertEquals(LookStack.quickLookId("Pop"), state.activeLookId)
-    val popBeforeSwap = state.layers.map { it.id }.toSet()
-
-    assertTrue(vm.saveCustomLook("  My Pop  "))
-    state = vm.uiState.value
-    assertEquals(listOf("My Pop"), state.customLooks.map { it.name })
-    assertNull(state.sheet)
-
-    // Applying a different Look swaps the active Look atomically in one step.
-    vm.applySavedLook(state.customLooks.single())
-    state = vm.uiState.value
-    assertEquals(2, state.layers.size)
-    assertEquals(LookStack.savedLookId("My Pop"), state.activeLookId)
-    assertTrue(state.layers.none { it.id in popBeforeSwap })
-    assertEquals(2, state.layers.map { it.id }.toSet().size)
-    advanceUntilIdle()
-    assertEquals(2, env.engine.requests.last().layers.size)
-
-    // Toggling the saved Look off removes only its own layers.
-    vm.applySavedLook(state.customLooks.single())
-    state = vm.uiState.value
-    assertTrue(state.layers.isEmpty())
-    assertNull(state.activeLookId)
   }
 
   @Test
@@ -404,7 +397,7 @@ class EditorViewModelTest {
     env.engine.requests.clear()
 
     // Commit a layer first so the live base has content.
-    assertTrue(vm.applyQuickLook("Pop"))
+    commitTool(vm, "tuneImage")
     advanceUntilIdle()
     val committedCount = vm.uiState.value.layers.size
     assertTrue(committedCount > 0)
@@ -463,7 +456,7 @@ class EditorViewModelTest {
     val vm = env.vm
     vm.loadSample(SamplePhotos.SKY)
     advanceUntilIdle()
-    vm.applyQuickLook("Pop")
+    commitTwoLayers(vm)
     val originalLayers = vm.uiState.value.layers
 
     vm.toggleLayer(0)
@@ -491,7 +484,7 @@ class EditorViewModelTest {
     val vm = env.vm
     vm.loadSample(SamplePhotos.LOWLIGHT)
     advanceUntilIdle()
-    vm.applyQuickLook("Morning")
+    commitTool(vm, "tuneImage")
     advanceUntilIdle()
     env.engine.requests.clear()
     val previewBefore = vm.uiState.value.preview
@@ -501,8 +494,8 @@ class EditorViewModelTest {
     var state = vm.uiState.value
     assertTrue(state.isComparingOriginal)
     assertEquals(0, state.edit.previewLayers.size)
-    assertEquals(2, state.edit.effectiveLayers.size)
-    assertEquals(2, state.layers.size)
+    assertEquals(1, state.edit.effectiveLayers.size)
+    assertEquals(1, state.layers.size)
     // Original photo is drawn from the source bitmap by the stage, so hold and
     // release never queue an offscreen render (no lag, no live desync).
     assertTrue(env.engine.requests.isEmpty())
@@ -517,7 +510,7 @@ class EditorViewModelTest {
     state = vm.uiState.value
     assertFalse(state.isComparingOriginal)
     assertTrue(env.engine.requests.isEmpty())
-    assertEquals(2, state.edit.previewLayers.size)
+    assertEquals(1, state.edit.previewLayers.size)
 
     // A held compare flag is cleared by tool actions and Back.
     vm.setCompareOriginal(true)
@@ -537,7 +530,7 @@ class EditorViewModelTest {
     val vm = env.vm
     vm.loadSample(SamplePhotos.SKY)
     advanceUntilIdle()
-    vm.applyQuickLook("Pop")
+    commitTwoLayers(vm)
     advanceUntilIdle()
     assertNull(vm.uiState.value.splitX)
     env.engine.requests.clear()
@@ -671,7 +664,7 @@ class EditorViewModelTest {
     // Save-look dialog is only offered when the committed stack has layers.
     vm.openSaveLookDialog()
     assertNull(vm.uiState.value.sheet)
-    vm.applyQuickLook("Pop")
+    commitTool(vm, "tuneImage")
     vm.openSaveLookDialog()
     assertEquals(EditorSheet.SaveLook, vm.uiState.value.sheet)
     assertTrue(vm.handleBack())
@@ -685,7 +678,7 @@ class EditorViewModelTest {
     val vm = env.vm
     vm.loadSample(SamplePhotos.PORTRAIT)
     advanceUntilIdle()
-    vm.applyQuickLook("Pop")
+    commitTool(vm, "tuneImage")
     vm.saveCustomLook("Keep Me")
     vm.setSplitCompareEnabled(true)
     vm.setCompareOriginal(true)
@@ -721,13 +714,13 @@ class EditorViewModelTest {
     vm.loadSample(SamplePhotos.PORTRAIT)
     advanceUntilIdle()
 
+    assertEquals(BottomTab.TOOLS, vm.uiState.value.bottomTab)
+    vm.selectBottomTab(BottomTab.STYLES)
     assertEquals(BottomTab.STYLES, vm.uiState.value.bottomTab)
     vm.toggleStylesTab()
     assertEquals(BottomTab.TOOLS, vm.uiState.value.bottomTab)
     vm.toggleStylesTab()
     assertEquals(BottomTab.STYLES, vm.uiState.value.bottomTab)
-    vm.selectBottomTab(BottomTab.TOOLS)
-    assertEquals(BottomTab.TOOLS, vm.uiState.value.bottomTab)
 
     vm.openStackSheet()
     assertEquals(EditorSheet.Stack, vm.uiState.value.sheet)
@@ -755,7 +748,7 @@ class EditorViewModelTest {
       val runner = env.exportRunner!!
       vm.loadSample(SamplePhotos.PORTRAIT)
       advanceUntilIdle()
-      vm.applyQuickLook("Pop")
+      commitTwoLayers(vm)
       vm.openExportSheet()
 
       vm.setExportFormat(ExportFormat.Format.WEBP)
@@ -802,13 +795,14 @@ class EditorViewModelTest {
     assertNull(vm.uiState.value.previewError)
 
     env.engine.failNext = IllegalStateException("shader compile failed")
-    vm.applyQuickLook("Pop")
+    // A non-live tool renders through the offscreen path directly.
+    assertTrue(vm.openTool("perspective"))
     advanceUntilIdle()
     assertEquals("shader compile failed", vm.uiState.value.previewError)
     // The previous good frame stays on screen instead of flashing blank.
     assertEquals(640, vm.uiState.value.preview?.width)
 
-    vm.undo()
+    assertTrue(vm.applyActiveTool())
     advanceUntilIdle()
     assertNull(vm.uiState.value.previewError)
     assertNotNull(vm.uiState.value.preview)
@@ -1480,8 +1474,8 @@ class EditorViewModelTest {
     vm.loadSample(SamplePhotos.PORTRAIT)
     advanceUntilIdle()
 
-    // Apply a look to create layers
-    assertTrue(vm.applyQuickLook("Pop"))
+    // Apply two tool layers to create a stack
+    commitTwoLayers(vm)
     advanceUntilIdle()
     val originalLayers = vm.uiState.value.layers
     assertEquals(2, originalLayers.size)

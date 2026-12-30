@@ -19,11 +19,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Redo
 import androidx.compose.material.icons.automirrored.outlined.Undo
+import androidx.compose.material.icons.outlined.AddPhotoAlternate
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Compare
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Layers
-import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.RemoveRedEye
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -67,6 +67,7 @@ fun EditorTopBar(
   state: EditorUiState,
   viewModel: EditorViewModel,
   onOpenPhoto: () -> Unit,
+  compact: Boolean = false,
 ) {
   val activeTool = state.activeTool
   val hasPhoto = state.photo != null
@@ -75,23 +76,23 @@ fun EditorTopBar(
       .fillMaxWidth()
       .background(UiRefColors.Bg)
       .statusBarsPadding()
-      .height(56.dp)
+      .height(if (compact) 48.dp else 56.dp)
       .padding(horizontal = 4.dp),
     verticalAlignment = Alignment.CenterVertically,
   ) {
     if (activeTool == null) {
       Box(
         modifier = Modifier
-          .size(48.dp)
+          .size(if (compact) 44.dp else 48.dp)
           .clip(RoundedCornerShape(12.dp))
           .clickable(role = Role.Button, onClick = onOpenPhoto),
         contentAlignment = Alignment.Center,
       ) {
         Icon(
-          imageVector = Icons.Outlined.Menu,
+          imageVector = Icons.Outlined.AddPhotoAlternate,
           contentDescription = "Open photo",
           tint = UiRefColors.IconInactive,
-          modifier = Modifier.size(24.dp),
+          modifier = Modifier.size(if (compact) 22.dp else 24.dp),
         )
       }
       Row(
@@ -149,7 +150,7 @@ fun EditorTopBar(
       }
       Text(
         text = state.toolName(activeTool.tool),
-        style = TextStyle(fontSize = 18.sp, fontWeight = FontWeight.Medium),
+        style = TextStyle(fontSize = if (compact) 16.sp else 18.sp, fontWeight = FontWeight.Medium),
         color = UiRefColors.TextPrimary,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,

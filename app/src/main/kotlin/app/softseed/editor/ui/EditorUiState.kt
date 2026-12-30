@@ -75,7 +75,7 @@ data class EditorUiState(
   val photoError: String? = null,
   val edit: EditState = EditState(),
   val sheet: EditorSheet? = null,
-  val bottomTab: BottomTab = BottomTab.STYLES,
+  val bottomTab: BottomTab = BottomTab.TOOLS,
   val splitCompareEnabled: Boolean = false,
   /** Divider position in fitted-canvas UV, kept inside a grabbable range. */
   val splitCompareX: Float = DEFAULT_SPLIT_X,

@@ -70,7 +70,7 @@ import androidx.compose.ui.unit.sp
 import app.softseed.editor.engine.model.CanonicalSpecs
 import app.softseed.editor.engine.model.CurvePresets
 import app.softseed.editor.engine.model.JsonMap
-import app.softseed.editor.engine.model.QuickLooks
+import app.softseed.editor.engine.model.AutoEnhance
 import app.softseed.editor.engine.model.bool
 import app.softseed.editor.engine.model.intOr
 import app.softseed.editor.engine.model.selectivePoints
@@ -211,6 +211,7 @@ fun ParamMenuOverlay(
 private fun ActiveParamValueBar(
   state: EditorUiState,
   viewModel: EditorViewModel,
+  compact: Boolean = false,
 ) {
   val activeTool = state.activeTool ?: return
   val spec = viewModel.catalog.tool(activeTool.tool) ?: return
@@ -223,13 +224,13 @@ private fun ActiveParamValueBar(
   Row(
     modifier = Modifier
       .fillMaxWidth()
-      .height(36.dp)
+      .height(if (compact) 28.dp else 36.dp)
       .padding(horizontal = 16.dp),
     verticalAlignment = Alignment.CenterVertically,
   ) {
     Text(
       text = param.label,
-      style = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.Medium),
+      style = TextStyle(fontSize = if (compact) 12.sp else 14.sp, fontWeight = FontWeight.Medium),
       color = UiRefColors.Text,
       maxLines = 1,
       overflow = TextOverflow.Ellipsis,
@@ -238,7 +239,7 @@ private fun ActiveParamValueBar(
     Text(
       text = formatParamValue(param, current),
       style = TextStyle(
-        fontSize = 16.sp,
+        fontSize = if (compact) 14.sp else 16.sp,
         fontWeight = FontWeight.SemiBold,
         fontFeatureSettings = "tnum",
       ),
@@ -252,6 +253,7 @@ private fun ActiveParamValueBar(
 private fun DialSlider(
   state: EditorUiState,
   viewModel: EditorViewModel,
+  compact: Boolean = false,
 ) {
   val activeTool = state.activeTool ?: return
   val spec = viewModel.catalog.tool(activeTool.tool) ?: return
@@ -276,7 +278,7 @@ private fun DialSlider(
         modifier = Modifier
           .widthIn(max = 280.dp)
           .fillMaxWidth()
-          .height(32.dp)
+          .height(if (compact) 24.dp else 32.dp)
           .pointerInput(activeTool.tool, param.id, state.activeParamIndex, densityScale) {
             val insetPx = 8.dp.toPx()
             val trackWidthPx = size.width.toFloat()
@@ -332,10 +334,16 @@ private fun DialSlider(
         for (i in 0 until 41) {
           val tickX = trackStart + (i / 40f) * trackW
           val isMajor = i % 5 == 0
+          val tickStart = if (compact) 5.dp.toPx() else 8.dp.toPx()
+          val tickEnd = if (compact) {
+            if (isMajor) 9.dp.toPx() else 7.dp.toPx()
+          } else {
+            if (isMajor) 13.dp.toPx() else 11.dp.toPx()
+          }
           drawLine(
             color = Color(0xFF666666).copy(alpha = if (isMajor) 1f else 0.55f),
-            start = Offset(tickX, centerY + 8.dp.toPx()),
-            end = Offset(tickX, centerY + (if (isMajor) 13.dp.toPx() else 11.dp.toPx())),
+            start = Offset(tickX, centerY + tickStart),
+            end = Offset(tickX, centerY + tickEnd),
             strokeWidth = 1.dp.toPx(),
           )
         }
@@ -351,15 +359,16 @@ private fun DialSlider(
           size = Size((thumbX - trackStart).coerceAtLeast(0f), trackH),
           cornerRadius = CornerRadius(trackH / 2f),
         )
+        val thumbRadius = if (compact) 6.dp.toPx() else 8.dp.toPx()
         drawCircle(
           color = Color.White,
           center = Offset(thumbX, centerY),
-          radius = 8.dp.toPx(),
+          radius = thumbRadius,
         )
         drawCircle(
           color = UiRefColors.Accent,
           center = Offset(thumbX, centerY),
-          radius = 3.dp.toPx(),
+          radius = if (compact) 2.5.dp.toPx() else 3.dp.toPx(),
         )
       }
     }
@@ -888,8 +897,11 @@ fun ActiveToolDock(
   state: EditorUiState,
   viewModel: EditorViewModel,
   onPickSecondImage: (() -> Unit)? = null,
+  compact: Boolean = false,
 ) {
   val activeTool = state.activeTool ?: return
+  val actionHit = if (compact) 44.dp else 48.dp
+  val actionIcon = if (compact) 22.dp else 24.dp
 
   Column(
     modifier = Modifier
@@ -899,25 +911,38 @@ fun ActiveToolDock(
   ) {
     Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(UiRefColors.Divider.copy(alpha = 0.55f)))
     // Live value bar pinned above the scrub ruler.
-    ActiveParamValueBar(state = state, viewModel = viewModel)
+    ActiveParamValueBar(state = state, viewModel = viewModel, compact = compact)
     // DialSlider: 280 dp ruler
-    DialSlider(state = state, viewModel = viewModel)
+    DialSlider(state = state, viewModel = viewModel, compact = compact)
 
-    // Option strips for hidden params (color bands, curves presets, etc.)
-    OptionStrips(state = state, viewModel = viewModel, onPickSecondImage = onPickSecondImage)
+    // Option strips for hidden params (color bands, curves presets, etc.).
+    // In compact heights they scroll inside a bounded box so the action bar
+    // never gets clipped and the photo stage keeps space.
+    if (compact) {
+      Box(
+        modifier = Modifier
+          .fillMaxWidth()
+          .heightIn(max = 92.dp)
+          .verticalScroll(rememberScrollState()),
+      ) {
+        OptionStrips(state = state, viewModel = viewModel, onPickSecondImage = onPickSecondImage)
+      }
+    } else {
+      OptionStrips(state = state, viewModel = viewModel, onPickSecondImage = onPickSecondImage)
+    }
 
     // Action bar — 56 dp, cancel #9E9E9E left, tool controls center, apply amber right.
     Row(
       modifier = Modifier
         .fillMaxWidth()
-        .height(56.dp)
+        .height(if (compact) 48.dp else 56.dp)
         .padding(horizontal = 12.dp),
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.SpaceBetween,
     ) {
       Box(
         modifier = Modifier
-          .size(48.dp)
+          .size(actionHit)
           .clip(CircleShape)
           .clickable(role = Role.Button, onClick = viewModel::cancelActiveTool),
         contentAlignment = Alignment.Center,
@@ -926,13 +951,17 @@ fun ActiveToolDock(
           imageVector = Icons.Outlined.Close,
           contentDescription = "Cancel tool",
           tint = UiRefColors.TextSecondary,
-          modifier = Modifier.size(24.dp),
+          modifier = Modifier.size(actionIcon),
         )
       }
       Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(
-          if (activeTool.tool == "crop") SsDimens.Space6 else SsDimens.CenterActionsGap,
+          when {
+            activeTool.tool == "crop" -> SsDimens.Space6
+            compact -> SsDimens.Space6
+            else -> SsDimens.CenterActionsGap
+          },
         ),
       ) {
         if (activeTool.tool == "crop") {
@@ -1055,7 +1084,7 @@ fun ActiveToolDock(
               onClick = viewModel::toggleWhiteBalancePickMode,
             )
           } else {
-            val wandParams = QuickLooks.autoWandParams(activeTool.tool)
+            val wandParams = AutoEnhance.paramsFor(activeTool.tool)
             if (wandParams != null) {
               ActionCircleButton(
                 icon = Icons.Outlined.AutoAwesome,
@@ -1081,7 +1110,7 @@ fun ActiveToolDock(
       }
       Box(
         modifier = Modifier
-          .size(48.dp)
+          .size(actionHit)
           .clip(CircleShape)
           .clickable(role = Role.Button) { viewModel.applyActiveTool() },
         contentAlignment = Alignment.Center,
@@ -1090,7 +1119,7 @@ fun ActiveToolDock(
           imageVector = Icons.Outlined.Check,
           contentDescription = "Apply tool",
           tint = UiRefColors.Accent,
-          modifier = Modifier.size(24.dp),
+          modifier = Modifier.size(actionIcon),
         )
       }
     }
