@@ -1245,7 +1245,12 @@ private fun ActiveToolOverlay(
       "vignette" -> {
         val cx = params.num("centerX", 0.5).toFloat()
         val cy = params.num("centerY", 0.5).toFloat()
-        val radius = (params.num("roundness", 50.0) / 100.0 * 0.5 + 0.1).coerceIn(0.05, 0.5).toFloat()
+        val feather = (params.num("feather", 60.0) / 100.0).coerceIn(0.0, 1.0).toFloat()
+        // Match the shader: the vignette transition runs from edgeStart to edgeStart+edgeWidth
+        // on dist = |d * aspectVec| * 1.4142. Draw the ring at the mid-point of that transition.
+        val edgeStart = 0.28f + (0.55f - 0.28f) * (1f - feather * 0.5f)
+        val edgeWidth = 0.12f + (0.85f - 0.12f) * feather
+        val radius = ((edgeStart + edgeWidth * 0.5f) / 1.4142f).coerceIn(0.08f, 0.7f)
         val center = uvToPx(cx.toDouble(), cy.toDouble())
         val rPx = radius * min(widthPx, heightPx)
         drawCircle(color = ssAccent.copy(alpha = 0.16f), center = center, radius = rPx)
