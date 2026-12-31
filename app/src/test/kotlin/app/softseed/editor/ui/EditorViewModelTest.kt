@@ -17,6 +17,7 @@ import app.softseed.editor.engine.math.SizeI
 import app.softseed.editor.engine.model.CanonicalSpecs
 import app.softseed.editor.engine.model.EditLayer
 import app.softseed.editor.engine.model.EditState
+import app.softseed.editor.engine.model.FacePose
 import app.softseed.editor.engine.model.LookStack
 import app.softseed.editor.engine.model.Point2D
 import app.softseed.editor.engine.model.ToolCatalog
@@ -2184,6 +2185,60 @@ class EditorViewModelTest {
     vm.updateDraftParams(linkedMapOf("filter" to "red"))
     advanceUntilIdle()
     assertEquals("red", vm.uiState.value.activeTool!!.params.str("filter"))
+  }
+
+  @Test
+  fun headPoseFacePose_textFramesAndDoubleExposureControls_updateDraft() = runEditorTest { env ->
+    val vm = env.vm
+    vm.loadSample(SamplePhotos.PORTRAIT)
+    advanceUntilIdle()
+    assertTrue(vm.openTool("headPose"))
+    advanceUntilIdle()
+    val hp = vm.uiState.value.activeTool!!.params
+    val face = FacePose.fromJson(hp["facePose"])
+    assertNotNull(face)
+    assertTrue(face!!.rx > 0.0 && face.ry > 0.0)
+    vm.applyActiveTool()
+    advanceUntilIdle()
+
+    assertTrue(vm.openTool("frames"))
+    advanceUntilIdle()
+    vm.updateDraftParams(linkedMapOf("color" to "#000000"))
+    vm.updateDraftParams(linkedMapOf("style" to 5))
+    advanceUntilIdle()
+    val fp = vm.uiState.value.activeTool!!.params
+    assertEquals("#000000", fp.str("color"))
+    assertEquals(5, fp.intOr("style"))
+    vm.applyActiveTool()
+    advanceUntilIdle()
+
+    assertTrue(vm.openTool("text"))
+    advanceUntilIdle()
+    vm.setTextParam("text", "Hello")
+    vm.setTextParam("color", "#ff3b30")
+    vm.setTextParam("scale", 150.0)
+    advanceUntilIdle()
+    val tp = vm.uiState.value.activeTool!!.params
+    assertEquals("Hello", tp.str("text"))
+    assertEquals("#ff3b30", tp.str("color"))
+    assertEquals(150.0, tp.num("scale"), 0.0)
+    vm.setTextPosition(0.3f, 0.4f)
+    advanceUntilIdle()
+    assertEquals(0.3, vm.uiState.value.activeTool!!.params.num("x"), 1e-4)
+    assertEquals(0.4, vm.uiState.value.activeTool!!.params.num("y"), 1e-4)
+    vm.applyActiveTool()
+    advanceUntilIdle()
+
+    assertTrue(vm.openTool("doubleExposure"))
+    advanceUntilIdle()
+    vm.setSecondImageRef("/samples/landscape.jpg")
+    advanceUntilIdle()
+    vm.moveDoubleExposureSecond(0.25f, -0.1f, 0f, 0f)
+    advanceUntilIdle()
+    assertEquals(0.25, vm.uiState.value.activeTool!!.params.num("tx"), 1e-4)
+    assertEquals(-0.1, vm.uiState.value.activeTool!!.params.num("ty"), 1e-4)
+    vm.moveDoubleExposureSecond(5f, 0f, 0.9f, 0f)
+    assertEquals(1.0, vm.uiState.value.activeTool!!.params.num("tx"), 1e-4)
   }
 
   @Test

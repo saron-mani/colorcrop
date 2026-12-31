@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -57,6 +58,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -74,6 +76,7 @@ import app.softseed.editor.engine.model.JsonMap
 import app.softseed.editor.engine.model.AutoEnhance
 import app.softseed.editor.engine.model.bool
 import app.softseed.editor.engine.model.intOr
+import app.softseed.editor.engine.model.num
 import app.softseed.editor.engine.model.selectivePoints
 import app.softseed.editor.engine.model.str
 import app.softseed.editor.ui.EditorUiState
@@ -371,6 +374,76 @@ private fun DialSlider(
 // Option strips (P4.4) — hidden-param chips for each tool
 // ===========================================================================
 
+private val FRAME_COLORS: List<Pair<String, String>> = listOf(
+  "White" to "#ffffff", "Cream" to "#f5f4f0", "Sand" to "#e6d5b8",
+  "Grey" to "#8e8e93", "Charcoal" to "#2c2c2e", "Black" to "#000000",
+)
+
+private val TEXT_COLORS: List<Pair<String, String>> = listOf(
+  "White" to "#ffffff", "Black" to "#000000", "Amber" to "#f5b800",
+  "Red" to "#ff3b30", "Blue" to "#2f6bff", "Green" to "#34c759",
+)
+
+@Composable
+private fun ColorPickerStrips(
+  title: String,
+  options: List<Pair<String, String>>,
+  selected: String,
+  onSelect: (String) -> Unit,
+) {
+  Column(modifier = Modifier.fillMaxWidth()) {
+    Text(
+      text = title,
+      style = SsType.Body,
+      color = SsTheme.textMuted,
+      modifier = Modifier.padding(horizontal = SsDimens.Space10).padding(top = SsDimens.Space8),
+    )
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .horizontalScroll(rememberScrollState())
+        .padding(horizontal = SsDimens.Space10, vertical = SsDimens.Space6),
+      horizontalArrangement = Arrangement.spacedBy(SsDimens.Space10),
+    ) {
+      options.forEach { (name, hex) ->
+        val isSelected = selected.equals(hex, ignoreCase = true)
+        val swatch = try {
+          Color(android.graphics.Color.parseColor(hex))
+        } catch (_: Throwable) {
+          Color.Gray
+        }
+        Column(
+          horizontalAlignment = Alignment.CenterHorizontally,
+          modifier = Modifier
+            .clip(RoundedCornerShape(SsDimens.Space8))
+            .clickable(role = Role.Button) { onSelect(hex) }
+            .padding(vertical = SsDimens.Space4),
+        ) {
+          Box(
+            modifier = Modifier
+              .size(28.dp)
+              .clip(CircleShape)
+              .background(swatch)
+              .border(
+                width = if (isSelected) 2.dp else 1.dp,
+                color = if (isSelected) SsTheme.accent else SsTheme.borderSoft,
+                shape = CircleShape,
+              ),
+          )
+          Spacer(modifier = Modifier.height(SsDimens.Space4))
+          Text(
+            text = name,
+            style = SsType.Body,
+            color = if (isSelected) SsTheme.accent else SsTheme.textMuted,
+            maxLines = 1,
+            softWrap = false,
+          )
+        }
+      }
+    }
+  }
+}
+
 @Composable
 private fun OptionStrips(
   state: EditorUiState,
@@ -413,7 +486,7 @@ private fun OptionStrips(
         viewModel.setGrainyFilmStyle(CanonicalSpecs.GRAINY_FILM_STYLE_NAMES.indexOf(label))
       },
     )
-    "hdrScape", "vintage", "drama", "noir", "grunge", "retrolux", "frames" -> StyleIndexStrips(
+    "hdrScape", "vintage", "drama", "noir", "grunge", "retrolux" -> StyleIndexStrips(
       title = "Style",
       items = when (toolId) {
         "hdrScape" -> CanonicalSpecs.HDR_SCAPE_STYLE_NAMES
@@ -421,12 +494,25 @@ private fun OptionStrips(
         "drama" -> CanonicalSpecs.DRAMA_STYLE_NAMES
         "noir" -> CanonicalSpecs.NOIR_STYLE_NAMES
         "grunge" -> CanonicalSpecs.GRUNGE_STYLE_NAMES
-        "retrolux" -> CanonicalSpecs.RETROLUX_STYLE_NAMES
-        else -> CanonicalSpecs.FRAMES_STYLE_NAMES
+        else -> CanonicalSpecs.RETROLUX_STYLE_NAMES
       },
       selectedIndex = params.intOr("style", 0),
       onSelect = { index -> viewModel.updateDraftParams(linkedMapOf("style" to index)) },
     )
+    "frames" -> Column(modifier = Modifier.fillMaxWidth()) {
+      StyleIndexStrips(
+        title = "Style",
+        items = CanonicalSpecs.FRAMES_STYLE_NAMES,
+        selectedIndex = params.intOr("style", 0),
+        onSelect = { index -> viewModel.updateDraftParams(linkedMapOf("style" to index)) },
+      )
+      ColorPickerStrips(
+        title = "Frame colour",
+        options = FRAME_COLORS,
+        selected = params.str("color", "#f5f4f0"),
+        onSelect = { hex -> viewModel.updateDraftParams(linkedMapOf("color" to hex)) },
+      )
+    }
     "portrait" -> StyleIndexStrips(
       title = "Style",
       items = CanonicalSpecs.PORTRAIT_PRESET_NAMES,
@@ -924,7 +1010,61 @@ private fun TextStrips(
   viewModel: EditorViewModel,
   params: app.softseed.editor.engine.model.JsonMap,
 ) {
+  var caption by remember { mutableStateOf(params.str("text", "")) }
   Column(modifier = Modifier.fillMaxWidth()) {
+    Text(text = "Text", style = SsType.Body, color = SsTheme.textMuted, modifier = Modifier.padding(horizontal = SsDimens.Space10).padding(top = SsDimens.Space8))
+    val inputShape = RoundedCornerShape(SsDimens.Radius8)
+    BasicTextField(
+      value = caption,
+      onValueChange = { next ->
+        caption = next
+        viewModel.setTextParam("text", next)
+      },
+      singleLine = true,
+      textStyle = SsType.BodyStrong.copy(color = SsTheme.textPrimary),
+      cursorBrush = SolidColor(SsTheme.accent),
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = SsDimens.Space10, vertical = SsDimens.Space6)
+        .clip(inputShape)
+        .background(SsTheme.surfaceChip)
+        .border(1.dp, SsTheme.borderSoft, inputShape)
+        .padding(horizontal = SsDimens.Space12, vertical = SsDimens.Space8),
+    )
+    ColorPickerStrips(
+      title = "Colour",
+      options = TEXT_COLORS,
+      selected = params.str("color", "#ffffff"),
+      onSelect = { hex -> viewModel.setTextParam("color", hex) },
+    )
+    Text(text = "Size", style = SsType.Body, color = SsTheme.textMuted, modifier = Modifier.padding(horizontal = SsDimens.Space10).padding(top = SsDimens.Space8))
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .horizontalScroll(rememberScrollState())
+        .padding(horizontal = SsDimens.Space10, vertical = SsDimens.Space6),
+      horizontalArrangement = Arrangement.spacedBy(SsDimens.Space6),
+    ) {
+      listOf(50, 75, 100, 150, 200).forEach { pct ->
+        val selected = kotlin.math.abs(params.num("scale", 100.0) - pct) < 0.5
+        Box(
+          modifier = Modifier
+            .clip(RoundedCornerShape(SsDimens.RadiusPill))
+            .background(if (selected) SsTheme.accent else SsTheme.surfaceChip)
+            .border(1.dp, if (selected) SsTheme.accent else SsTheme.borderSoft, RoundedCornerShape(SsDimens.RadiusPill))
+            .clickable(role = Role.Button) { viewModel.setTextParam("scale", pct.toDouble()) }
+            .padding(horizontal = SsDimens.Space10, vertical = SsDimens.Space6),
+        ) {
+          Text(
+            text = "$pct%",
+            style = SsType.BodyStrong,
+            color = if (selected) SsTheme.accentContent else SsTheme.textLabel,
+            maxLines = 1,
+            softWrap = false,
+          )
+        }
+      }
+    }
     Text(text = "Font", style = SsType.Body, color = SsTheme.textMuted, modifier = Modifier.padding(horizontal = SsDimens.Space10).padding(top = SsDimens.Space8))
     Row(
       modifier = Modifier
@@ -997,6 +1137,7 @@ private fun DoubleExposureStrips(
     Row(
       modifier = Modifier
         .fillMaxWidth()
+        .horizontalScroll(rememberScrollState())
         .padding(horizontal = SsDimens.Space10, vertical = SsDimens.Space6),
       horizontalArrangement = Arrangement.spacedBy(SsDimens.Space6),
     ) {

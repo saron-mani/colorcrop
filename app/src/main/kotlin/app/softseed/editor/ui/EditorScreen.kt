@@ -981,6 +981,60 @@ private fun ActiveToolOverlay(
         }
       }
     }
+    "text" -> Modifier.pointerInput("text", widthPx, heightPx) {
+      awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false)
+        if (down.isConsumed) return@awaitEachGesture
+        val draft = viewModel.uiState.value.edit.activeTool
+        if (draft?.tool != "text") return@awaitEachGesture
+        down.consume()
+        while (true) {
+          val event = awaitPointerEvent()
+          val change = event.changes.firstOrNull { it.id == down.id } ?: break
+          if (!change.pressed) {
+            change.consume()
+            break
+          }
+          val uv = StageInteractions.canvasToUv(
+            change.position.x,
+            change.position.y,
+            widthPx,
+            heightPx,
+            0.0,
+            1.0,
+          )
+          viewModel.setTextPosition(uv.x.toFloat(), uv.y.toFloat())
+          change.consume()
+        }
+      }
+    }
+    "doubleExposure" -> Modifier.pointerInput("doubleExposure", widthPx, heightPx) {
+      awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false)
+        if (down.isConsumed) return@awaitEachGesture
+        val draft = viewModel.uiState.value.edit.activeTool
+        if (draft?.tool != "doubleExposure" || draft.params.str("secondImageDataUrl", "").isEmpty()) {
+          return@awaitEachGesture
+        }
+        down.consume()
+        val startX = draft.params.num("tx", 0.0).toFloat()
+        val startY = draft.params.num("ty", 0.0).toFloat()
+        val downX = down.position.x
+        val downY = down.position.y
+        while (true) {
+          val event = awaitPointerEvent()
+          val change = event.changes.firstOrNull { it.id == down.id } ?: break
+          if (!change.pressed) {
+            change.consume()
+            break
+          }
+          val dx = if (widthPx > 0f) (change.position.x - downX) / widthPx else 0f
+          val dy = if (heightPx > 0f) (change.position.y - downY) / heightPx else 0f
+          viewModel.moveDoubleExposureSecond(dx, dy, startX, startY)
+          change.consume()
+        }
+      }
+    }
     "perspective" -> Modifier.pointerInput("perspective", widthPx, heightPx, densityD) {
       val hitPx = 28f * densityD
       awaitEachGesture {

@@ -1,612 +1,656 @@
-package app.softseed.editor.ui
-
-import android.content.Context
-import android.graphics.Bitmap
-import android.net.Uri
-import androidx.lifecycle.ViewModel
-import androidx.lifecycle.ViewModelProvider
-import androidx.lifecycle.viewModelScope
-import app.softseed.editor.engine.export.ExportAuxProvider
-import app.softseed.editor.engine.gpu.HardwarePreviewEngine
-import app.softseed.editor.engine.gpu.PreviewEngine
-import app.softseed.editor.engine.gpu.PreviewFrame
-import app.softseed.editor.engine.gpu.PreviewRequest
-import app.softseed.editor.engine.gpu.StackGeometry
-import app.softseed.editor.engine.io.ImageSource
-import app.softseed.editor.engine.io.SamplePhoto
-import app.softseed.editor.engine.math.CropMath
+package app.softseed.editor.ui
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.net.Uri
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import app.softseed.editor.engine.export.ExportAuxProvider
+import app.softseed.editor.engine.gpu.HardwarePreviewEngine
+import app.softseed.editor.engine.gpu.PreviewEngine
+import app.softseed.editor.engine.gpu.PreviewFrame
+import app.softseed.editor.engine.gpu.PreviewRequest
+import app.softseed.editor.engine.gpu.StackGeometry
+import app.softseed.editor.engine.io.ImageSource
+import app.softseed.editor.engine.io.SamplePhoto
+import app.softseed.editor.engine.math.CropMath
 import app.softseed.editor.engine.math.CropRect
-import app.softseed.editor.engine.math.Homography
-import app.softseed.editor.engine.math.SizeI
-import app.softseed.editor.engine.math.WhiteBalanceMath
-import app.softseed.editor.engine.model.ActiveToolDraft
-import app.softseed.editor.engine.model.BrushStroke
-import app.softseed.editor.engine.model.CanonicalSpecs
-import app.softseed.editor.engine.model.CurveChannels
-import app.softseed.editor.engine.model.CurvePoint
-import app.softseed.editor.engine.model.CurvePresets
-import app.softseed.editor.engine.model.EditLayer
-import app.softseed.editor.engine.model.EditState
-import app.softseed.editor.engine.model.JsonMap
-import app.softseed.editor.engine.model.LookStack
-import app.softseed.editor.engine.model.ParamSpec
-import app.softseed.editor.engine.model.Point2D
-import app.softseed.editor.engine.model.AutoEnhance
-import app.softseed.editor.engine.model.StackSerializer
-import app.softseed.editor.engine.model.SavedLook
-import app.softseed.editor.engine.model.SelectivePoint
-import app.softseed.editor.engine.model.ToolCatalog
-import app.softseed.editor.engine.model.bool
-import app.softseed.editor.engine.model.newEntityId
-import app.softseed.editor.engine.model.selectivePoints
-import app.softseed.editor.engine.model.str
-import java.util.concurrent.ConcurrentLinkedQueue
-import kotlin.math.atan2
-import kotlin.math.hypot
-import kotlin.math.round
-import kotlin.math.PI
-import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicLong
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ExecutorCoroutineDispatcher
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.asCoroutineDispatcher
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-
-/**
- * Single-screen editor state machine (`MIGRATION_SPEC.md` §2).
- *
- * Owns:
- * - the decoded preview source bitmap and the currently open [LoadedPhoto];
- * - the immutable [EditState] history/draft model;
- * - coalesced background preview rendering ([PreviewEngine], latest request
- *   wins, 384 px proxy while scrubbing and 1920 px idle);
- * - presentation state for sheets / dialogs / compare / split / export.
- *
- * All public methods are main-thread entry points (Compose callbacks / tests).
- * Background loading and rendering hop back onto the caller-safe StateFlow.
- */
-class EditorViewModel(
-  private val photoLoader: PhotoLoader,
-  val catalog: ToolCatalog = ToolCatalog.EMPTY,
-  private val previewEngine: PreviewEngine = HardwarePreviewEngine(),
-  private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-  private val renderDispatcher: CoroutineDispatcher = defaultRenderDispatcher(),
-  private val exportRunner: ExportRunner? = null,
-) : ViewModel() {
-
-  private val ownsRenderDispatcher = renderDispatcher is ExecutorCoroutineDispatcher
-  private val toolNames: Map<String, String> = catalog.tools.associate { it.id to it.name }
-
-  private val _uiState = MutableStateFlow(EditorUiState(toolNames = toolNames))
-  val uiState: StateFlow<EditorUiState> = _uiState.asStateFlow()
-
-  // ------------------------------------------------------------------
-  // Preview rendering: conflated latest-wins background queue
-  // ------------------------------------------------------------------
-
-  private data class RenderJob(
-    val seq: Long,
-    val request: PreviewRequest,
-    val source: Bitmap?,
-  )
-
-  private val renderScope = CoroutineScope(SupervisorJob() + renderDispatcher)
-  private val renderChannel = Channel<RenderJob>(Channel.CONFLATED)
-  private val latestRenderSeq = AtomicLong(0L)
-  private val retiredSources = ConcurrentLinkedQueue<Bitmap>()
-
-  @Volatile
-  private var sourceBitmap: Bitmap? = null
-
-  private var loadGeneration = 0L
-  private var exportJob: Job? = null
-  private var hudJob: Job? = null
-  /** Captured at scrub start so cumulative drag deltas never compound. */
-  private var paramScrubStartValue: Double? = null
-  private var paramScrubParamId: String? = null
-
-  /** 800 ms floating HUD pill (#2E2E2E border, param name + live value). */
-  private val HUD_DURATION_MS = 800L
-
-  init {
-    renderScope.launch {
-      for (job in renderChannel) {
-        renderJob(job)
-      }
-    }
-  }
-
-  private suspend fun renderJob(job: RenderJob) {
-    val frame: PreviewFrame? = try {
-      previewEngine.render(job.request, job.source)
-    } catch (c: CancellationException) {
-      throw c
-    } catch (t: Throwable) {
-      if (job.seq == latestRenderSeq.get()) {
-        _uiState.update { s ->
-          if (s.photo == null) s else s.copy(previewError = t.message ?: "Preview render failed")
-        }
-      }
-      null
-    }
-    if (frame != null && job.seq == latestRenderSeq.get()) {
-      _uiState.update { s ->
-        if (s.photo == null) s else s.copy(preview = frame, previewError = null)
-      }
-    } else if (frame?.bitmap != null && frame.bitmap != sourceBitmap) {
-      // Superseded or dropped frame: own the bitmap and release it eagerly.
-      val dropped = frame.bitmap
-      if (!dropped.isRecycled) dropped.recycle()
-    }
-    drainRetiredSources()
-  }
-
-  private fun drainRetiredSources() {
-    val current = sourceBitmap
-    while (true) {
-      val retired = retiredSources.peek() ?: break
-      if (retired === current) break
-      retiredSources.poll()
-      if (!retired.isRecycled) retired.recycle()
-    }
-  }
-
-  /**
-   * Layers fed to the live preview. While the Crop tool is active the draft
-   * crop layer keeps its rotate90 / straighten / flip transforms but renders
-   * the full [0,1] frame, so the stage never shrinks or double-crops as the
-   * crop rect changes. Apply/export still use the committed rect params.
-   */
-  private fun previewLayersFor(state: EditorUiState): List<EditLayer> {
-    val edit = state.edit
-    if (edit.compareOriginal) return emptyList()
-    val draft = edit.activeTool
-    if (draft != null && draft.tool == "crop") {
-      val params = CropMath.uncroppedParams(draft.params)
-      val idx = draft.editingIndex
-      return if (idx != null && idx in edit.layers.indices) {
-        edit.layers.mapIndexed { i, layer ->
-          if (i == idx) layer.copy(tool = draft.tool, params = params) else layer
-        }
-      } else {
-        edit.layers + EditLayer(
-          id = EditState.DRAFT_LAYER_ID,
-          tool = draft.tool,
-          params = params,
-          enabled = true,
-        )
-      }
-    }
-    return edit.previewLayers
-  }
-
-  /**
-   * Applies [transform]. When [render] is true, bumps the request sequence
-   * before mutating so an in-flight frame for the old state cannot be posted
-   * over the new one, then queues a conflated latest-wins render request.
-   */
-  private var liveMode = false
-
-  private fun updateState(render: Boolean = false, transform: (EditorUiState) -> EditorUiState) {
-    val seq = if (render) latestRenderSeq.incrementAndGet() else 0L
-    _uiState.update(transform)
-    if (!render) return
-    val state = _uiState.value
-    // While the live zero-copy RenderEffect path is active, param updates
-    // must not queue redundant offscreen preview renders (Step 2/3: zero
-    // redundant renders while live). Only the transition into / out of the
-    // live mode queues a render.
-    val wasLive = liveMode
-    val nowLive = LiveToolSupport.isLiveActive(state)
-    liveMode = nowLive
-    if (nowLive && wasLive) return
-    val photo = state.photo ?: return
-    // When transitioning into the live mode, render only the prefix layers
-    // (the base) once; the active draft is applied on top via the live
-    // zero-copy RenderEffect path (never passed into the offscreen prefix
-    // render while live mode is active).
-    val layers = if (nowLive && !wasLive) {
-      LiveToolSupport.prefixLayers(state)
-    } else {
-      previewLayersFor(state)
-    }
-    val request = PreviewRequest(
-      sourceKey = "${photo.source}#${state.sourceVersion}",
-      sourceWidth = photo.previewWidth,
-      sourceHeight = photo.previewHeight,
-      layers = layers,
-      scrubbing = state.isScrubbing,
-      splitCompareX = state.splitX,
-    )
-    renderChannel.trySend(RenderJob(seq, request, sourceBitmap))
-  }
-
-  // ------------------------------------------------------------------
-  // Photo loading
-  // ------------------------------------------------------------------
-
-  /** Opens a picked content URI or bundled asset; resets history on success. */
-  fun loadPhoto(source: ImageSource, sample: SamplePhoto? = null) {
-    val generation = ++loadGeneration
-    updateState {
-      it.copy(loadingPhoto = true, photoError = null, sheet = null)
-    }
-    viewModelScope.launch {
-      try {
-        val data = withContext(ioDispatcher) { photoLoader.load(source, sample) }
-        if (generation != loadGeneration) return@launch
-        applyLoadedPhoto(data)
-      } catch (c: CancellationException) {
-        throw c
-      } catch (t: Throwable) {
-        if (generation != loadGeneration) return@launch
-        updateState {
-          it.copy(loadingPhoto = false, photoError = t.message ?: "Could not open photo")
-        }
-      }
-    }
-  }
-
-  fun openUri(uri: Uri) {
-    loadPhoto(ImageSource.ContentUri(uri))
-  }
-
-  fun loadSample(sample: SamplePhoto) {
-    loadPhoto(ImageSource.Asset(sample.assetPath), sample)
-  }
-
-  private fun applyLoadedPhoto(data: LoadedPhotoData) {
-    val previous = sourceBitmap
-    sourceBitmap = data.bitmap
-    if (previous != null && previous !== data.bitmap) {
-      retiredSources.add(previous)
-    }
-    updateState(render = true) { s ->
-      s.copy(
-        photo = data.photo,
-        sourceVersion = s.sourceVersion + 1,
-        loadingPhoto = false,
-        photoError = null,
-        edit = s.edit.withPhotoLayers(emptyList()),
-        sheet = null,
-        activeLookId = null,
-        activeLookLayerIds = emptySet(),
-        showParamMenu = false,
-        eyedropperActive = false,
-        loupePosition = null,
-        showSelectiveMask = false,
-        showSelectivePoints = true,
-        selectiveAddMode = true,
-        bottomTab = BottomTab.TOOLS,
-        splitCompareEnabled = false,
-        splitCompareX = EditorUiState.DEFAULT_SPLIT_X,
-        isScrubbing = false,
-        preview = null,
-        previewError = null,
-        export = ExportUiState.Idle,
-      )
-    }
-  }
-
-  fun dismissError() {
-    updateState { it.copy(photoError = null, previewError = null) }
-  }
-
-  /** Shows a photo-level error banner (for example a failed share import). */
-  fun showPhotoError(message: String) {
-    updateState { it.copy(photoError = message) }
-  }
-
-  // ------------------------------------------------------------------
-  // Sheets / tabs / dialogs
-  // ------------------------------------------------------------------
-
-  fun openSheet(sheet: EditorSheet) {
-    updateState { it.copy(sheet = sheet) }
-  }
-
-  fun closeSheet() {
-    updateState { it.copy(sheet = null) }
-  }
-
-  fun openToolsSheet() {
-    if (_uiState.value.photo == null) return
-    openSheet(EditorSheet.Tools)
-  }
-
-  fun openStackSheet() {
-    if (_uiState.value.photo == null) return
-    openSheet(EditorSheet.Stack)
-  }
-
-  fun openExportSheet() {
-    if (_uiState.value.photo == null) return
-    updateState { it.copy(sheet = EditorSheet.Export, export = if (it.export is ExportUiState.Progress) it.export else ExportUiState.Idle) }
-  }
-
-  fun openSaveLookDialog() {
-    val state = _uiState.value
-    if (state.photo == null || state.layers.isEmpty()) return
-    openSheet(EditorSheet.SaveLook)
-  }
+import app.softseed.editor.engine.math.Homography
+import app.softseed.editor.engine.math.PortraitMath
+import app.softseed.editor.engine.math.SizeI
+import app.softseed.editor.engine.math.WhiteBalanceMath
+import app.softseed.editor.engine.model.ActiveToolDraft
+import app.softseed.editor.engine.model.BrushStroke
+import app.softseed.editor.engine.model.CanonicalSpecs
+import app.softseed.editor.engine.model.CurveChannels
+import app.softseed.editor.engine.model.CurvePoint
+import app.softseed.editor.engine.model.CurvePresets
+import app.softseed.editor.engine.model.EditLayer
+import app.softseed.editor.engine.model.EditState
+import app.softseed.editor.engine.model.FacePose
+import app.softseed.editor.engine.model.JsonMap
+import app.softseed.editor.engine.model.LookStack
+import app.softseed.editor.engine.model.ParamSpec
+import app.softseed.editor.engine.model.Point2D
+import app.softseed.editor.engine.model.AutoEnhance
+import app.softseed.editor.engine.model.StackSerializer
+import app.softseed.editor.engine.model.SavedLook
+import app.softseed.editor.engine.model.SelectivePoint
+import app.softseed.editor.engine.model.ToolCatalog
+import app.softseed.editor.engine.model.bool
+import app.softseed.editor.engine.model.newEntityId
+import app.softseed.editor.engine.model.selectivePoints
+import app.softseed.editor.engine.model.str
+import java.util.concurrent.ConcurrentLinkedQueue
+import kotlin.math.atan2
+import kotlin.math.hypot
+import kotlin.math.round
+import kotlin.math.PI
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExecutorCoroutineDispatcher
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/**
+ * Single-screen editor state machine (`MIGRATION_SPEC.md` §2).
+ *
+ * Owns:
+ * - the decoded preview source bitmap and the currently open [LoadedPhoto];
+ * - the immutable [EditState] history/draft model;
+ * - coalesced background preview rendering ([PreviewEngine], latest request
+ *   wins, 384 px proxy while scrubbing and 1920 px idle);
+ * - presentation state for sheets / dialogs / compare / split / export.
+ *
+ * All public methods are main-thread entry points (Compose callbacks / tests).
+ * Background loading and rendering hop back onto the caller-safe StateFlow.
+ */
+class EditorViewModel(
+  private val photoLoader: PhotoLoader,
+  val catalog: ToolCatalog = ToolCatalog.EMPTY,
+  private val previewEngine: PreviewEngine = HardwarePreviewEngine(),
+  private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+  private val renderDispatcher: CoroutineDispatcher = defaultRenderDispatcher(),
+  private val exportRunner: ExportRunner? = null,
+) : ViewModel() {
+
+  private val ownsRenderDispatcher = renderDispatcher is ExecutorCoroutineDispatcher
+  private val toolNames: Map<String, String> = catalog.tools.associate { it.id to it.name }
+
+  private val _uiState = MutableStateFlow(EditorUiState(toolNames = toolNames))
+  val uiState: StateFlow<EditorUiState> = _uiState.asStateFlow()
+
+  // ------------------------------------------------------------------
+  // Preview rendering: conflated latest-wins background queue
+  // ------------------------------------------------------------------
+
+  private data class RenderJob(
+    val seq: Long,
+    val request: PreviewRequest,
+    val source: Bitmap?,
+  )
+
+  private val renderScope = CoroutineScope(SupervisorJob() + renderDispatcher)
+  private val renderChannel = Channel<RenderJob>(Channel.CONFLATED)
+  private val latestRenderSeq = AtomicLong(0L)
+  private val retiredSources = ConcurrentLinkedQueue<Bitmap>()
+
+  @Volatile
+  private var sourceBitmap: Bitmap? = null
+
+  private var loadGeneration = 0L
+  private var exportJob: Job? = null
+  private var hudJob: Job? = null
+  /** Captured at scrub start so cumulative drag deltas never compound. */
+  private var paramScrubStartValue: Double? = null
+  private var paramScrubParamId: String? = null
+
+  /** 800 ms floating HUD pill (#2E2E2E border, param name + live value). */
+  private val HUD_DURATION_MS = 800L
+
+  init {
+    renderScope.launch {
+      for (job in renderChannel) {
+        renderJob(job)
+      }
+    }
+  }
+
+  private suspend fun renderJob(job: RenderJob) {
+    val frame: PreviewFrame? = try {
+      previewEngine.render(job.request, job.source)
+    } catch (c: CancellationException) {
+      throw c
+    } catch (t: Throwable) {
+      if (job.seq == latestRenderSeq.get()) {
+        _uiState.update { s ->
+          if (s.photo == null) s else s.copy(previewError = t.message ?: "Preview render failed")
+        }
+      }
+      null
+    }
+    if (frame != null && job.seq == latestRenderSeq.get()) {
+      _uiState.update { s ->
+        if (s.photo == null) s else s.copy(preview = frame, previewError = null)
+      }
+    } else if (frame?.bitmap != null && frame.bitmap != sourceBitmap) {
+      // Superseded or dropped frame: own the bitmap and release it eagerly.
+      val dropped = frame.bitmap
+      if (!dropped.isRecycled) dropped.recycle()
+    }
+    drainRetiredSources()
+  }
+
+  private fun drainRetiredSources() {
+    val current = sourceBitmap
+    while (true) {
+      val retired = retiredSources.peek() ?: break
+      if (retired === current) break
+      retiredSources.poll()
+      if (!retired.isRecycled) retired.recycle()
+    }
+  }
+
+  /**
+   * Layers fed to the live preview. While the Crop tool is active the draft
+   * crop layer keeps its rotate90 / straighten / flip transforms but renders
+   * the full [0,1] frame, so the stage never shrinks or double-crops as the
+   * crop rect changes. Apply/export still use the committed rect params.
+   */
+  private fun previewLayersFor(state: EditorUiState): List<EditLayer> {
+    val edit = state.edit
+    if (edit.compareOriginal) return emptyList()
+    val draft = edit.activeTool
+    if (draft != null && draft.tool == "crop") {
+      val params = CropMath.uncroppedParams(draft.params)
+      val idx = draft.editingIndex
+      return if (idx != null && idx in edit.layers.indices) {
+        edit.layers.mapIndexed { i, layer ->
+          if (i == idx) layer.copy(tool = draft.tool, params = params) else layer
+        }
+      } else {
+        edit.layers + EditLayer(
+          id = EditState.DRAFT_LAYER_ID,
+          tool = draft.tool,
+          params = params,
+          enabled = true,
+        )
+      }
+    }
+    return edit.previewLayers
+  }
+
+  /**
+   * Applies [transform]. When [render] is true, bumps the request sequence
+   * before mutating so an in-flight frame for the old state cannot be posted
+   * over the new one, then queues a conflated latest-wins render request.
+   */
+  private var liveMode = false
+
+  private fun updateState(render: Boolean = false, transform: (EditorUiState) -> EditorUiState) {
+    val seq = if (render) latestRenderSeq.incrementAndGet() else 0L
+    _uiState.update(transform)
+    if (!render) return
+    val state = _uiState.value
+    // While the live zero-copy RenderEffect path is active, param updates
+    // must not queue redundant offscreen preview renders (Step 2/3: zero
+    // redundant renders while live). Only the transition into / out of the
+    // live mode queues a render.
+    val wasLive = liveMode
+    val nowLive = LiveToolSupport.isLiveActive(state)
+    liveMode = nowLive
+    if (nowLive && wasLive) return
+    val photo = state.photo ?: return
+    // When transitioning into the live mode, render only the prefix layers
+    // (the base) once; the active draft is applied on top via the live
+    // zero-copy RenderEffect path (never passed into the offscreen prefix
+    // render while live mode is active).
+    val layers = if (nowLive && !wasLive) {
+      LiveToolSupport.prefixLayers(state)
+    } else {
+      previewLayersFor(state)
+    }
+    val request = PreviewRequest(
+      sourceKey = "${photo.source}#${state.sourceVersion}",
+      sourceWidth = photo.previewWidth,
+      sourceHeight = photo.previewHeight,
+      layers = layers,
+      scrubbing = state.isScrubbing,
+      splitCompareX = state.splitX,
+    )
+    renderChannel.trySend(RenderJob(seq, request, sourceBitmap))
+  }
+
+  // ------------------------------------------------------------------
+  // Photo loading
+  // ------------------------------------------------------------------
+
+  /** Opens a picked content URI or bundled asset; resets history on success. */
+  fun loadPhoto(source: ImageSource, sample: SamplePhoto? = null) {
+    val generation = ++loadGeneration
+    updateState {
+      it.copy(loadingPhoto = true, photoError = null, sheet = null)
+    }
+    viewModelScope.launch {
+      try {
+        val data = withContext(ioDispatcher) { photoLoader.load(source, sample) }
+        if (generation != loadGeneration) return@launch
+        applyLoadedPhoto(data)
+      } catch (c: CancellationException) {
+        throw c
+      } catch (t: Throwable) {
+        if (generation != loadGeneration) return@launch
+        updateState {
+          it.copy(loadingPhoto = false, photoError = t.message ?: "Could not open photo")
+        }
+      }
+    }
+  }
+
+  fun openUri(uri: Uri) {
+    loadPhoto(ImageSource.ContentUri(uri))
+  }
+
+  fun loadSample(sample: SamplePhoto) {
+    loadPhoto(ImageSource.Asset(sample.assetPath), sample)
+  }
+
+  private fun applyLoadedPhoto(data: LoadedPhotoData) {
+    val previous = sourceBitmap
+    sourceBitmap = data.bitmap
+    if (previous != null && previous !== data.bitmap) {
+      retiredSources.add(previous)
+    }
+    updateState(render = true) { s ->
+      s.copy(
+        photo = data.photo,
+        sourceVersion = s.sourceVersion + 1,
+        loadingPhoto = false,
+        photoError = null,
+        edit = s.edit.withPhotoLayers(emptyList()),
+        sheet = null,
+        activeLookId = null,
+        activeLookLayerIds = emptySet(),
+        showParamMenu = false,
+        eyedropperActive = false,
+        loupePosition = null,
+        showSelectiveMask = false,
+        showSelectivePoints = true,
+        selectiveAddMode = true,
+        bottomTab = BottomTab.TOOLS,
+        splitCompareEnabled = false,
+        splitCompareX = EditorUiState.DEFAULT_SPLIT_X,
+        isScrubbing = false,
+        preview = null,
+        previewError = null,
+        export = ExportUiState.Idle,
+      )
+    }
+  }
+
+  fun dismissError() {
+    updateState { it.copy(photoError = null, previewError = null) }
+  }
+
+  /** Shows a photo-level error banner (for example a failed share import). */
+  fun showPhotoError(message: String) {
+    updateState { it.copy(photoError = message) }
+  }
+
+  // ------------------------------------------------------------------
+  // Sheets / tabs / dialogs
+  // ------------------------------------------------------------------
+
+  fun openSheet(sheet: EditorSheet) {
+    updateState { it.copy(sheet = sheet) }
+  }
+
+  fun closeSheet() {
+    updateState { it.copy(sheet = null) }
+  }
+
+  fun openToolsSheet() {
+    if (_uiState.value.photo == null) return
+    openSheet(EditorSheet.Tools)
+  }
+
+  fun openStackSheet() {
+    if (_uiState.value.photo == null) return
+    openSheet(EditorSheet.Stack)
+  }
+
+  fun openExportSheet() {
+    if (_uiState.value.photo == null) return
+    updateState { it.copy(sheet = EditorSheet.Export, export = if (it.export is ExportUiState.Progress) it.export else ExportUiState.Idle) }
+  }
+
+  fun openSaveLookDialog() {
+    val state = _uiState.value
+    if (state.photo == null || state.layers.isEmpty()) return
+    openSheet(EditorSheet.SaveLook)
+  }
 
   fun openAppearanceSheet() {
     openSheet(EditorSheet.Appearance)
   }
-
-  fun selectBottomTab(tab: BottomTab) {
-    updateState { it.copy(bottomTab = tab) }
-  }
-
-  fun toggleStylesTab() {
-    updateState {
-      it.copy(bottomTab = if (it.bottomTab == BottomTab.STYLES) BottomTab.TOOLS else BottomTab.STYLES)
-    }
-  }
-
-  // ------------------------------------------------------------------
-  // Active tool lifecycle
-  // ------------------------------------------------------------------
-
-  /** Opens a tool draft with its spec defaults; returns false when unavailable. */
-  fun openTool(toolId: String): Boolean {
-    val state = _uiState.value
-    if (state.photo == null) return false
-    val spec = catalog.tool(toolId) ?: return false
-    updateState(render = true) { s ->
-      s.copy(
-        sheet = null,
-        isScrubbing = false,
-        showParamMenu = false,
-        eyedropperActive = false,
-        loupePosition = null,
-        showSelectiveMask = false,
-        showSelectivePoints = true,
-        edit = s.edit.setCompareOriginal(false)
-          .openTool(spec.id, spec.createDefaultParams(), editingIndex = null),
-      )
-    }
-    return true
-  }
-
-  /** Reopens an existing layer as a draft seeded from its committed params. */
-  fun reopenLayer(index: Int): Boolean {
-    val state = _uiState.value
-    if (state.photo == null || index !in state.layers.indices) return false
-    updateState(render = true) { s ->
-      s.copy(
-        sheet = null,
-        isScrubbing = false,
-        showParamMenu = false,
-        eyedropperActive = false,
-        loupePosition = null,
-        showSelectiveMask = false,
-        showSelectivePoints = true,
-        edit = s.edit.setCompareOriginal(false).reopenLayer(index),
-      )
-    }
-    return true
-  }
-
-  /** Exposes the decoded preview source for the on-stage loupe (main thread). */
-  fun previewSourceBitmap(): Bitmap? = sourceBitmap?.takeIf { !it.isRecycled }
-
-  /** Samples the source preview at normalized UV; neutral gray when unavailable. */
-  fun sampleSourceColor(x: Double, y: Double): Triple<Double, Double, Double> {
-    val bitmap = previewSourceBitmap() ?: return Triple(0.5, 0.5, 0.5)
-    val w = bitmap.width
-    val h = bitmap.height
-    if (w <= 0 || h <= 0) return Triple(0.5, 0.5, 0.5)
-    return try {
-      val px = StageInteractions.pixelCoord(x, w)
-      val py = StageInteractions.pixelCoord(y, h)
-      StageInteractions.rgbFromArgb(bitmap.getPixel(px, py))
-    } catch (_: Throwable) {
-      Triple(0.5, 0.5, 0.5)
-    }
-  }
-
-  /**
-   * Resolves the displayed value for [param] on [draft]. Selective reads the
-   * active point's own adjustment so each point keeps independent values.
-   */
-  fun activeParamValue(param: ParamSpec, draft: ActiveToolDraft? = _uiState.value.edit.activeTool): Double {
-    if (draft == null) return param.default
-    if (draft.tool == "selective" && param.id in SELECTIVE_POINT_KEYS) {
-      val points = draft.params.selectivePoints()
-      val index = (draft.params["activePoint"] as? Number)?.toInt() ?: 0
-      val point = points.getOrNull(index)
-      if (point != null) return StageInteractions.selectiveParamValue(point, param.id, param.default)
-    }
-    return (draft.params[param.id] as? Number)?.toDouble() ?: param.default
-  }
-
-  fun updateDraftParam(key: String, value: Any?) {
-    val state = _uiState.value
-    val draft = state.edit.activeTool ?: return
-    if (draft.tool == "selective" && key in SELECTIVE_POINT_KEYS && value is Number) {
-      updateState(render = true) { s ->
-        val active = s.edit.activeTool ?: return@updateState s
-        if (active.tool != "selective") return@updateState s
-        val points = active.params.selectivePoints()
-        val index = (active.params["activePoint"] as? Number)?.toInt() ?: 0
-        if (index !in points.indices) return@updateState s
-        val updated = points.toMutableList()
-        updated[index] = StageInteractions.withSelectiveParam(points[index], key, value.toDouble())
-        val patch = LinkedHashMap(active.params).apply {
-          put(key, value.toDouble())
-          put("points", updated.toList())
-        }
-        s.copy(edit = s.edit.copy(activeTool = active.copy(params = patch)))
-      }
-      return
-    }
-    updateState(render = true) { s -> s.copy(edit = s.edit.updateDraftParam(key, value)) }
-  }
-
-  fun updateDraftParams(patch: Map<String, Any?>) {
-    if (_uiState.value.edit.activeTool == null) return
-    updateState(render = true) { s -> s.copy(edit = s.edit.updateDraftParams(patch)) }
-  }
-
-  fun resetActiveTool() {
-    val draft = _uiState.value.edit.activeTool ?: return
-    val defaults = catalog.tool(draft.tool)?.createDefaultParams() ?: emptyMap()
-    updateState(render = true) { s ->
-      s.copy(
-        isScrubbing = false,
-        showParamMenu = false,
-        eyedropperActive = false,
-        loupePosition = null,
-        showSelectiveMask = false,
-        showSelectivePoints = true,
-        selectiveAddMode = true,
-        edit = s.edit.setCompareOriginal(false).resetActiveTool(defaults),
-      )
-    }
-  }
-
-  fun cancelActiveTool() {
-    val state = _uiState.value
-    if (state.edit.activeTool == null) return
-    updateState(render = true) { s ->
-      s.copy(
-        isScrubbing = false,
-        showParamMenu = false,
-        eyedropperActive = false,
-        loupePosition = null,
-        showSelectiveMask = false,
-        showSelectivePoints = true,
-        edit = s.edit.setCompareOriginal(false).cancelActiveTool(),
-      )
-    }
-  }
-
-  fun applyActiveTool(): Boolean {
-    val state = _uiState.value
-    if (state.edit.activeTool == null) return false
-    updateState(render = true) { s ->
-      s.copy(
-        isScrubbing = false,
-        showParamMenu = false,
-        eyedropperActive = false,
-        loupePosition = null,
-        showSelectiveMask = false,
-        showSelectivePoints = true,
-        edit = s.edit.setCompareOriginal(false).applyActiveTool(),
-      )
-    }
-    return true
-  }
-
-  // ------------------------------------------------------------------
-  // P4.3: Active tool presentation (HUD pill, param menu, scrubbing)
-  // ------------------------------------------------------------------
-
-  /** Shows the floating HUD pill for [HUD_DURATION_MS], then clears it. */
-  fun showHud(message: String) {
-    hudJob?.cancel()
-    updateState { it.copy(hudMessage = message, hudToken = it.hudToken + 1) }
-    hudJob = viewModelScope.launch {
-      delay(HUD_DURATION_MS)
-      updateState { it.copy(hudMessage = null) }
-    }
-  }
-
-  /** Toggles the floating parameter list menu on the stage. */
-  fun toggleParamMenu() {
-    val state = _uiState.value
-    if (state.photo == null) return
-    updateState { it.copy(showParamMenu = !state.showParamMenu) }
-  }
-
-  /** Forces the floating parameter menu visible (vertical-drag gesture lock). */
-  fun openParamMenu() {
-    val state = _uiState.value
-    if (state.photo == null || state.edit.activeTool == null) return
-    if (!state.showParamMenu) updateState { it.copy(showParamMenu = true) }
-  }
-
-  /** Dismisses the floating parameter menu (finger lift commits the selection). */
-  fun closeParamMenu() {
-    if (!_uiState.value.showParamMenu) return
-    updateState { it.copy(showParamMenu = false) }
-  }
-
-  /** Cycles the active parameter by [steps] (wraps) and opens the param menu. */
-  fun cycleActiveParam(steps: Int) {
-    val state = _uiState.value
-    val draft = state.edit.activeTool ?: return
-    val spec = catalog.tool(draft.tool) ?: return
-    val indices = paramMenuIndices(draft.tool)
-    if (indices.isEmpty()) return
-    val currentPos = indices.indexOf(state.activeParamIndex).let { if (it < 0) 0 else it }
-    val nextPos = ((currentPos + steps) % indices.size + indices.size) % indices.size
-    val next = indices[nextPos]
-    updateState { it.copy(activeParamIndex = next, showParamMenu = true) }
-    val param = spec.params[next]
-    val current = activeParamValue(param, draft)
-    showHud("${param.label}  ${current.toInt()}")
-  }
-
-  /** Selects the parameter at [index] for scrubbing (clamps, no-op if unchanged). */
-  fun selectActiveParam(index: Int) {
-    val state = _uiState.value
-    val draft = state.edit.activeTool ?: return
-    val spec = catalog.tool(draft.tool) ?: return
-    val params = spec.params
-    if (params.isEmpty()) return
-    val clamped = index.coerceIn(0, params.lastIndex)
-    if (clamped == state.activeParamIndex) return
-    updateState { it.copy(activeParamIndex = clamped) }
-  }
-
-  /** Captures the active parameter's current value once at the start of a drag. */
-  fun beginActiveParamScrub() {
-    val state = _uiState.value
-    val draft = state.edit.activeTool ?: return
-    val spec = catalog.tool(draft.tool) ?: return
-    val param = spec.params.getOrNull(state.activeParamIndex.coerceIn(0, (spec.params.size - 1).coerceAtLeast(0))) ?: return
-    paramScrubParamId = param.id
-    paramScrubStartValue = activeParamValue(param, draft)
-  }
-
-  /**
-   * Scrubs the active parameter from the value captured at drag start:
-   * `value = start + dx / (280 dp px) * span`, then magnetic-snaps. Using the
-   * captured start means tiny touches never compound or jump 0 → 100.
-   */
-  fun scrubActiveParamBy(dxPx: Float, density: Float) {
-    val state = _uiState.value
-    val draft = state.edit.activeTool ?: return
-    val spec = catalog.tool(draft.tool) ?: return
-    val params = spec.params
-    if (params.isEmpty()) return
-    val index = state.activeParamIndex.coerceIn(0, params.lastIndex)
-    val param = params[index]
-    val start = if (paramScrubParamId == param.id) {
-      paramScrubStartValue
-    } else {
-      null
-    } ?: activeParamValue(param, draft).also {
-      paramScrubParamId = param.id
-      paramScrubStartValue = it
-    }
-    val raw = StageInteractions.scrubRaw(start, dxPx, density, param.min, param.max)
+
+  fun selectBottomTab(tab: BottomTab) {
+    updateState { it.copy(bottomTab = tab) }
+  }
+
+  fun toggleStylesTab() {
+    updateState {
+      it.copy(bottomTab = if (it.bottomTab == BottomTab.STYLES) BottomTab.TOOLS else BottomTab.STYLES)
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // Active tool lifecycle
+  // ------------------------------------------------------------------
+
+  /** Opens a tool draft with its spec defaults; returns false when unavailable. */
+  fun openTool(toolId: String): Boolean {
+    val state = _uiState.value
+    if (state.photo == null) return false
+    val spec = catalog.tool(toolId) ?: return false
+    val defaults = if (toolId == "headPose") {
+      // The head-pose warp needs a face box in params; without it the shader
+      // falls back to a passthrough. Estimate it from the source preview.
+      val pose = estimateFacePoseFromBitmap(sourceBitmap) ?: FacePose(0.5, 0.45, 0.28, 0.34)
+      LinkedHashMap(spec.createDefaultParams()).apply {
+        put(
+          "facePose",
+          linkedMapOf<String, Any?>("cx" to pose.cx, "cy" to pose.cy, "rx" to pose.rx, "ry" to pose.ry),
+        )
+      }
+    } else {
+      spec.createDefaultParams()
+    }
+    updateState(render = true) { s ->
+      s.copy(
+        sheet = null,
+        isScrubbing = false,
+        showParamMenu = false,
+        eyedropperActive = false,
+        loupePosition = null,
+        showSelectiveMask = false,
+        showSelectivePoints = true,
+        edit = s.edit.setCompareOriginal(false)
+          .openTool(spec.id, defaults, editingIndex = null),
+      )
+    }
+    return true
+  }
+
+  /** Estimates a face box (normalized) from skin pixels of a small downsampled copy. */
+  private fun estimateFacePoseFromBitmap(bitmap: Bitmap?): FacePose? {
+    val src = bitmap ?: return null
+    if (src.isRecycled) return null
+    val srcW = src.width
+    val srcH = src.height
+    if (srcW <= 0 || srcH <= 0) return null
+    val sw = 64
+    val sh = ((64L * srcH) / srcW).toInt().coerceIn(8, 64)
+    return try {
+      val probs = FloatArray(sw * sh)
+      for (y in 0 until sh) {
+        val py = (y * srcH / sh).coerceIn(0, srcH - 1)
+        for (x in 0 until sw) {
+          val px = (x * srcW / sw).coerceIn(0, srcW - 1)
+          val c = src.getPixel(px, py)
+          probs[y * sw + x] = PortraitMath.skinProbability(
+            android.graphics.Color.red(c) / 255f,
+            android.graphics.Color.green(c) / 255f,
+            android.graphics.Color.blue(c) / 255f,
+          )
+        }
+      }
+      PortraitMath.estimateFacePose(sw, sh, probs)
+    } catch (_: Throwable) {
+      null
+    }
+  }
+
+  /** Reopens an existing layer as a draft seeded from its committed params. */
+  fun reopenLayer(index: Int): Boolean {
+    val state = _uiState.value
+    if (state.photo == null || index !in state.layers.indices) return false
+    updateState(render = true) { s ->
+      s.copy(
+        sheet = null,
+        isScrubbing = false,
+        showParamMenu = false,
+        eyedropperActive = false,
+        loupePosition = null,
+        showSelectiveMask = false,
+        showSelectivePoints = true,
+        edit = s.edit.setCompareOriginal(false).reopenLayer(index),
+      )
+    }
+    return true
+  }
+
+  /** Exposes the decoded preview source for the on-stage loupe (main thread). */
+  fun previewSourceBitmap(): Bitmap? = sourceBitmap?.takeIf { !it.isRecycled }
+
+  /** Samples the source preview at normalized UV; neutral gray when unavailable. */
+  fun sampleSourceColor(x: Double, y: Double): Triple<Double, Double, Double> {
+    val bitmap = previewSourceBitmap() ?: return Triple(0.5, 0.5, 0.5)
+    val w = bitmap.width
+    val h = bitmap.height
+    if (w <= 0 || h <= 0) return Triple(0.5, 0.5, 0.5)
+    return try {
+      val px = StageInteractions.pixelCoord(x, w)
+      val py = StageInteractions.pixelCoord(y, h)
+      StageInteractions.rgbFromArgb(bitmap.getPixel(px, py))
+    } catch (_: Throwable) {
+      Triple(0.5, 0.5, 0.5)
+    }
+  }
+
+  /**
+   * Resolves the displayed value for [param] on [draft]. Selective reads the
+   * active point's own adjustment so each point keeps independent values.
+   */
+  fun activeParamValue(param: ParamSpec, draft: ActiveToolDraft? = _uiState.value.edit.activeTool): Double {
+    if (draft == null) return param.default
+    if (draft.tool == "selective" && param.id in SELECTIVE_POINT_KEYS) {
+      val points = draft.params.selectivePoints()
+      val index = (draft.params["activePoint"] as? Number)?.toInt() ?: 0
+      val point = points.getOrNull(index)
+      if (point != null) return StageInteractions.selectiveParamValue(point, param.id, param.default)
+    }
+    return (draft.params[param.id] as? Number)?.toDouble() ?: param.default
+  }
+
+  fun updateDraftParam(key: String, value: Any?) {
+    val state = _uiState.value
+    val draft = state.edit.activeTool ?: return
+    if (draft.tool == "selective" && key in SELECTIVE_POINT_KEYS && value is Number) {
+      updateState(render = true) { s ->
+        val active = s.edit.activeTool ?: return@updateState s
+        if (active.tool != "selective") return@updateState s
+        val points = active.params.selectivePoints()
+        val index = (active.params["activePoint"] as? Number)?.toInt() ?: 0
+        if (index !in points.indices) return@updateState s
+        val updated = points.toMutableList()
+        updated[index] = StageInteractions.withSelectiveParam(points[index], key, value.toDouble())
+        val patch = LinkedHashMap(active.params).apply {
+          put(key, value.toDouble())
+          put("points", updated.toList())
+        }
+        s.copy(edit = s.edit.copy(activeTool = active.copy(params = patch)))
+      }
+      return
+    }
+    updateState(render = true) { s -> s.copy(edit = s.edit.updateDraftParam(key, value)) }
+  }
+
+  fun updateDraftParams(patch: Map<String, Any?>) {
+    if (_uiState.value.edit.activeTool == null) return
+    updateState(render = true) { s -> s.copy(edit = s.edit.updateDraftParams(patch)) }
+  }
+
+  fun resetActiveTool() {
+    val draft = _uiState.value.edit.activeTool ?: return
+    val defaults = catalog.tool(draft.tool)?.createDefaultParams() ?: emptyMap()
+    updateState(render = true) { s ->
+      s.copy(
+        isScrubbing = false,
+        showParamMenu = false,
+        eyedropperActive = false,
+        loupePosition = null,
+        showSelectiveMask = false,
+        showSelectivePoints = true,
+        selectiveAddMode = true,
+        edit = s.edit.setCompareOriginal(false).resetActiveTool(defaults),
+      )
+    }
+  }
+
+  fun cancelActiveTool() {
+    val state = _uiState.value
+    if (state.edit.activeTool == null) return
+    updateState(render = true) { s ->
+      s.copy(
+        isScrubbing = false,
+        showParamMenu = false,
+        eyedropperActive = false,
+        loupePosition = null,
+        showSelectiveMask = false,
+        showSelectivePoints = true,
+        edit = s.edit.setCompareOriginal(false).cancelActiveTool(),
+      )
+    }
+  }
+
+  fun applyActiveTool(): Boolean {
+    val state = _uiState.value
+    if (state.edit.activeTool == null) return false
+    updateState(render = true) { s ->
+      s.copy(
+        isScrubbing = false,
+        showParamMenu = false,
+        eyedropperActive = false,
+        loupePosition = null,
+        showSelectiveMask = false,
+        showSelectivePoints = true,
+        edit = s.edit.setCompareOriginal(false).applyActiveTool(),
+      )
+    }
+    return true
+  }
+
+  // ------------------------------------------------------------------
+  // P4.3: Active tool presentation (HUD pill, param menu, scrubbing)
+  // ------------------------------------------------------------------
+
+  /** Shows the floating HUD pill for [HUD_DURATION_MS], then clears it. */
+  fun showHud(message: String) {
+    hudJob?.cancel()
+    updateState { it.copy(hudMessage = message, hudToken = it.hudToken + 1) }
+    hudJob = viewModelScope.launch {
+      delay(HUD_DURATION_MS)
+      updateState { it.copy(hudMessage = null) }
+    }
+  }
+
+  /** Toggles the floating parameter list menu on the stage. */
+  fun toggleParamMenu() {
+    val state = _uiState.value
+    if (state.photo == null) return
+    updateState { it.copy(showParamMenu = !state.showParamMenu) }
+  }
+
+  /** Forces the floating parameter menu visible (vertical-drag gesture lock). */
+  fun openParamMenu() {
+    val state = _uiState.value
+    if (state.photo == null || state.edit.activeTool == null) return
+    if (!state.showParamMenu) updateState { it.copy(showParamMenu = true) }
+  }
+
+  /** Dismisses the floating parameter menu (finger lift commits the selection). */
+  fun closeParamMenu() {
+    if (!_uiState.value.showParamMenu) return
+    updateState { it.copy(showParamMenu = false) }
+  }
+
+  /** Cycles the active parameter by [steps] (wraps) and opens the param menu. */
+  fun cycleActiveParam(steps: Int) {
+    val state = _uiState.value
+    val draft = state.edit.activeTool ?: return
+    val spec = catalog.tool(draft.tool) ?: return
+    val indices = paramMenuIndices(draft.tool)
+    if (indices.isEmpty()) return
+    val currentPos = indices.indexOf(state.activeParamIndex).let { if (it < 0) 0 else it }
+    val nextPos = ((currentPos + steps) % indices.size + indices.size) % indices.size
+    val next = indices[nextPos]
+    updateState { it.copy(activeParamIndex = next, showParamMenu = true) }
+    val param = spec.params[next]
+    val current = activeParamValue(param, draft)
+    showHud("${param.label}  ${current.toInt()}")
+  }
+
+  /** Selects the parameter at [index] for scrubbing (clamps, no-op if unchanged). */
+  fun selectActiveParam(index: Int) {
+    val state = _uiState.value
+    val draft = state.edit.activeTool ?: return
+    val spec = catalog.tool(draft.tool) ?: return
+    val params = spec.params
+    if (params.isEmpty()) return
+    val clamped = index.coerceIn(0, params.lastIndex)
+    if (clamped == state.activeParamIndex) return
+    updateState { it.copy(activeParamIndex = clamped) }
+  }
+
+  /** Captures the active parameter's current value once at the start of a drag. */
+  fun beginActiveParamScrub() {
+    val state = _uiState.value
+    val draft = state.edit.activeTool ?: return
+    val spec = catalog.tool(draft.tool) ?: return
+    val param = spec.params.getOrNull(state.activeParamIndex.coerceIn(0, (spec.params.size - 1).coerceAtLeast(0))) ?: return
+    paramScrubParamId = param.id
+    paramScrubStartValue = activeParamValue(param, draft)
+  }
+
+  /**
+   * Scrubs the active parameter from the value captured at drag start:
+   * `value = start + dx / (280 dp px) * span`, then magnetic-snaps. Using the
+   * captured start means tiny touches never compound or jump 0 → 100.
+   */
+  fun scrubActiveParamBy(dxPx: Float, density: Float) {
+    val state = _uiState.value
+    val draft = state.edit.activeTool ?: return
+    val spec = catalog.tool(draft.tool) ?: return
+    val params = spec.params
+    if (params.isEmpty()) return
+    val index = state.activeParamIndex.coerceIn(0, params.lastIndex)
+    val param = params[index]
+    val start = if (paramScrubParamId == param.id) {
+      paramScrubStartValue
+    } else {
+      null
+    } ?: activeParamValue(param, draft).also {
+      paramScrubParamId = param.id
+      paramScrubStartValue = it
+    }
+    val raw = StageInteractions.scrubRaw(start, dxPx, density, param.min, param.max)
     val snapped = param.snap(raw)
     // Curves preset is an index into spline presets; the shader reads the four
     // point arrays, so the scrub must rewrite them or the slider does nothing.
@@ -616,141 +660,141 @@ class EditorViewModel(
     }
     updateDraftParam(param.id, snapped.value)
     showHud("${param.label}  ${snapped.value.toInt()}")
-  }
-
-  /** Clears the captured scrub start when the finger lifts or cancels. */
-  fun endActiveParamScrub() {
-    paramScrubStartValue = null
-    paramScrubParamId = null
-  }
-
-  /** Applies the auto-enhance wand preset for `tuneImage` / `whiteBalance`. */
-  fun autoWandActiveTool() {
-    val state = _uiState.value
-    val draft = state.edit.activeTool ?: return
-    val params = AutoEnhance.paramsFor(draft.tool) ?: return
-    updateState(render = true) { s -> s.copy(eyedropperActive = false, edit = s.edit.updateDraftParams(params)) }
-    showHud("Auto-enhance applied")
-  }
-
-  // ------------------------------------------------------------------
-  // White Balance: pixel-based Auto (Gray-World) + neutral eyedropper
-  // ------------------------------------------------------------------
-
-  /** Arms/disarms the White Balance neutral eyedropper. */
-  fun toggleWhiteBalancePickMode() {
-    val state = _uiState.value
-    if (state.edit.activeTool?.tool != "whiteBalance") return
-    val on = !state.eyedropperActive
-    updateState { it.copy(eyedropperActive = on) }
-    if (on) showHud("Tap a neutral gray or white area")
-  }
-
-  /**
-   * Renders the stack before the active White Balance draft at proxy size and
-   * samples it, mirroring the web reference's `layersBefore` sampling.
-   */
-  private suspend fun renderWhiteBalanceBase(draft: ActiveToolDraft): Bitmap? {
-    val state = _uiState.value
-    val photo = state.photo ?: return null
-    val layersBefore = draft.editingIndex?.let { state.edit.layers.take(it) } ?: state.edit.layers
-    val request = PreviewRequest(
-      sourceKey = "${photo.source}#${state.sourceVersion}",
-      sourceWidth = photo.previewWidth,
-      sourceHeight = photo.previewHeight,
-      layers = layersBefore,
-      scrubbing = true,
-    )
-    return try {
-      withContext(renderDispatcher) {
-        previewEngine.render(request, sourceBitmap).bitmap
-      }
-    } catch (c: CancellationException) {
-      throw c
-    } catch (_: Throwable) {
-      null
-    }
-  }
-
-  /** Pixel-based Auto WB for the active White Balance draft (Gray-World). */
-  fun autoWhiteBalanceActiveTool() {
-    val state = _uiState.value
-    val draft = state.edit.activeTool ?: return
-    if (draft.tool != "whiteBalance") return
-    viewModelScope.launch {
-      val bitmap = renderWhiteBalanceBase(draft) ?: return@launch
-      val pixels = try {
-        val w = bitmap.width
-        val h = bitmap.height
-        if (w <= 0 || h <= 0) {
-          null
-        } else {
-          IntArray(w * h).also { bitmap.getPixels(it, 0, w, 0, 0, w, h) }
-        }
-      } catch (_: Throwable) {
-        null
-      } finally {
-        if (!bitmap.isRecycled) bitmap.recycle()
-      }
-      if (pixels != null) applyAutoWhiteBalanceFromPixels(pixels)
-    }
-  }
-
-  /** Eyedropper tap: samples the pre-draft image at (x, y) UV. */
-  fun pickWhiteBalanceAt(x: Double, y: Double) {
-    val state = _uiState.value
-    val draft = state.edit.activeTool ?: return
-    if (draft.tool != "whiteBalance" || !state.eyedropperActive) return
-    val u = x.coerceIn(0.0, 1.0)
-    val v = y.coerceIn(0.0, 1.0)
-    viewModelScope.launch {
-      val bitmap = renderWhiteBalanceBase(draft)
-      if (bitmap == null) {
-        updateState { it.copy(eyedropperActive = false) }
-        return@launch
-      }
-      val rgb = try {
-        val px = StageInteractions.pixelCoord(u, bitmap.width)
-        val py = StageInteractions.pixelCoord(v, bitmap.height)
-        StageInteractions.rgbFromArgb(bitmap.getPixel(px, py))
-      } catch (_: Throwable) {
-        null
-      } finally {
-        if (!bitmap.isRecycled) bitmap.recycle()
-      }
-      updateState { it.copy(eyedropperActive = false) }
-      if (rgb != null) applyWhiteBalanceSample(rgb.first, rgb.second, rgb.third)
-    }
-  }
-
-  /** Applies Gray-World Auto WB from ARGB pixels; JVM-testable. */
-  internal fun applyAutoWhiteBalanceFromPixels(pixels: IntArray): Boolean {
-    if (_uiState.value.edit.activeTool?.tool != "whiteBalance") return false
-    val wb = WhiteBalanceMath.computeAutoWhiteBalance(pixels)
-    val patch = linkedMapOf<String, Any?>(
-      "temperature" to wb.temperature.toDouble(),
-      "tint" to wb.tint.toDouble(),
-    )
-    updateState(render = true) { s ->
-      if (s.edit.activeTool?.tool != "whiteBalance") s
-      else s.copy(eyedropperActive = false, edit = s.edit.updateDraftParams(patch))
-    }
-    showHud("Auto WB applied")
-    return true
-  }
-
-  /** Neutralizes a sampled RGB (0..1) color into Temperature/Tint; JVM-testable. */
-  internal fun applyWhiteBalanceSample(r: Double, g: Double, b: Double): Boolean {
-    if (_uiState.value.edit.activeTool?.tool != "whiteBalance") return false
-    val wb = WhiteBalanceMath.wbFromRgbNeutral(r, g, b)
-    val patch = linkedMapOf<String, Any?>(
-      "temperature" to wb.temperature.toDouble(),
-      "tint" to wb.tint.toDouble(),
-    )
-    updateState(render = true) { s ->
-      if (s.edit.activeTool?.tool != "whiteBalance") s
-      else s.copy(eyedropperActive = false, edit = s.edit.updateDraftParams(patch))
-    }
+  }
+
+  /** Clears the captured scrub start when the finger lifts or cancels. */
+  fun endActiveParamScrub() {
+    paramScrubStartValue = null
+    paramScrubParamId = null
+  }
+
+  /** Applies the auto-enhance wand preset for `tuneImage` / `whiteBalance`. */
+  fun autoWandActiveTool() {
+    val state = _uiState.value
+    val draft = state.edit.activeTool ?: return
+    val params = AutoEnhance.paramsFor(draft.tool) ?: return
+    updateState(render = true) { s -> s.copy(eyedropperActive = false, edit = s.edit.updateDraftParams(params)) }
+    showHud("Auto-enhance applied")
+  }
+
+  // ------------------------------------------------------------------
+  // White Balance: pixel-based Auto (Gray-World) + neutral eyedropper
+  // ------------------------------------------------------------------
+
+  /** Arms/disarms the White Balance neutral eyedropper. */
+  fun toggleWhiteBalancePickMode() {
+    val state = _uiState.value
+    if (state.edit.activeTool?.tool != "whiteBalance") return
+    val on = !state.eyedropperActive
+    updateState { it.copy(eyedropperActive = on) }
+    if (on) showHud("Tap a neutral gray or white area")
+  }
+
+  /**
+   * Renders the stack before the active White Balance draft at proxy size and
+   * samples it, mirroring the web reference's `layersBefore` sampling.
+   */
+  private suspend fun renderWhiteBalanceBase(draft: ActiveToolDraft): Bitmap? {
+    val state = _uiState.value
+    val photo = state.photo ?: return null
+    val layersBefore = draft.editingIndex?.let { state.edit.layers.take(it) } ?: state.edit.layers
+    val request = PreviewRequest(
+      sourceKey = "${photo.source}#${state.sourceVersion}",
+      sourceWidth = photo.previewWidth,
+      sourceHeight = photo.previewHeight,
+      layers = layersBefore,
+      scrubbing = true,
+    )
+    return try {
+      withContext(renderDispatcher) {
+        previewEngine.render(request, sourceBitmap).bitmap
+      }
+    } catch (c: CancellationException) {
+      throw c
+    } catch (_: Throwable) {
+      null
+    }
+  }
+
+  /** Pixel-based Auto WB for the active White Balance draft (Gray-World). */
+  fun autoWhiteBalanceActiveTool() {
+    val state = _uiState.value
+    val draft = state.edit.activeTool ?: return
+    if (draft.tool != "whiteBalance") return
+    viewModelScope.launch {
+      val bitmap = renderWhiteBalanceBase(draft) ?: return@launch
+      val pixels = try {
+        val w = bitmap.width
+        val h = bitmap.height
+        if (w <= 0 || h <= 0) {
+          null
+        } else {
+          IntArray(w * h).also { bitmap.getPixels(it, 0, w, 0, 0, w, h) }
+        }
+      } catch (_: Throwable) {
+        null
+      } finally {
+        if (!bitmap.isRecycled) bitmap.recycle()
+      }
+      if (pixels != null) applyAutoWhiteBalanceFromPixels(pixels)
+    }
+  }
+
+  /** Eyedropper tap: samples the pre-draft image at (x, y) UV. */
+  fun pickWhiteBalanceAt(x: Double, y: Double) {
+    val state = _uiState.value
+    val draft = state.edit.activeTool ?: return
+    if (draft.tool != "whiteBalance" || !state.eyedropperActive) return
+    val u = x.coerceIn(0.0, 1.0)
+    val v = y.coerceIn(0.0, 1.0)
+    viewModelScope.launch {
+      val bitmap = renderWhiteBalanceBase(draft)
+      if (bitmap == null) {
+        updateState { it.copy(eyedropperActive = false) }
+        return@launch
+      }
+      val rgb = try {
+        val px = StageInteractions.pixelCoord(u, bitmap.width)
+        val py = StageInteractions.pixelCoord(v, bitmap.height)
+        StageInteractions.rgbFromArgb(bitmap.getPixel(px, py))
+      } catch (_: Throwable) {
+        null
+      } finally {
+        if (!bitmap.isRecycled) bitmap.recycle()
+      }
+      updateState { it.copy(eyedropperActive = false) }
+      if (rgb != null) applyWhiteBalanceSample(rgb.first, rgb.second, rgb.third)
+    }
+  }
+
+  /** Applies Gray-World Auto WB from ARGB pixels; JVM-testable. */
+  internal fun applyAutoWhiteBalanceFromPixels(pixels: IntArray): Boolean {
+    if (_uiState.value.edit.activeTool?.tool != "whiteBalance") return false
+    val wb = WhiteBalanceMath.computeAutoWhiteBalance(pixels)
+    val patch = linkedMapOf<String, Any?>(
+      "temperature" to wb.temperature.toDouble(),
+      "tint" to wb.tint.toDouble(),
+    )
+    updateState(render = true) { s ->
+      if (s.edit.activeTool?.tool != "whiteBalance") s
+      else s.copy(eyedropperActive = false, edit = s.edit.updateDraftParams(patch))
+    }
+    showHud("Auto WB applied")
+    return true
+  }
+
+  /** Neutralizes a sampled RGB (0..1) color into Temperature/Tint; JVM-testable. */
+  internal fun applyWhiteBalanceSample(r: Double, g: Double, b: Double): Boolean {
+    if (_uiState.value.edit.activeTool?.tool != "whiteBalance") return false
+    val wb = WhiteBalanceMath.wbFromRgbNeutral(r, g, b)
+    val patch = linkedMapOf<String, Any?>(
+      "temperature" to wb.temperature.toDouble(),
+      "tint" to wb.tint.toDouble(),
+    )
+    updateState(render = true) { s ->
+      if (s.edit.activeTool?.tool != "whiteBalance") s
+      else s.copy(eyedropperActive = false, edit = s.edit.updateDraftParams(patch))
+    }
     showHud("Neutral picked")
     return true
   }
@@ -790,164 +834,164 @@ class EditorViewModel(
     corners[index] = Point2D(x.coerceIn(0.02, 0.98), y.coerceIn(0.02, 0.98))
     val list = corners.map { linkedMapOf<String, Any?>("x" to it.x, "y" to it.y) }
     updateDraftParams(linkedMapOf("mode" to "free", "corners" to list))
-  }
-
-  // ------------------------------------------------------------------
-  // History / layers
-  // ------------------------------------------------------------------
-
-  fun undo() {
-    val state = _uiState.value
-    if (state.photo == null || !state.canUndo) return
-    updateState(render = true) { s ->
-      s.copy(isScrubbing = false, edit = s.edit.setCompareOriginal(false).undo()).reconcileLook()
-    }
-  }
-
-  fun redo() {
-    val state = _uiState.value
-    if (state.photo == null || !state.canRedo) return
-    updateState(render = true) { s ->
-      s.copy(isScrubbing = false, edit = s.edit.setCompareOriginal(false).redo()).reconcileLook()
-    }
-  }
-
-  fun toggleLayer(index: Int) {
-    val state = _uiState.value
-    if (state.photo == null || index !in state.layers.indices) return
-    updateState(render = true) { s -> s.copy(edit = s.edit.toggleLayer(index)) }
-  }
-
-  fun deleteLayer(index: Int) {
-    val state = _uiState.value
-    if (state.photo == null || index !in state.layers.indices) return
-    updateState(render = true) { s ->
-      s.copy(edit = s.edit.deleteLayer(index)).reconcileLook()
-    }
-  }
-
-  // ------------------------------------------------------------------
-  // Styles / looks
-  // ------------------------------------------------------------------
-
-  fun applySavedLook(look: SavedLook) {
-    if (_uiState.value.photo == null) return
-    applyLookSelection(LookStack.savedLookId(look.name), look.layers)
-  }
-
-  /**
-   * One atomic look selection: tapping a different Look removes the active
-   * Look's layers and appends the new cloned layers; tapping the active Look
-   * toggles it off. Each interaction is one undoable history entry.
-   */
-  private fun applyLookSelection(lookId: String, templateLayers: List<EditLayer>) {
-    if (_uiState.value.photo == null) return
-    updateState(render = true) { s ->
-      if (s.photo == null) return@updateState s
-      val result = LookStack.select(
-        currentLayers = s.layers,
-        activeLookId = s.activeLookId,
-        activeLookLayerIds = s.activeLookLayerIds,
-        targetLookId = lookId,
-        templateLayers = templateLayers,
-      )
-      s.copy(
-        sheet = null,
-        edit = s.edit.replaceLayers(result.layers),
-        activeLookId = result.activeLookId,
-        activeLookLayerIds = result.activeLookLayerIds,
-      )
-    }
-  }
-
-  fun applyLookLayers(lookLayers: List<EditLayer>) {
-    if (_uiState.value.photo == null || lookLayers.isEmpty()) return
-    updateState(render = true) { s ->
-      s.copy(
-        sheet = null,
-        edit = s.edit.applyLookLayers(lookLayers),
-        activeLookId = null,
-        activeLookLayerIds = emptySet(),
-      )
-    }
-  }
-
-  // ------------------------------------------------------------------
-  // P4.5: Stack copy / paste (canonical softseed JSON via StackSerializer)
-  // ------------------------------------------------------------------
-
-  /** Serializes the committed stack to the canonical `app:"softseed", version:1` JSON. */
-  fun copyStack(): String = StackSerializer.serialize(_uiState.value.edit.layers)
-
-  /**
-   * Deserializes [json] and appends it as an undoable history entry.
-   * Returns false when the payload is invalid, empty, or has no photo open.
-   */
-  fun pasteStack(json: String): Boolean {
-    val state = _uiState.value
-    if (state.photo == null) return false
-    val layers = StackSerializer.deserialize(json) ?: return false
-    if (layers.isEmpty()) return false
-    applyLookLayers(layers)
-    return true
-  }
-
-  /** Saves the committed stack as a custom look; returns true when stored. */
-  fun saveCustomLook(name: String): Boolean {
-    val state = _uiState.value
-    if (state.photo == null || state.layers.isEmpty() || name.isBlank()) return false
-    val next = state.edit.saveCustomLook(name)
-    if (next === state.edit) return false
-    updateState(render = false) { s -> s.copy(edit = next, sheet = null) }
-    return true
-  }
-
-  // ------------------------------------------------------------------
-  // P4.4: Hidden-param controls & tool-specific option state
-  // ------------------------------------------------------------------
-
-  // -- `color`: 8 hue bands --------------------------------------------
-
-  /** Selects the active `color` hue band (0..7). Dials edit that band's arrays. */
-  fun setColorBand(band: Int) {
-    val state = _uiState.value
-    val draft = state.edit.activeTool ?: return
-    if (draft.tool != "color") return
-    val next = band.coerceIn(0, CanonicalSpecs.COLOR_BAND_COUNT - 1)
-    if (next == state.activeColorBand) return
-    updateState { it.copy(activeColorBand = next) }
-  }
-
-  /** Edits the active band's hue/sat/lum value. */
-  fun setColorBandValue(key: String, value: Double) {
-    val state = _uiState.value
-    val draft = state.edit.activeTool ?: return
-    if (draft.tool != "color") return
-    val band = state.activeColorBand
-    val arrayKey = when (key) {
-      "hue" -> "hues"
-      "sat" -> "sats"
-      "lum" -> "lums"
-      else -> return
-    }
-    val current = (draft.params[arrayKey] as? List<*>)?.mapNotNull { it as? Number } ?: emptyList()
-    if (band !in current.indices) return
-    val next = current.toMutableList().apply { set(band, value.coerceIn(-100.0, 100.0)) }
-    updateDraftParams(linkedMapOf(arrayKey to next))
-  }
-
-  // -- `colorGrade`: wheel zone ----------------------------------------
-
-  /** Selects the color grade wheel zone (shadows / midtones / highlights). */
-  fun setColorGradeZone(zone: String) {
-    val state = _uiState.value
-    if (state.edit.activeTool?.tool != "colorGrade") return
-    val valid = listOf("shadows", "midtones", "highlights")
-    if (zone !in valid) return
-    if (zone == state.colorGradeZone) return
-    updateState { it.copy(colorGradeZone = zone) }
-  }
-
+  }
+
+  // ------------------------------------------------------------------
+  // History / layers
+  // ------------------------------------------------------------------
+
+  fun undo() {
+    val state = _uiState.value
+    if (state.photo == null || !state.canUndo) return
+    updateState(render = true) { s ->
+      s.copy(isScrubbing = false, edit = s.edit.setCompareOriginal(false).undo()).reconcileLook()
+    }
+  }
+
+  fun redo() {
+    val state = _uiState.value
+    if (state.photo == null || !state.canRedo) return
+    updateState(render = true) { s ->
+      s.copy(isScrubbing = false, edit = s.edit.setCompareOriginal(false).redo()).reconcileLook()
+    }
+  }
+
+  fun toggleLayer(index: Int) {
+    val state = _uiState.value
+    if (state.photo == null || index !in state.layers.indices) return
+    updateState(render = true) { s -> s.copy(edit = s.edit.toggleLayer(index)) }
+  }
+
+  fun deleteLayer(index: Int) {
+    val state = _uiState.value
+    if (state.photo == null || index !in state.layers.indices) return
+    updateState(render = true) { s ->
+      s.copy(edit = s.edit.deleteLayer(index)).reconcileLook()
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // Styles / looks
+  // ------------------------------------------------------------------
+
+  fun applySavedLook(look: SavedLook) {
+    if (_uiState.value.photo == null) return
+    applyLookSelection(LookStack.savedLookId(look.name), look.layers)
+  }
+
+  /**
+   * One atomic look selection: tapping a different Look removes the active
+   * Look's layers and appends the new cloned layers; tapping the active Look
+   * toggles it off. Each interaction is one undoable history entry.
+   */
+  private fun applyLookSelection(lookId: String, templateLayers: List<EditLayer>) {
+    if (_uiState.value.photo == null) return
+    updateState(render = true) { s ->
+      if (s.photo == null) return@updateState s
+      val result = LookStack.select(
+        currentLayers = s.layers,
+        activeLookId = s.activeLookId,
+        activeLookLayerIds = s.activeLookLayerIds,
+        targetLookId = lookId,
+        templateLayers = templateLayers,
+      )
+      s.copy(
+        sheet = null,
+        edit = s.edit.replaceLayers(result.layers),
+        activeLookId = result.activeLookId,
+        activeLookLayerIds = result.activeLookLayerIds,
+      )
+    }
+  }
+
+  fun applyLookLayers(lookLayers: List<EditLayer>) {
+    if (_uiState.value.photo == null || lookLayers.isEmpty()) return
+    updateState(render = true) { s ->
+      s.copy(
+        sheet = null,
+        edit = s.edit.applyLookLayers(lookLayers),
+        activeLookId = null,
+        activeLookLayerIds = emptySet(),
+      )
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // P4.5: Stack copy / paste (canonical softseed JSON via StackSerializer)
+  // ------------------------------------------------------------------
+
+  /** Serializes the committed stack to the canonical `app:"softseed", version:1` JSON. */
+  fun copyStack(): String = StackSerializer.serialize(_uiState.value.edit.layers)
+
+  /**
+   * Deserializes [json] and appends it as an undoable history entry.
+   * Returns false when the payload is invalid, empty, or has no photo open.
+   */
+  fun pasteStack(json: String): Boolean {
+    val state = _uiState.value
+    if (state.photo == null) return false
+    val layers = StackSerializer.deserialize(json) ?: return false
+    if (layers.isEmpty()) return false
+    applyLookLayers(layers)
+    return true
+  }
+
+  /** Saves the committed stack as a custom look; returns true when stored. */
+  fun saveCustomLook(name: String): Boolean {
+    val state = _uiState.value
+    if (state.photo == null || state.layers.isEmpty() || name.isBlank()) return false
+    val next = state.edit.saveCustomLook(name)
+    if (next === state.edit) return false
+    updateState(render = false) { s -> s.copy(edit = next, sheet = null) }
+    return true
+  }
+
+  // ------------------------------------------------------------------
+  // P4.4: Hidden-param controls & tool-specific option state
+  // ------------------------------------------------------------------
+
+  // -- `color`: 8 hue bands --------------------------------------------
+
+  /** Selects the active `color` hue band (0..7). Dials edit that band's arrays. */
+  fun setColorBand(band: Int) {
+    val state = _uiState.value
+    val draft = state.edit.activeTool ?: return
+    if (draft.tool != "color") return
+    val next = band.coerceIn(0, CanonicalSpecs.COLOR_BAND_COUNT - 1)
+    if (next == state.activeColorBand) return
+    updateState { it.copy(activeColorBand = next) }
+  }
+
+  /** Edits the active band's hue/sat/lum value. */
+  fun setColorBandValue(key: String, value: Double) {
+    val state = _uiState.value
+    val draft = state.edit.activeTool ?: return
+    if (draft.tool != "color") return
+    val band = state.activeColorBand
+    val arrayKey = when (key) {
+      "hue" -> "hues"
+      "sat" -> "sats"
+      "lum" -> "lums"
+      else -> return
+    }
+    val current = (draft.params[arrayKey] as? List<*>)?.mapNotNull { it as? Number } ?: emptyList()
+    if (band !in current.indices) return
+    val next = current.toMutableList().apply { set(band, value.coerceIn(-100.0, 100.0)) }
+    updateDraftParams(linkedMapOf(arrayKey to next))
+  }
+
+  // -- `colorGrade`: wheel zone ----------------------------------------
+
+  /** Selects the color grade wheel zone (shadows / midtones / highlights). */
+  fun setColorGradeZone(zone: String) {
+    val state = _uiState.value
+    if (state.edit.activeTool?.tool != "colorGrade") return
+    val valid = listOf("shadows", "midtones", "highlights")
+    if (zone !in valid) return
+    if (zone == state.colorGradeZone) return
+    updateState { it.copy(colorGradeZone = zone) }
+  }
+
   /** Reads the active color-grade wheel zone value: hue 0..359, sat 0..100, lum -100..100. */
   fun colorGradeZoneValue(field: String, zone: String? = null): Double {
     val state = _uiState.value
@@ -983,971 +1027,983 @@ class EditorViewModel(
     updateDraftParams(linkedMapOf(key to v))
   }
 
-  /** Drags the active color wheel zone: hue = degrees, sat = radius%. */
-  fun dragColorGradeZone(dx: Float, dy: Float) {
-    val state = _uiState.value
-    val draft = state.edit.activeTool ?: return
-    if (draft.tool != "colorGrade") return
-    val zone = state.colorGradeZone
-    val r = kotlin.math.min(1.0, kotlin.math.hypot(dx.toDouble(), dy.toDouble()))
-    var deg = kotlin.math.atan2(dy.toDouble(), dx.toDouble()) * 180.0 / kotlin.math.PI
-    if (deg < 0) deg += 360.0
-    val hue = kotlin.math.round(deg.coerceIn(0.0, 359.0)).toInt().coerceIn(0, 359)
-    val sat = kotlin.math.round(r * 100).toInt().coerceIn(0, 100)
-    val patch = when (zone) {
-      "shadows" -> linkedMapOf("shadowsHue" to hue.toDouble(), "shadowsSat" to sat.toDouble())
-      "midtones" -> linkedMapOf("midtonesHue" to hue.toDouble(), "midtonesSat" to sat.toDouble())
-      "highlights" -> linkedMapOf("highlightsHue" to hue.toDouble(), "highlightsSat" to sat.toDouble())
-      else -> linkedMapOf()
-    }
-    if (patch.isNotEmpty()) {
-      updateDraftParams(patch)
-      showHud("${zone.replaceFirstChar { it.uppercase() }} wheel  H=$hue S=$sat")
-    }
-  }
-
-  // -- `curves`: channel tab, preset, spline point ---------------------
-
-  private fun curvesKey(channel: String): String? = when (channel) {
-    "rgb" -> "rgbPoints"
-    "r" -> "rPoints"
-    "g" -> "gPoints"
-    "b" -> "bPoints"
-    else -> null
-  }
-
-  private fun curvesPointsFor(params: JsonMap, channel: String): List<CurvePoint> {
-    val key = curvesKey(channel) ?: return emptyList()
-    return CurvePresets.parseCurvePoints(params[key])
-      ?: listOf(CurvePoint(0.0, 0.0), CurvePoint(1.0, 1.0))
-  }
-
-  private fun writeCurvesPoints(channel: String, points: List<CurvePoint>) {
-    val key = curvesKey(channel) ?: return
-    updateDraftParams(linkedMapOf(key to points.toList()))
-  }
-
-  /** Selects the curves channel tab (rgb / r / g / b). */
-  fun setCurvesChannel(channel: String) {
-    val state = _uiState.value
-    if (state.edit.activeTool?.tool != "curves") return
-    if (curvesKey(channel) == null) return
-    if (channel == state.curvesChannel) return
-    updateState { it.copy(curvesChannel = channel, curvesSelectedPoint = -1) }
-  }
-
-  /** Applies a curves preset index (0..6) and rewrites the four spline arrays. */
-  fun setCurvesPreset(index: Int) {
-    val state = _uiState.value
-    val draft = state.edit.activeTool ?: return
-    if (draft.tool != "curves") return
-    val next = index.coerceIn(0, CanonicalSpecs.CURVE_PRESET_COUNT - 1)
-    val params = CurvePresets.applyToParams(draft.params.toMutableMap(), next)
-    updateDraftParams(params)
-    updateState { it.copy(curvesChannel = "rgb", curvesSelectedPoint = -1) }
-    showHud("Curves preset ${CurvePresets.presetName(next)}")
-  }
-
-  /** Selects a spline control point on the current channel (-1 = none). */
-  fun selectCurvesPoint(index: Int) {
-    val state = _uiState.value
-    if (state.edit.activeTool?.tool != "curves") return
-    val clamped = index.coerceIn(-1, 9)
-    if (clamped == state.curvesSelectedPoint) return
-    updateState { it.copy(curvesSelectedPoint = clamped) }
-  }
-
-  /**
-   * Moves the selected curves point on the current channel to (x, y). The x
-   * coordinate stays between its neighbours (as in the web editor), endpoints
-   * keep their pinned x, and y is clamped to 0..1.
-   */
-  fun moveCurvesPoint(x: Double, y: Double) {
-    val state = _uiState.value
-    val draft = state.edit.activeTool ?: return
-    if (draft.tool != "curves") return
-    val channel = state.curvesChannel
-    val idx = state.curvesSelectedPoint
-    if (idx < 0 || curvesKey(channel) == null) return
-    val points = curvesPointsFor(draft.params, channel)
-    if (idx !in points.indices) return
-    val isFirst = idx == 0
-    val isLast = idx == points.lastIndex
-    val minX = if (isFirst) 0.0 else points[idx - 1].x + 0.02
-    val maxX = if (isLast) 1.0 else points[idx + 1].x - 0.02
-    val nx = when {
-      isFirst -> 0.0
-      isLast -> 1.0
-      else -> x.coerceIn(minX, maxX)
-    }
-    val next = points.toMutableList().apply {
-      set(idx, CurvePoint(nx, y.coerceIn(0.0, 1.0)))
-    }
-    writeCurvesPoints(channel, next)
-  }
-
-  /**
-   * Adds a control point at (x, y) on the active channel (max 10 points,
-   * matching the web editor), sorts by x and selects the new point.
-   */
-  fun addCurvesPoint(x: Double, y: Double): Boolean {
-    val state = _uiState.value
-    val draft = state.edit.activeTool ?: return false
-    if (draft.tool != "curves") return false
-    val channel = state.curvesChannel
-    if (curvesKey(channel) == null) return false
-    val points = curvesPointsFor(draft.params, channel)
-    if (points.size >= 10) return false
-    val px = x.coerceIn(0.0, 1.0)
-    val py = y.coerceIn(0.0, 1.0)
-    val next = (points + CurvePoint(px, py)).sortedBy { it.x }
-    val newIndex = next.indexOfFirst { it.x == px && it.y == py }.coerceAtLeast(0)
-    writeCurvesPoints(channel, next)
-    updateState { it.copy(curvesSelectedPoint = newIndex) }
-    return true
-  }
-
-  /** Removes the selected internal curve point; endpoints are pinned. */
-  fun removeSelectedCurvesPoint(): Boolean {
-    val state = _uiState.value
-    val draft = state.edit.activeTool ?: return false
-    if (draft.tool != "curves") return false
-    val channel = state.curvesChannel
-    if (curvesKey(channel) == null) return false
-    val idx = state.curvesSelectedPoint
-    val points = curvesPointsFor(draft.params, channel)
-    if (idx <= 0 || idx >= points.lastIndex) return false
-    val next = points.toMutableList().apply { removeAt(idx) }
-    writeCurvesPoints(channel, next)
-    updateState { it.copy(curvesSelectedPoint = -1) }
-    return true
-  }
-
-  // -- `selective`: max-8 points, mask, add mode ----------------------
-
-  /** Whether taps add a new point (true) or move the current one (false). */
-  fun setSelectiveAddMode(add: Boolean) {
-    val state = _uiState.value
-    val draft = state.edit.activeTool ?: return
-    if (draft.tool != "selective") return
-    if (add == state.selectiveAddMode && draft.params.bool("addMode") == add) return
-    updateState(render = true) { s ->
-      if (s.edit.activeTool?.tool != "selective") return@updateState s
-      s.copy(
-        selectiveAddMode = add,
-        edit = s.edit.updateDraftParams(linkedMapOf("addMode" to add)),
-      )
-    }
-  }
-
-  /** Shows/hides the red mask overlay while dragging or when toggled on. */
-  fun toggleSelectiveMask() {
-    val state = _uiState.value
-    if (state.edit.activeTool?.tool != "selective") return
-    setSelectiveMaskVisible(!state.showSelectiveMask)
-  }
-
-  /** Shows/hides all selective point badges and guides on the stage. */
-  fun toggleSelectivePoints() {
-    val state = _uiState.value
-    if (state.edit.activeTool?.tool != "selective") return
-    setSelectivePointsVisible(!state.showSelectivePoints)
-  }
-
-  /** Toggles the stage points visibility flag. */
-  fun setSelectivePointsVisible(visible: Boolean) {
-    val state = _uiState.value
-    if (state.edit.activeTool?.tool != "selective") return
-    if (state.showSelectivePoints == visible) return
-    updateState { it.copy(showSelectivePoints = visible) }
-  }
-
-  /**
-   * Parameter indices shown in the floating parameter menu. Selective hides the
-   * six per-point adjustments there — radius is driven by pinch/handle instead.
-   */
-  fun paramMenuIndices(toolId: String): List<Int> {
-    val params = catalog.tool(toolId)?.params ?: return emptyList()
-    return when (toolId) {
-      "selective" -> params.indices.filter { params[it].id != "radius" }
-      "lensBlur" -> {
-        val draft = _uiState.value.edit.activeTool
-        val linear = draft?.tool == "lensBlur" && draft.params.str("mode", "radial") == "linear"
-        if (linear) params.indices.toList() else params.indices.filter { params[it].id != "angle" }
-      }
-      else -> params.indices.toList()
-    }
-  }
-
-  /** Resets one selective point's six adjustments and radius to defaults. */
-  fun resetSelectivePoint(index: Int) {
-    val state = _uiState.value
-    val draft = state.edit.activeTool ?: return
-    if (draft.tool != "selective") return
-    val points = draft.params.selectivePoints()
-    val point = points.getOrNull(index) ?: return
-    val reset = point.copy(
-      radius = 0.28,
-      brightness = 0.0,
-      contrast = 0.0,
-      saturation = 0.0,
-      structure = 0.0,
-      temperature = 0.0,
-      tint = 0.0,
-    )
-    val next = points.toMutableList().apply { this[index] = reset }
-    val patch = linkedMapOf<String, Any?>(
-      "points" to next.toList(),
-      "showMask" to false,
-    )
-    val activeIndex = draft.params["activePoint"]?.let { (it as? Number)?.toInt() } ?: 0
-    if (activeIndex == index) patch.putAll(StageInteractions.selectiveTopLevelPatch(reset))
-    updateState(render = true) { s ->
-      if (s.edit.activeTool?.tool != "selective") return@updateState s
-      s.copy(
-        loupePosition = null,
-        showSelectiveMask = false,
-        edit = s.edit.updateDraftParams(patch),
-      )
-    }
-  }
-
-  /** Writes the shader's `showMask` flag and the UI mask state together. */
-  fun setSelectiveMaskVisible(visible: Boolean) {
-    updateState(render = true) { s ->
-      if (s.edit.activeTool?.tool != "selective") return@updateState s
-      if (s.showSelectiveMask == visible && s.edit.activeTool.params.bool("showMask") == visible) {
-        return@updateState s
-      }
-      s.copy(
-        showSelectiveMask = visible,
-        edit = s.edit.updateDraftParams(linkedMapOf("showMask" to visible)),
-      )
-    }
-  }
-
-  /** Adds a selective point at normalized (x, y), clamped to 0.02..0.98, max 8. */
-  fun addSelectivePoint(x: Float, y: Float) {
-    val state = _uiState.value
-    val draft = state.edit.activeTool ?: return
-    if (draft.tool != "selective") return
-    val points = draft.params.selectivePoints()
-    if (points.size >= CanonicalSpecs.SELECTIVE_MAX_POINTS) {
-      updateState { it.copy(loupePosition = null, showSelectiveMask = false) }
-      return
-    }
-    val cx = x.coerceIn(0.02f, 0.98f).toDouble()
-    val cy = y.coerceIn(0.02f, 0.98f).toDouble()
-    val (r, g, b) = sampleSourceColor(cx, cy)
-    val point = SelectivePoint(
-      x = cx,
-      y = cy,
-      radius = 0.28,
-      sampleR = r,
-      sampleG = g,
-      sampleB = b,
-    )
-    val next = points + point
-    val patch = linkedMapOf<String, Any?>(
-      "points" to next,
-      "activePoint" to (next.size - 1).toDouble(),
-      "addMode" to false,
-      "showMask" to false,
-      "brightness" to 0.0,
-      "contrast" to 0.0,
-      "saturation" to 0.0,
-      "structure" to 0.0,
-      "temperature" to 0.0,
-      "tint" to 0.0,
-      "radius" to 28.0,
-    )
-    updateState(render = true) { s ->
-      s.copy(
-        selectiveAddMode = false,
-        showSelectiveMask = false,
-        loupePosition = null,
-        edit = s.edit.updateDraftParams(patch),
-      )
-    }
-    showHud("Point ${next.size} added")
-  }
-
-  /** Makes [index] the active point, shows the loupe and red mask while dragging. */
-  fun beginSelectivePointDrag(index: Int) {
-    val state = _uiState.value
-    val draft = state.edit.activeTool ?: return
-    if (draft.tool != "selective") return
-    val points = draft.params.selectivePoints()
-    val point = points.getOrNull(index) ?: return
-    val patch = linkedMapOf<String, Any?>(
-      "activePoint" to index.toDouble(),
-      "addMode" to false,
-      "showMask" to true,
-    ).apply { putAll(StageInteractions.selectiveTopLevelPatch(point)) }
-    updateState(render = true) { s ->
-      if (s.edit.activeTool?.tool != "selective") return@updateState s
-      s.copy(
-        selectiveAddMode = false,
-        showSelectiveMask = true,
-        loupePosition = Pair(point.x.toFloat(), point.y.toFloat()),
-        edit = s.edit.updateDraftParams(patch),
-      )
-    }
-  }
-
-  /** Moves the active selective point to absolute normalized (x, y) and resamples. */
-  fun moveActiveSelectivePointTo(x: Float, y: Float) {
-    val state = _uiState.value
-    val draft = state.edit.activeTool ?: return
-    if (draft.tool != "selective") return
-    val index = (draft.params["activePoint"] as? Number)?.toInt() ?: 0
-    applySelectivePointMove(index, x, y)
-  }
-
-  /** Moves the selective point with [pointId] by (dx, dy) in normalized UV. */
-  fun moveSelectivePoint(pointId: String, dx: Float, dy: Float) {
-    val state = _uiState.value
-    val draft = state.edit.activeTool ?: return
-    if (draft.tool != "selective") return
-    val points = draft.params.selectivePoints()
-    val index = points.indexOfFirst { it.id == pointId }
-    if (index < 0) return
-    val point = points[index]
-    applySelectivePointMove(index, (point.x + dx).toFloat(), (point.y + dy).toFloat())
-  }
-
-  private fun applySelectivePointMove(index: Int, x: Float, y: Float) {
-    val state = _uiState.value
-    val draft = state.edit.activeTool ?: return
-    if (draft.tool != "selective") return
-    val points = draft.params.selectivePoints()
-    val point = points.getOrNull(index) ?: return
-    val nx = x.toDouble().coerceIn(0.02, 0.98)
-    val ny = y.toDouble().coerceIn(0.02, 0.98)
-    val (r, g, b) = sampleSourceColor(nx, ny)
-    val allPoints = points.toMutableList()
-    allPoints[index] = point.copy(x = nx, y = ny, sampleR = r, sampleG = g, sampleB = b)
-    val patch = linkedMapOf<String, Any?>(
-      "points" to allPoints.toList(),
-      "activePoint" to index.toDouble(),
-      "showMask" to true,
-    )
-    updateState(render = true) { s ->
-      if (s.edit.activeTool?.tool != "selective") return@updateState s
-      s.copy(
-        loupePosition = Pair(nx.toFloat(), ny.toFloat()),
-        showSelectiveMask = true,
-        edit = s.edit.updateDraftParams(patch),
-      )
-    }
-  }
-
-  /** Clears the loupe and red mask when the point/radius finger lifts. */
-  fun endSelectiveDrag() {
-    updateState(render = true) { s ->
-      if (s.edit.activeTool?.tool != "selective") return@updateState s
-      if (s.loupePosition == null && !s.showSelectiveMask && !s.edit.activeTool.params.bool("showMask")) {
-        return@updateState s
-      }
-      s.copy(
-        loupePosition = null,
-        showSelectiveMask = false,
-        edit = s.edit.updateDraftParams(linkedMapOf("showMask" to false)),
-      )
-    }
-  }
-
-  /** Two-finger pinch from a captured start raw radius; clamps to 5..80 and shows mask. */
-  fun pinchActiveSelectiveRadius(startRaw: Double, startDistPx: Float, distPx: Float) {
-    val state = _uiState.value
-    val draft = state.edit.activeTool ?: return
-    if (draft.tool != "selective") return
-    val raw = StageInteractions.pinchSelectiveRadius(startRaw, startDistPx, distPx)
-    setActiveSelectiveRadius(raw)
-  }
-
-  /** Resizes the active selective point's radius (raw 5..80) while dragging its handle. */
-  fun setActiveSelectiveRadius(raw: Double) {
-    val state = _uiState.value
-    val draft = state.edit.activeTool ?: return
-    if (draft.tool != "selective") return
-    val points = draft.params.selectivePoints()
-    val index = (draft.params["activePoint"] as? Number)?.toInt() ?: 0
-    val point = points.getOrNull(index) ?: return
-    val normalized = StageInteractions.normalizedRadius(raw.coerceIn(5.0, 80.0))
-    val updated = points.toMutableList()
-    updated[index] = point.copy(radius = normalized)
-    val patch = linkedMapOf<String, Any?>(
-      "points" to updated.toList(),
-      "activePoint" to index.toDouble(),
-      "radius" to normalized * 100.0,
-      "showMask" to true,
-    )
-    updateState(render = true) { s ->
-      if (s.edit.activeTool?.tool != "selective") return@updateState s
-      s.copy(
-        showSelectiveMask = true,
-        edit = s.edit.updateDraftParams(patch),
-      )
-    }
-  }
-
-  /** Deletes the selective point at [index]. */
-  fun deleteSelectivePoint(index: Int) {
-    val state = _uiState.value
-    val draft = state.edit.activeTool ?: return
-    if (draft.tool != "selective") return
-    val points = draft.params.selectivePoints()
-    if (index !in points.indices) return
-    val activeIndex = (draft.params["activePoint"] as? Number)?.toInt() ?: 0
-    val next = points.toMutableList().apply { removeAt(index) }
-    val newActive = when {
-      next.isEmpty() -> 0
-      index < activeIndex -> (activeIndex - 1).coerceIn(0, next.lastIndex)
-      else -> activeIndex.coerceIn(0, next.lastIndex)
-    }
-    val patch = linkedMapOf<String, Any?>(
-      "points" to next.toList(),
-      "activePoint" to newActive.toDouble(),
-      "showMask" to false,
-    )
-    if (next.isNotEmpty()) {
-      patch.putAll(StageInteractions.selectiveTopLevelPatch(next[newActive]))
-    } else {
-      patch.putAll(
-        linkedMapOf(
-          "brightness" to 0.0,
-          "contrast" to 0.0,
-          "saturation" to 0.0,
-          "structure" to 0.0,
-          "temperature" to 0.0,
-          "tint" to 0.0,
-          "radius" to 28.0,
-        ),
-      )
-    }
-    updateState(render = true) { s ->
-      s.copy(
-        loupePosition = null,
-        showSelectiveMask = false,
-        edit = s.edit.updateDraftParams(patch),
-      )
-    }
-  }
-
-  // -- `crop`: aspect ratios, rect drags, 90° rotate, flips -----------
-
-  /**
-   * Pixel dimensions fed into the active crop draft: the output of all layers
-   * before it. For a new crop layer that is the current stack output; when
-   * reopening an existing crop layer it is the layer's original input size.
-   */
-  fun cropInputSize(state: EditorUiState = _uiState.value): SizeI? {
-    val photo = state.photo ?: return null
-    val draft = state.edit.activeTool ?: return null
-    if (draft.tool != "crop") return null
-    val layers = state.edit.layers
-    val idx = draft.editingIndex
-    val before = if (idx != null && idx in layers.indices) layers.take(idx) else layers
-    return StackGeometry.computeOutputDimensions(photo.sourceWidth, photo.sourceHeight, before)
-  }
-
-  private fun updateCropDraftParams(patch: Map<String, Any?>, render: Boolean): Boolean {
-    val state = _uiState.value
-    val draft = state.edit.activeTool ?: return false
-    if (draft.tool != "crop") return false
-    updateState(render = render) { s ->
-      if (s.edit.activeTool?.tool != "crop") s
-      else s.copy(edit = s.edit.updateDraftParams(patch))
-    }
-    return true
-  }
-
-  /**
-   * Sets the crop aspect ratio (`free`, `original`, `1:1`, `4:3`, `3:4`,
-   * `3:2`, `2:3`, `16:9`, `9:16`, `4:5`, `5:4`) and recomputes the largest
-   * centered rect in the post-rotate90 frame. Locked ratios apply while resizing.
-   */
-  fun setCropAspect(aspect: String) {
-    val state = _uiState.value
-    val draft = state.edit.activeTool ?: return
-    if (draft.tool != "crop") return
-    if (aspect !in CanonicalSpecs.CROP_ASPECTS) return
-    if (aspect == draft.params.str("aspect", "free")) return
-    val input = cropInputSize(state) ?: return
-    val rot = (draft.params["rotate90"] as? Number)?.toInt() ?: 0
-    val rect = CropMath.rectForAspect(input.width, input.height, rot, aspect)
-    val patch = CropMath.rectPatch(rect).apply { put("aspect", aspect) }
-    // Only the overlay rect changes; the active-crop live preview is always
-    // uncropped, so no GPU render is needed.
-    updateCropDraftParams(patch, render = false)
-  }
-
-  /** Updates the normalized crop rect (0..1 in the post-rotate90 frame). */
-  fun updateCropRect(rect: CropRect) {
-    val state = _uiState.value
-    val draft = state.edit.activeTool ?: return
-    if (draft.tool != "crop") return
-    val clamped = CropMath.clampRect(rect)
-    val current = CropMath.rectFromParams(draft.params)
-    if (rectsNear(clamped, current)) return
-    updateCropDraftParams(CropMath.rectPatch(clamped), render = false)
-  }
-
-  /** Cycles crop rotate90 by 90° clockwise, rotating the frame + crop rect. */
-  fun rotateCrop90() {
-    val state = _uiState.value
-    val draft = state.edit.activeTool ?: return
-    if (draft.tool != "crop") return
-    val rot = (draft.params["rotate90"] as? Number)?.toInt() ?: 0
-    val next = CropMath.nextRotate90(rot)
-    val aspect = draft.params.str("aspect", "free")
-    val rect = CropMath.rotateRect90Cw(CropMath.rectFromParams(draft.params))
-    val patch = CropMath.rectPatch(rect).apply {
-      put("rotate90", next.toDouble())
-      put("aspect", CropMath.swapAspect(aspect))
-    }
-    updateCropDraftParams(patch, render = true)
-  }
-
-  /** Swaps the crop ratio orientation (e.g. 4:3 ↔ 3:4, 16:9 ↔ 9:16). */
-  fun swapCropRatio() {
-    val state = _uiState.value
-    val draft = state.edit.activeTool ?: return
-    if (draft.tool != "crop") return
-    val input = cropInputSize(state) ?: return
-    val aspect = draft.params.str("aspect", "free")
-    val rot = (draft.params["rotate90"] as? Number)?.toInt() ?: 0
-    when (aspect) {
-      "free" -> {
-        val frameAspect = CropMath.frameAspect(input.width, input.height, rot)
-        val swapped = CropMath.swapRectRatio(CropMath.rectFromParams(draft.params), frameAspect)
-        updateCropDraftParams(CropMath.rectPatch(swapped), render = false)
-      }
-      "original" -> Unit
-      else -> {
-        val nextAspect = CropMath.swapAspect(aspect)
-        if (nextAspect == aspect) return
-        val rect = CropMath.rectForAspect(input.width, input.height, rot, nextAspect)
-        val patch = CropMath.rectPatch(rect).apply { put("aspect", nextAspect) }
-        updateCropDraftParams(patch, render = false)
-      }
-    }
-  }
-
-  /** Flips the crop horizontally and/or vertically. */
-  fun flipCrop(horizontal: Boolean, vertical: Boolean) {
-    val state = _uiState.value
-    val draft = state.edit.activeTool ?: return
-    if (draft.tool != "crop") return
-    val patch = linkedMapOf<String, Any?>()
-    if (horizontal) patch["flipH"] = !(draft.params["flipH"] as? Boolean ?: false)
-    if (vertical) patch["flipV"] = !(draft.params["flipV"] as? Boolean ?: false)
-    if (patch.isNotEmpty()) updateCropDraftParams(patch, render = true)
-  }
-
-  private fun rectsNear(a: CropRect, b: CropRect): Boolean =
-    kotlin.math.abs(a.left - b.left) < 1e-9 &&
-      kotlin.math.abs(a.top - b.top) < 1e-9 &&
-      kotlin.math.abs(a.right - b.right) < 1e-9 &&
-      kotlin.math.abs(a.bottom - b.bottom) < 1e-9
-
-  // -- `brush`: modes, eraser, showMask --------------------------------
-
-  /** Sets the brush mode (dodgeBurn / exposure / temperature / saturation). */
-  fun setBrushMode(mode: String) {
-    val state = _uiState.value
-    val draft = state.edit.activeTool ?: return
-    if (draft.tool != "brush") return
-    val valid = CanonicalSpecs.BRUSH_MODES
-    if (mode !in valid) return
-    if (mode == draft.params.str("mode")) return
-    updateDraftParams(linkedMapOf("mode" to mode))
-  }
-
-  /** Toggles the brush eraser flag. */
-  fun toggleBrushEraser() {
-    val state = _uiState.value
-    val draft = state.edit.activeTool ?: return
-    if (draft.tool != "brush") return
-    updateDraftParams(linkedMapOf("eraser" to !(draft.params["eraser"] as? Boolean ?: false)))
-  }
-
-  /** Toggles the brush mask overlay. */
-  fun toggleBrushShowMask() {
-    val state = _uiState.value
-    val draft = state.edit.activeTool ?: return
-    if (draft.tool != "brush") return
-    updateDraftParams(linkedMapOf("showMask" to !(draft.params["showMask"] as? Boolean ?: false)))
-  }
-
-  // -- `healing`: undo / clear -----------------------------------------
-
-  /** Undoes the last healing stroke. */
-  fun healingUndoLastStroke() {
-    val state = _uiState.value
-    val draft = state.edit.activeTool ?: return
-    if (draft.tool != "healing") return
-    val strokes = (draft.params["strokes"] as? List<*>) ?: emptyList<Any>()
-    if (strokes.isEmpty()) return
-    val next = strokes.toMutableList().apply { removeAt(lastIndex) }
-    updateDraftParams(linkedMapOf<String, Any?>("strokes" to next))
-    updateState { it.copy(strokeCaptureTick = state.strokeCaptureTick + 1) }
-  }
-
-  /** Clears all healing strokes. */
-  fun healingClearStrokes() {
-    val state = _uiState.value
-    val draft = state.edit.activeTool ?: return
-    if (draft.tool != "healing") return
-    updateDraftParams(linkedMapOf<String, Any?>("strokes" to emptyList<Any?>()))
-    updateState { it.copy(strokeCaptureTick = state.strokeCaptureTick + 1) }
-  }
-
-  // -- `text`: editor, fonts, styles, color, position ------------------
-
-  /** Sets a text tool param (text / font / style / color / opacity / scale / rotation). */
-  fun setTextParam(key: String, value: Any?) {
-    val state = _uiState.value
-    val draft = state.edit.activeTool ?: return
-    if (draft.tool != "text") return
-    updateDraftParams(linkedMapOf(key to value))
-  }
-
-  /** Sets the text position in normalized UV (x, y). */
-  fun setTextPosition(x: Float, y: Float) {
-    val state = _uiState.value
-    val draft = state.edit.activeTool ?: return
-    if (draft.tool != "text") return
-    updateDraftParams(linkedMapOf("x" to x.toDouble().coerceIn(0.0, 1.0), "y" to y.toDouble().coerceIn(0.0, 1.0)))
-  }
-
-  // -- `doubleExposure`: second image + blend modes --------------------
-
-  /** Sets whether the second-image picker is busy. */
-  fun setBusyPickingSecondImage(busy: Boolean) {
-    val state = _uiState.value
-    if (state.edit.activeTool?.tool != "doubleExposure") return
-    if (busy == state.busyPickingSecondImage) return
-    updateState { it.copy(busyPickingSecondImage = busy) }
-  }
-
-  /** Records the chosen second-image reference (asset path / content URI). */
-  fun setSecondImageRef(ref: String?) {
-    val state = _uiState.value
-    val draft = state.edit.activeTool ?: return
-    if (draft.tool != "doubleExposure") return
-    updateDraftParams(linkedMapOf("secondImageDataUrl" to ref))
-    updateState { it.copy(secondImageRef = ref, busyPickingSecondImage = false) }
-  }
-
-  /** Sets the double exposure blend mode. */
-  fun setBlendMode(mode: String) {
-    val state = _uiState.value
-    val draft = state.edit.activeTool ?: return
-    if (draft.tool != "doubleExposure") return
-    val valid = CanonicalSpecs.DOUBLE_EXPOSURE_BLEND_MODES
-    if (mode !in valid) return
-    if (mode == draft.params.str("blendMode")) return
-    updateDraftParams(linkedMapOf("blendMode" to mode))
-  }
-
-  // -- `lensBlur` / `vignette`: draggable focus ring -------------------
-
-  /** Moves the lensBlur/vignette focus-ring centre by (dx, dy) in UV, clamped 0.05..0.95. */
-  fun moveFocusRing(dx: Float, dy: Float) {
-    val state = _uiState.value
-    val draft = state.edit.activeTool ?: return
-    val tool = draft.tool
-    if (tool != "lensBlur" && tool != "vignette") return
-    val cx = (draft.params["centerX"] as? Number)?.toFloat() ?: 0.5f
-    val cy = (draft.params["centerY"] as? Number)?.toFloat() ?: 0.5f
-    moveFocusRingTo(cx + dx, cy + dy)
-  }
-
-  /** Places the lensBlur/vignette focus-ring centre at normalized (x, y), clamped 0.05..0.95. */
-  fun moveFocusRingTo(x: Float, y: Float) {
-    val state = _uiState.value
-    val draft = state.edit.activeTool ?: return
-    val tool = draft.tool
-    if (tool != "lensBlur" && tool != "vignette") return
-    val nextX = x.coerceIn(0.05f, 0.95f)
-    val nextY = y.coerceIn(0.05f, 0.95f)
-    if ((draft.params["centerX"] as? Number)?.toFloat() == nextX &&
-      (draft.params["centerY"] as? Number)?.toFloat() == nextY
-    ) return
-    updateDraftParams(linkedMapOf("centerX" to nextX.toDouble(), "centerY" to nextY.toDouble()))
-    showHud("Focus  (${(nextX * 100).toInt()}, ${(nextY * 100).toInt()})")
-  }
-
-  /** Selects one of the 8 grainyFilm style looks (clamped to 0..7). */
-  fun setGrainyFilmStyle(index: Int) {
-    val draft = _uiState.value.edit.activeTool ?: return
-    if (draft.tool != "grainyFilm") return
-    val next = index.coerceIn(0, CanonicalSpecs.GRAINY_FILM_STYLE_NAMES.lastIndex)
-    if (next == ((draft.params["style"] as? Number)?.toInt() ?: 0)) return
-    updateDraftParams(linkedMapOf("style" to next.toDouble()))
-    showHud("Style  ${CanonicalSpecs.GRAINY_FILM_STYLE_NAMES[next]}")
-  }
-
-  /**
-   * Switches lensBlur between `radial` and `linear` focus modes, matching the
-   * web defaults for each mode's radius and transition width.
-   */
-  fun setLensBlurMode(mode: String) {
-    val draft = _uiState.value.edit.activeTool ?: return
-    if (draft.tool != "lensBlur") return
-    if (mode != "radial" && mode != "linear") return
-    if (mode == draft.params.str("mode", "radial")) return
-    val linear = mode == "linear"
-    updateDraftParams(
-      linkedMapOf(
-        "mode" to mode,
-        "radius" to if (linear) 16.0 else 26.0,
-        "transition" to if (linear) 28.0 else 40.0,
-      ),
-    )
-    if (!linear) {
-      val params = catalog.tool("lensBlur")?.params
-      val currentParamId = params?.getOrNull(_uiState.value.activeParamIndex)?.id
-      if (currentParamId == "angle") {
-        updateState { it.copy(activeParamIndex = 0) }
-      }
-    }
-    showHud(if (linear) "Linear" else "Radial")
-  }
-
-  /** Sets the lensBlur focus radius (raw 5..80, stored raw like web). */
-  fun setLensBlurRadius(raw: Double) {
-    val draft = _uiState.value.edit.activeTool ?: return
-    if (draft.tool != "lensBlur") return
-    val next = raw.coerceIn(StageInteractions.LENS_RADIUS_MIN, StageInteractions.LENS_RADIUS_MAX)
-    updateDraftParams(linkedMapOf("radius" to next))
-    showHud("Focus Radius  ${next.toInt()}")
-  }
-
-  /** Sets the lensBlur linear-strip angle in degrees (-90..90). */
-  fun setLensBlurAngle(angleDeg: Double) {
-    val draft = _uiState.value.edit.activeTool ?: return
-    if (draft.tool != "lensBlur") return
-    val next = angleDeg.coerceIn(-90.0, 90.0)
-    updateDraftParams(linkedMapOf("angle" to next))
-    showHud("Linear Angle  ${next.toInt()}")
-  }
-
-  /**
-   * Applies a two-finger pinch to lensBlur: radius scales with finger distance
-   * from the drag-start radius (clamped 5..80); linear mode also rotates the
-   * band angle by [angleDeltaDeg] from its drag-start angle.
-   */
-  fun pinchLensBlur(
-    startRadiusRaw: Double,
-    startDistPx: Float,
-    distPx: Float,
-    linear: Boolean,
-    startAngleDeg: Double,
-    angleDeltaDeg: Float,
-  ) {
-    val draft = _uiState.value.edit.activeTool ?: return
-    if (draft.tool != "lensBlur") return
-    val radius = StageInteractions.pinchRadius(startRadiusRaw, startDistPx, distPx)
-    val patch = linkedMapOf<String, Any?>("radius" to radius)
-    if (linear) {
-      val angle = kotlin.math.round(startAngleDeg + angleDeltaDeg).coerceIn(-90.0, 90.0)
-      patch["angle"] = angle
-    }
-    updateDraftParams(patch)
-    showHud("Focus Radius  ${radius.toInt()}")
-  }
-
-  // ------------------------------------------------------------------
-  // Compare / split / scrubbing
-  // ------------------------------------------------------------------
-
-  /**
-   * Hold-to-preview-original. Deliberately does NOT queue an offscreen render:
-   * the stage draws the decoded original source bitmap directly while the flag
-   * is on, so press/release (and rapid repeated taps) are instant and can never
-   * desync the live RenderEffect path.
-   */
-  fun setCompareOriginal(on: Boolean) {
-    val state = _uiState.value
-    if (state.photo == null || state.edit.compareOriginal == on) return
-    updateState { s -> s.copy(edit = s.edit.setCompareOriginal(on)) }
-  }
-
-  fun toggleSplitCompare() {
-    setSplitCompareEnabled(!_uiState.value.splitCompareEnabled)
-  }
-
-  fun setSplitCompareEnabled(enabled: Boolean) {
-    val state = _uiState.value
-    if (state.photo == null) return
-    if (state.splitCompareEnabled == enabled) return
-    updateState(render = true) { s ->
-      s.copy(
-        splitCompareEnabled = enabled,
-        splitCompareX = if (enabled) EditorUiState.DEFAULT_SPLIT_X else s.splitCompareX,
-      )
-    }
-  }
-
-  fun setSplitCompareX(x: Float) {
-    val state = _uiState.value
-    if (state.photo == null) return
-    val clamped = x.coerceIn(EditorUiState.SPLIT_MIN, EditorUiState.SPLIT_MAX)
-    if (clamped == state.splitCompareX) return
-    updateState(render = state.splitCompareEnabled) { s -> s.copy(splitCompareX = clamped) }
-  }
-
-  /** Shifts the split divider by a fraction of canvas width (draggable handle). */
-  fun dragSplitCompareBy(deltaFraction: Float) {
-    val state = _uiState.value
-    if (state.photo == null || !state.splitCompareEnabled) return
-    setSplitCompareX(state.splitCompareX + deltaFraction)
-  }
-
-  fun setScrubbing(scrubbing: Boolean) {
-    val state = _uiState.value
-    if (state.photo == null || state.isScrubbing == scrubbing) return
-    updateState(render = true) { it.copy(isScrubbing = scrubbing) }
-  }
-
-  // ------------------------------------------------------------------
-  // Export
-  // ------------------------------------------------------------------
-
-  fun setExportFormat(format: app.softseed.editor.engine.export.ExportFormat.Format) {
-    updateState {
-      it.copy(
-        exportFormat = format,
-        export = if (it.export is ExportUiState.Progress) it.export else ExportUiState.Idle,
-      )
-    }
-  }
-
-  fun setExportQuality(quality: Int) {
-    updateState {
-      it.copy(
-        exportQuality = quality,
-        export = if (it.export is ExportUiState.Progress) it.export else ExportUiState.Idle,
-      )
-    }
-  }
-
-  fun runExport(action: ExportAction) {
-    val state = _uiState.value
-    val photo = state.photo ?: return
-    if (state.export is ExportUiState.Progress) return
-    val runner = exportRunner
-    if (runner == null) {
-      updateState { it.copy(export = ExportUiState.Error("Export is unavailable")) }
-      return
-    }
-    val format = state.exportFormat
-    val quality = state.exportQuality
-    val layers = state.edit.layers
-    val progressMessage = when (action) {
-      ExportAction.SAVE, ExportAction.SAVE_COPY -> "Exporting full-resolution photo…"
-      ExportAction.SHARE -> "Preparing share…"
-    }
-    exportJob?.cancel()
-    updateState { it.copy(export = ExportUiState.Progress(progressMessage)) }
-    exportJob = viewModelScope.launch {
-      try {
-        val message = withContext(ioDispatcher) {
-          when (action) {
-            ExportAction.SAVE -> runner.saveToGallery(photo, layers, format, quality, copy = false)
-            ExportAction.SAVE_COPY -> runner.saveToGallery(photo, layers, format, quality, copy = true)
-            ExportAction.SHARE -> runner.share(photo, layers, format, quality)
-          }
-        }
-        if (isActive) {
-          updateState { it.copy(export = ExportUiState.Success(message)) }
-        }
-      } catch (c: CancellationException) {
-        throw c
-      } catch (t: Throwable) {
-        updateState { it.copy(export = ExportUiState.Error(t.message ?: "Export failed")) }
-      }
-    }
-  }
-
-  // ------------------------------------------------------------------
-  // Back handling: sheet/dialog → active tool → let the system exit
-  // ------------------------------------------------------------------
-
-  fun handleBack(): Boolean {
-    val state = _uiState.value
-    if (state.edit.compareOriginal) {
-      setCompareOriginal(false)
-      return true
-    }
-    if (state.sheet != null) {
-      closeSheet()
-      return true
-    }
-    if (state.edit.activeTool != null) {
-      cancelActiveTool()
-      return true
-    }
-    return false
-  }
-
-  public override fun onCleared() {
-    loadGeneration++
-    exportJob?.cancel()
-    renderChannel.close()
-    renderScope.cancel()
-    if (ownsRenderDispatcher) {
-      (renderDispatcher as? ExecutorCoroutineDispatcher)?.close()
-    }
-    try {
-      previewEngine.close()
-    } catch (_: Throwable) {
-      // Best-effort cleanup during ViewModel teardown.
-    }
-    sourceBitmap?.let { if (!it.isRecycled) it.recycle() }
-    sourceBitmap = null
-    while (true) {
-      val retired = retiredSources.poll() ?: break
-      if (!retired.isRecycled) retired.recycle()
-    }
-    super.onCleared()
-  }
-
-  // ------------------------------------------------------------------
-  // Factory (production wiring)
-  // ------------------------------------------------------------------
-
-  class Factory(private val appContext: Context) : ViewModelProvider.Factory {
-    @Suppress("UNCHECKED_CAST")
-    override fun <T : ViewModel> create(modelClass: Class<T>): T {
-      val application = appContext.applicationContext
-      val catalog = loadCatalog(application)
-      val vm = EditorViewModel(
-        photoLoader = AndroidPhotoLoader(application),
-        catalog = catalog,
-        previewEngine = HardwarePreviewEngine(provider = ExportAuxProvider(application)),
-        exportRunner = AndroidExportRunner(application),
-      )
-      return vm as T
-    }
-
-    private fun loadCatalog(context: Context): ToolCatalog =
-      context.assets.open("tools.json").bufferedReader().use { reader ->
-        ToolCatalog.parse(reader.readText())
-      }
-  }
-
-  companion object {
-    private val SELECTIVE_POINT_KEYS = setOf(
-      "brightness", "contrast", "saturation", "structure", "temperature", "tint", "radius",
-    )
-
-    private fun defaultRenderDispatcher(): CoroutineDispatcher =
-      Executors.newSingleThreadExecutor { runnable ->
-        Thread(runnable, "softseed-preview").apply { isDaemon = true }
-      }.asCoroutineDispatcher()
-  }
-}
+  /** Drags the active color wheel zone: hue = degrees, sat = radius%. */
+  fun dragColorGradeZone(dx: Float, dy: Float) {
+    val state = _uiState.value
+    val draft = state.edit.activeTool ?: return
+    if (draft.tool != "colorGrade") return
+    val zone = state.colorGradeZone
+    val r = kotlin.math.min(1.0, kotlin.math.hypot(dx.toDouble(), dy.toDouble()))
+    var deg = kotlin.math.atan2(dy.toDouble(), dx.toDouble()) * 180.0 / kotlin.math.PI
+    if (deg < 0) deg += 360.0
+    val hue = kotlin.math.round(deg.coerceIn(0.0, 359.0)).toInt().coerceIn(0, 359)
+    val sat = kotlin.math.round(r * 100).toInt().coerceIn(0, 100)
+    val patch = when (zone) {
+      "shadows" -> linkedMapOf("shadowsHue" to hue.toDouble(), "shadowsSat" to sat.toDouble())
+      "midtones" -> linkedMapOf("midtonesHue" to hue.toDouble(), "midtonesSat" to sat.toDouble())
+      "highlights" -> linkedMapOf("highlightsHue" to hue.toDouble(), "highlightsSat" to sat.toDouble())
+      else -> linkedMapOf()
+    }
+    if (patch.isNotEmpty()) {
+      updateDraftParams(patch)
+      showHud("${zone.replaceFirstChar { it.uppercase() }} wheel  H=$hue S=$sat")
+    }
+  }
+
+  // -- `curves`: channel tab, preset, spline point ---------------------
+
+  private fun curvesKey(channel: String): String? = when (channel) {
+    "rgb" -> "rgbPoints"
+    "r" -> "rPoints"
+    "g" -> "gPoints"
+    "b" -> "bPoints"
+    else -> null
+  }
+
+  private fun curvesPointsFor(params: JsonMap, channel: String): List<CurvePoint> {
+    val key = curvesKey(channel) ?: return emptyList()
+    return CurvePresets.parseCurvePoints(params[key])
+      ?: listOf(CurvePoint(0.0, 0.0), CurvePoint(1.0, 1.0))
+  }
+
+  private fun writeCurvesPoints(channel: String, points: List<CurvePoint>) {
+    val key = curvesKey(channel) ?: return
+    updateDraftParams(linkedMapOf(key to points.toList()))
+  }
+
+  /** Selects the curves channel tab (rgb / r / g / b). */
+  fun setCurvesChannel(channel: String) {
+    val state = _uiState.value
+    if (state.edit.activeTool?.tool != "curves") return
+    if (curvesKey(channel) == null) return
+    if (channel == state.curvesChannel) return
+    updateState { it.copy(curvesChannel = channel, curvesSelectedPoint = -1) }
+  }
+
+  /** Applies a curves preset index (0..6) and rewrites the four spline arrays. */
+  fun setCurvesPreset(index: Int) {
+    val state = _uiState.value
+    val draft = state.edit.activeTool ?: return
+    if (draft.tool != "curves") return
+    val next = index.coerceIn(0, CanonicalSpecs.CURVE_PRESET_COUNT - 1)
+    val params = CurvePresets.applyToParams(draft.params.toMutableMap(), next)
+    updateDraftParams(params)
+    updateState { it.copy(curvesChannel = "rgb", curvesSelectedPoint = -1) }
+    showHud("Curves preset ${CurvePresets.presetName(next)}")
+  }
+
+  /** Selects a spline control point on the current channel (-1 = none). */
+  fun selectCurvesPoint(index: Int) {
+    val state = _uiState.value
+    if (state.edit.activeTool?.tool != "curves") return
+    val clamped = index.coerceIn(-1, 9)
+    if (clamped == state.curvesSelectedPoint) return
+    updateState { it.copy(curvesSelectedPoint = clamped) }
+  }
+
+  /**
+   * Moves the selected curves point on the current channel to (x, y). The x
+   * coordinate stays between its neighbours (as in the web editor), endpoints
+   * keep their pinned x, and y is clamped to 0..1.
+   */
+  fun moveCurvesPoint(x: Double, y: Double) {
+    val state = _uiState.value
+    val draft = state.edit.activeTool ?: return
+    if (draft.tool != "curves") return
+    val channel = state.curvesChannel
+    val idx = state.curvesSelectedPoint
+    if (idx < 0 || curvesKey(channel) == null) return
+    val points = curvesPointsFor(draft.params, channel)
+    if (idx !in points.indices) return
+    val isFirst = idx == 0
+    val isLast = idx == points.lastIndex
+    val minX = if (isFirst) 0.0 else points[idx - 1].x + 0.02
+    val maxX = if (isLast) 1.0 else points[idx + 1].x - 0.02
+    val nx = when {
+      isFirst -> 0.0
+      isLast -> 1.0
+      else -> x.coerceIn(minX, maxX)
+    }
+    val next = points.toMutableList().apply {
+      set(idx, CurvePoint(nx, y.coerceIn(0.0, 1.0)))
+    }
+    writeCurvesPoints(channel, next)
+  }
+
+  /**
+   * Adds a control point at (x, y) on the active channel (max 10 points,
+   * matching the web editor), sorts by x and selects the new point.
+   */
+  fun addCurvesPoint(x: Double, y: Double): Boolean {
+    val state = _uiState.value
+    val draft = state.edit.activeTool ?: return false
+    if (draft.tool != "curves") return false
+    val channel = state.curvesChannel
+    if (curvesKey(channel) == null) return false
+    val points = curvesPointsFor(draft.params, channel)
+    if (points.size >= 10) return false
+    val px = x.coerceIn(0.0, 1.0)
+    val py = y.coerceIn(0.0, 1.0)
+    val next = (points + CurvePoint(px, py)).sortedBy { it.x }
+    val newIndex = next.indexOfFirst { it.x == px && it.y == py }.coerceAtLeast(0)
+    writeCurvesPoints(channel, next)
+    updateState { it.copy(curvesSelectedPoint = newIndex) }
+    return true
+  }
+
+  /** Removes the selected internal curve point; endpoints are pinned. */
+  fun removeSelectedCurvesPoint(): Boolean {
+    val state = _uiState.value
+    val draft = state.edit.activeTool ?: return false
+    if (draft.tool != "curves") return false
+    val channel = state.curvesChannel
+    if (curvesKey(channel) == null) return false
+    val idx = state.curvesSelectedPoint
+    val points = curvesPointsFor(draft.params, channel)
+    if (idx <= 0 || idx >= points.lastIndex) return false
+    val next = points.toMutableList().apply { removeAt(idx) }
+    writeCurvesPoints(channel, next)
+    updateState { it.copy(curvesSelectedPoint = -1) }
+    return true
+  }
+
+  // -- `selective`: max-8 points, mask, add mode ----------------------
+
+  /** Whether taps add a new point (true) or move the current one (false). */
+  fun setSelectiveAddMode(add: Boolean) {
+    val state = _uiState.value
+    val draft = state.edit.activeTool ?: return
+    if (draft.tool != "selective") return
+    if (add == state.selectiveAddMode && draft.params.bool("addMode") == add) return
+    updateState(render = true) { s ->
+      if (s.edit.activeTool?.tool != "selective") return@updateState s
+      s.copy(
+        selectiveAddMode = add,
+        edit = s.edit.updateDraftParams(linkedMapOf("addMode" to add)),
+      )
+    }
+  }
+
+  /** Shows/hides the red mask overlay while dragging or when toggled on. */
+  fun toggleSelectiveMask() {
+    val state = _uiState.value
+    if (state.edit.activeTool?.tool != "selective") return
+    setSelectiveMaskVisible(!state.showSelectiveMask)
+  }
+
+  /** Shows/hides all selective point badges and guides on the stage. */
+  fun toggleSelectivePoints() {
+    val state = _uiState.value
+    if (state.edit.activeTool?.tool != "selective") return
+    setSelectivePointsVisible(!state.showSelectivePoints)
+  }
+
+  /** Toggles the stage points visibility flag. */
+  fun setSelectivePointsVisible(visible: Boolean) {
+    val state = _uiState.value
+    if (state.edit.activeTool?.tool != "selective") return
+    if (state.showSelectivePoints == visible) return
+    updateState { it.copy(showSelectivePoints = visible) }
+  }
+
+  /**
+   * Parameter indices shown in the floating parameter menu. Selective hides the
+   * six per-point adjustments there — radius is driven by pinch/handle instead.
+   */
+  fun paramMenuIndices(toolId: String): List<Int> {
+    val params = catalog.tool(toolId)?.params ?: return emptyList()
+    return when (toolId) {
+      "selective" -> params.indices.filter { params[it].id != "radius" }
+      "lensBlur" -> {
+        val draft = _uiState.value.edit.activeTool
+        val linear = draft?.tool == "lensBlur" && draft.params.str("mode", "radial") == "linear"
+        if (linear) params.indices.toList() else params.indices.filter { params[it].id != "angle" }
+      }
+      else -> params.indices.toList()
+    }
+  }
+
+  /** Resets one selective point's six adjustments and radius to defaults. */
+  fun resetSelectivePoint(index: Int) {
+    val state = _uiState.value
+    val draft = state.edit.activeTool ?: return
+    if (draft.tool != "selective") return
+    val points = draft.params.selectivePoints()
+    val point = points.getOrNull(index) ?: return
+    val reset = point.copy(
+      radius = 0.28,
+      brightness = 0.0,
+      contrast = 0.0,
+      saturation = 0.0,
+      structure = 0.0,
+      temperature = 0.0,
+      tint = 0.0,
+    )
+    val next = points.toMutableList().apply { this[index] = reset }
+    val patch = linkedMapOf<String, Any?>(
+      "points" to next.toList(),
+      "showMask" to false,
+    )
+    val activeIndex = draft.params["activePoint"]?.let { (it as? Number)?.toInt() } ?: 0
+    if (activeIndex == index) patch.putAll(StageInteractions.selectiveTopLevelPatch(reset))
+    updateState(render = true) { s ->
+      if (s.edit.activeTool?.tool != "selective") return@updateState s
+      s.copy(
+        loupePosition = null,
+        showSelectiveMask = false,
+        edit = s.edit.updateDraftParams(patch),
+      )
+    }
+  }
+
+  /** Writes the shader's `showMask` flag and the UI mask state together. */
+  fun setSelectiveMaskVisible(visible: Boolean) {
+    updateState(render = true) { s ->
+      if (s.edit.activeTool?.tool != "selective") return@updateState s
+      if (s.showSelectiveMask == visible && s.edit.activeTool.params.bool("showMask") == visible) {
+        return@updateState s
+      }
+      s.copy(
+        showSelectiveMask = visible,
+        edit = s.edit.updateDraftParams(linkedMapOf("showMask" to visible)),
+      )
+    }
+  }
+
+  /** Adds a selective point at normalized (x, y), clamped to 0.02..0.98, max 8. */
+  fun addSelectivePoint(x: Float, y: Float) {
+    val state = _uiState.value
+    val draft = state.edit.activeTool ?: return
+    if (draft.tool != "selective") return
+    val points = draft.params.selectivePoints()
+    if (points.size >= CanonicalSpecs.SELECTIVE_MAX_POINTS) {
+      updateState { it.copy(loupePosition = null, showSelectiveMask = false) }
+      return
+    }
+    val cx = x.coerceIn(0.02f, 0.98f).toDouble()
+    val cy = y.coerceIn(0.02f, 0.98f).toDouble()
+    val (r, g, b) = sampleSourceColor(cx, cy)
+    val point = SelectivePoint(
+      x = cx,
+      y = cy,
+      radius = 0.28,
+      sampleR = r,
+      sampleG = g,
+      sampleB = b,
+    )
+    val next = points + point
+    val patch = linkedMapOf<String, Any?>(
+      "points" to next,
+      "activePoint" to (next.size - 1).toDouble(),
+      "addMode" to false,
+      "showMask" to false,
+      "brightness" to 0.0,
+      "contrast" to 0.0,
+      "saturation" to 0.0,
+      "structure" to 0.0,
+      "temperature" to 0.0,
+      "tint" to 0.0,
+      "radius" to 28.0,
+    )
+    updateState(render = true) { s ->
+      s.copy(
+        selectiveAddMode = false,
+        showSelectiveMask = false,
+        loupePosition = null,
+        edit = s.edit.updateDraftParams(patch),
+      )
+    }
+    showHud("Point ${next.size} added")
+  }
+
+  /** Makes [index] the active point, shows the loupe and red mask while dragging. */
+  fun beginSelectivePointDrag(index: Int) {
+    val state = _uiState.value
+    val draft = state.edit.activeTool ?: return
+    if (draft.tool != "selective") return
+    val points = draft.params.selectivePoints()
+    val point = points.getOrNull(index) ?: return
+    val patch = linkedMapOf<String, Any?>(
+      "activePoint" to index.toDouble(),
+      "addMode" to false,
+      "showMask" to true,
+    ).apply { putAll(StageInteractions.selectiveTopLevelPatch(point)) }
+    updateState(render = true) { s ->
+      if (s.edit.activeTool?.tool != "selective") return@updateState s
+      s.copy(
+        selectiveAddMode = false,
+        showSelectiveMask = true,
+        loupePosition = Pair(point.x.toFloat(), point.y.toFloat()),
+        edit = s.edit.updateDraftParams(patch),
+      )
+    }
+  }
+
+  /** Moves the active selective point to absolute normalized (x, y) and resamples. */
+  fun moveActiveSelectivePointTo(x: Float, y: Float) {
+    val state = _uiState.value
+    val draft = state.edit.activeTool ?: return
+    if (draft.tool != "selective") return
+    val index = (draft.params["activePoint"] as? Number)?.toInt() ?: 0
+    applySelectivePointMove(index, x, y)
+  }
+
+  /** Moves the selective point with [pointId] by (dx, dy) in normalized UV. */
+  fun moveSelectivePoint(pointId: String, dx: Float, dy: Float) {
+    val state = _uiState.value
+    val draft = state.edit.activeTool ?: return
+    if (draft.tool != "selective") return
+    val points = draft.params.selectivePoints()
+    val index = points.indexOfFirst { it.id == pointId }
+    if (index < 0) return
+    val point = points[index]
+    applySelectivePointMove(index, (point.x + dx).toFloat(), (point.y + dy).toFloat())
+  }
+
+  private fun applySelectivePointMove(index: Int, x: Float, y: Float) {
+    val state = _uiState.value
+    val draft = state.edit.activeTool ?: return
+    if (draft.tool != "selective") return
+    val points = draft.params.selectivePoints()
+    val point = points.getOrNull(index) ?: return
+    val nx = x.toDouble().coerceIn(0.02, 0.98)
+    val ny = y.toDouble().coerceIn(0.02, 0.98)
+    val (r, g, b) = sampleSourceColor(nx, ny)
+    val allPoints = points.toMutableList()
+    allPoints[index] = point.copy(x = nx, y = ny, sampleR = r, sampleG = g, sampleB = b)
+    val patch = linkedMapOf<String, Any?>(
+      "points" to allPoints.toList(),
+      "activePoint" to index.toDouble(),
+      "showMask" to true,
+    )
+    updateState(render = true) { s ->
+      if (s.edit.activeTool?.tool != "selective") return@updateState s
+      s.copy(
+        loupePosition = Pair(nx.toFloat(), ny.toFloat()),
+        showSelectiveMask = true,
+        edit = s.edit.updateDraftParams(patch),
+      )
+    }
+  }
+
+  /** Clears the loupe and red mask when the point/radius finger lifts. */
+  fun endSelectiveDrag() {
+    updateState(render = true) { s ->
+      if (s.edit.activeTool?.tool != "selective") return@updateState s
+      if (s.loupePosition == null && !s.showSelectiveMask && !s.edit.activeTool.params.bool("showMask")) {
+        return@updateState s
+      }
+      s.copy(
+        loupePosition = null,
+        showSelectiveMask = false,
+        edit = s.edit.updateDraftParams(linkedMapOf("showMask" to false)),
+      )
+    }
+  }
+
+  /** Two-finger pinch from a captured start raw radius; clamps to 5..80 and shows mask. */
+  fun pinchActiveSelectiveRadius(startRaw: Double, startDistPx: Float, distPx: Float) {
+    val state = _uiState.value
+    val draft = state.edit.activeTool ?: return
+    if (draft.tool != "selective") return
+    val raw = StageInteractions.pinchSelectiveRadius(startRaw, startDistPx, distPx)
+    setActiveSelectiveRadius(raw)
+  }
+
+  /** Resizes the active selective point's radius (raw 5..80) while dragging its handle. */
+  fun setActiveSelectiveRadius(raw: Double) {
+    val state = _uiState.value
+    val draft = state.edit.activeTool ?: return
+    if (draft.tool != "selective") return
+    val points = draft.params.selectivePoints()
+    val index = (draft.params["activePoint"] as? Number)?.toInt() ?: 0
+    val point = points.getOrNull(index) ?: return
+    val normalized = StageInteractions.normalizedRadius(raw.coerceIn(5.0, 80.0))
+    val updated = points.toMutableList()
+    updated[index] = point.copy(radius = normalized)
+    val patch = linkedMapOf<String, Any?>(
+      "points" to updated.toList(),
+      "activePoint" to index.toDouble(),
+      "radius" to normalized * 100.0,
+      "showMask" to true,
+    )
+    updateState(render = true) { s ->
+      if (s.edit.activeTool?.tool != "selective") return@updateState s
+      s.copy(
+        showSelectiveMask = true,
+        edit = s.edit.updateDraftParams(patch),
+      )
+    }
+  }
+
+  /** Deletes the selective point at [index]. */
+  fun deleteSelectivePoint(index: Int) {
+    val state = _uiState.value
+    val draft = state.edit.activeTool ?: return
+    if (draft.tool != "selective") return
+    val points = draft.params.selectivePoints()
+    if (index !in points.indices) return
+    val activeIndex = (draft.params["activePoint"] as? Number)?.toInt() ?: 0
+    val next = points.toMutableList().apply { removeAt(index) }
+    val newActive = when {
+      next.isEmpty() -> 0
+      index < activeIndex -> (activeIndex - 1).coerceIn(0, next.lastIndex)
+      else -> activeIndex.coerceIn(0, next.lastIndex)
+    }
+    val patch = linkedMapOf<String, Any?>(
+      "points" to next.toList(),
+      "activePoint" to newActive.toDouble(),
+      "showMask" to false,
+    )
+    if (next.isNotEmpty()) {
+      patch.putAll(StageInteractions.selectiveTopLevelPatch(next[newActive]))
+    } else {
+      patch.putAll(
+        linkedMapOf(
+          "brightness" to 0.0,
+          "contrast" to 0.0,
+          "saturation" to 0.0,
+          "structure" to 0.0,
+          "temperature" to 0.0,
+          "tint" to 0.0,
+          "radius" to 28.0,
+        ),
+      )
+    }
+    updateState(render = true) { s ->
+      s.copy(
+        loupePosition = null,
+        showSelectiveMask = false,
+        edit = s.edit.updateDraftParams(patch),
+      )
+    }
+  }
+
+  // -- `crop`: aspect ratios, rect drags, 90° rotate, flips -----------
+
+  /**
+   * Pixel dimensions fed into the active crop draft: the output of all layers
+   * before it. For a new crop layer that is the current stack output; when
+   * reopening an existing crop layer it is the layer's original input size.
+   */
+  fun cropInputSize(state: EditorUiState = _uiState.value): SizeI? {
+    val photo = state.photo ?: return null
+    val draft = state.edit.activeTool ?: return null
+    if (draft.tool != "crop") return null
+    val layers = state.edit.layers
+    val idx = draft.editingIndex
+    val before = if (idx != null && idx in layers.indices) layers.take(idx) else layers
+    return StackGeometry.computeOutputDimensions(photo.sourceWidth, photo.sourceHeight, before)
+  }
+
+  private fun updateCropDraftParams(patch: Map<String, Any?>, render: Boolean): Boolean {
+    val state = _uiState.value
+    val draft = state.edit.activeTool ?: return false
+    if (draft.tool != "crop") return false
+    updateState(render = render) { s ->
+      if (s.edit.activeTool?.tool != "crop") s
+      else s.copy(edit = s.edit.updateDraftParams(patch))
+    }
+    return true
+  }
+
+  /**
+   * Sets the crop aspect ratio (`free`, `original`, `1:1`, `4:3`, `3:4`,
+   * `3:2`, `2:3`, `16:9`, `9:16`, `4:5`, `5:4`) and recomputes the largest
+   * centered rect in the post-rotate90 frame. Locked ratios apply while resizing.
+   */
+  fun setCropAspect(aspect: String) {
+    val state = _uiState.value
+    val draft = state.edit.activeTool ?: return
+    if (draft.tool != "crop") return
+    if (aspect !in CanonicalSpecs.CROP_ASPECTS) return
+    if (aspect == draft.params.str("aspect", "free")) return
+    val input = cropInputSize(state) ?: return
+    val rot = (draft.params["rotate90"] as? Number)?.toInt() ?: 0
+    val rect = CropMath.rectForAspect(input.width, input.height, rot, aspect)
+    val patch = CropMath.rectPatch(rect).apply { put("aspect", aspect) }
+    // Only the overlay rect changes; the active-crop live preview is always
+    // uncropped, so no GPU render is needed.
+    updateCropDraftParams(patch, render = false)
+  }
+
+  /** Updates the normalized crop rect (0..1 in the post-rotate90 frame). */
+  fun updateCropRect(rect: CropRect) {
+    val state = _uiState.value
+    val draft = state.edit.activeTool ?: return
+    if (draft.tool != "crop") return
+    val clamped = CropMath.clampRect(rect)
+    val current = CropMath.rectFromParams(draft.params)
+    if (rectsNear(clamped, current)) return
+    updateCropDraftParams(CropMath.rectPatch(clamped), render = false)
+  }
+
+  /** Cycles crop rotate90 by 90° clockwise, rotating the frame + crop rect. */
+  fun rotateCrop90() {
+    val state = _uiState.value
+    val draft = state.edit.activeTool ?: return
+    if (draft.tool != "crop") return
+    val rot = (draft.params["rotate90"] as? Number)?.toInt() ?: 0
+    val next = CropMath.nextRotate90(rot)
+    val aspect = draft.params.str("aspect", "free")
+    val rect = CropMath.rotateRect90Cw(CropMath.rectFromParams(draft.params))
+    val patch = CropMath.rectPatch(rect).apply {
+      put("rotate90", next.toDouble())
+      put("aspect", CropMath.swapAspect(aspect))
+    }
+    updateCropDraftParams(patch, render = true)
+  }
+
+  /** Swaps the crop ratio orientation (e.g. 4:3 ↔ 3:4, 16:9 ↔ 9:16). */
+  fun swapCropRatio() {
+    val state = _uiState.value
+    val draft = state.edit.activeTool ?: return
+    if (draft.tool != "crop") return
+    val input = cropInputSize(state) ?: return
+    val aspect = draft.params.str("aspect", "free")
+    val rot = (draft.params["rotate90"] as? Number)?.toInt() ?: 0
+    when (aspect) {
+      "free" -> {
+        val frameAspect = CropMath.frameAspect(input.width, input.height, rot)
+        val swapped = CropMath.swapRectRatio(CropMath.rectFromParams(draft.params), frameAspect)
+        updateCropDraftParams(CropMath.rectPatch(swapped), render = false)
+      }
+      "original" -> Unit
+      else -> {
+        val nextAspect = CropMath.swapAspect(aspect)
+        if (nextAspect == aspect) return
+        val rect = CropMath.rectForAspect(input.width, input.height, rot, nextAspect)
+        val patch = CropMath.rectPatch(rect).apply { put("aspect", nextAspect) }
+        updateCropDraftParams(patch, render = false)
+      }
+    }
+  }
+
+  /** Flips the crop horizontally and/or vertically. */
+  fun flipCrop(horizontal: Boolean, vertical: Boolean) {
+    val state = _uiState.value
+    val draft = state.edit.activeTool ?: return
+    if (draft.tool != "crop") return
+    val patch = linkedMapOf<String, Any?>()
+    if (horizontal) patch["flipH"] = !(draft.params["flipH"] as? Boolean ?: false)
+    if (vertical) patch["flipV"] = !(draft.params["flipV"] as? Boolean ?: false)
+    if (patch.isNotEmpty()) updateCropDraftParams(patch, render = true)
+  }
+
+  private fun rectsNear(a: CropRect, b: CropRect): Boolean =
+    kotlin.math.abs(a.left - b.left) < 1e-9 &&
+      kotlin.math.abs(a.top - b.top) < 1e-9 &&
+      kotlin.math.abs(a.right - b.right) < 1e-9 &&
+      kotlin.math.abs(a.bottom - b.bottom) < 1e-9
+
+  // -- `brush`: modes, eraser, showMask --------------------------------
+
+  /** Sets the brush mode (dodgeBurn / exposure / temperature / saturation). */
+  fun setBrushMode(mode: String) {
+    val state = _uiState.value
+    val draft = state.edit.activeTool ?: return
+    if (draft.tool != "brush") return
+    val valid = CanonicalSpecs.BRUSH_MODES
+    if (mode !in valid) return
+    if (mode == draft.params.str("mode")) return
+    updateDraftParams(linkedMapOf("mode" to mode))
+  }
+
+  /** Toggles the brush eraser flag. */
+  fun toggleBrushEraser() {
+    val state = _uiState.value
+    val draft = state.edit.activeTool ?: return
+    if (draft.tool != "brush") return
+    updateDraftParams(linkedMapOf("eraser" to !(draft.params["eraser"] as? Boolean ?: false)))
+  }
+
+  /** Toggles the brush mask overlay. */
+  fun toggleBrushShowMask() {
+    val state = _uiState.value
+    val draft = state.edit.activeTool ?: return
+    if (draft.tool != "brush") return
+    updateDraftParams(linkedMapOf("showMask" to !(draft.params["showMask"] as? Boolean ?: false)))
+  }
+
+  // -- `healing`: undo / clear -----------------------------------------
+
+  /** Undoes the last healing stroke. */
+  fun healingUndoLastStroke() {
+    val state = _uiState.value
+    val draft = state.edit.activeTool ?: return
+    if (draft.tool != "healing") return
+    val strokes = (draft.params["strokes"] as? List<*>) ?: emptyList<Any>()
+    if (strokes.isEmpty()) return
+    val next = strokes.toMutableList().apply { removeAt(lastIndex) }
+    updateDraftParams(linkedMapOf<String, Any?>("strokes" to next))
+    updateState { it.copy(strokeCaptureTick = state.strokeCaptureTick + 1) }
+  }
+
+  /** Clears all healing strokes. */
+  fun healingClearStrokes() {
+    val state = _uiState.value
+    val draft = state.edit.activeTool ?: return
+    if (draft.tool != "healing") return
+    updateDraftParams(linkedMapOf<String, Any?>("strokes" to emptyList<Any?>()))
+    updateState { it.copy(strokeCaptureTick = state.strokeCaptureTick + 1) }
+  }
+
+  // -- `text`: editor, fonts, styles, color, position ------------------
+
+  /** Sets a text tool param (text / font / style / color / opacity / scale / rotation). */
+  fun setTextParam(key: String, value: Any?) {
+    val state = _uiState.value
+    val draft = state.edit.activeTool ?: return
+    if (draft.tool != "text") return
+    updateDraftParams(linkedMapOf(key to value))
+  }
+
+  /** Sets the text position in normalized UV (x, y). */
+  fun setTextPosition(x: Float, y: Float) {
+    val state = _uiState.value
+    val draft = state.edit.activeTool ?: return
+    if (draft.tool != "text") return
+    updateDraftParams(linkedMapOf("x" to x.toDouble().coerceIn(0.0, 1.0), "y" to y.toDouble().coerceIn(0.0, 1.0)))
+  }
+
+  // -- `doubleExposure`: second image + blend modes --------------------
+
+  /** Sets whether the second-image picker is busy. */
+  fun setBusyPickingSecondImage(busy: Boolean) {
+    val state = _uiState.value
+    if (state.edit.activeTool?.tool != "doubleExposure") return
+    if (busy == state.busyPickingSecondImage) return
+    updateState { it.copy(busyPickingSecondImage = busy) }
+  }
+
+  /** Records the chosen second-image reference (asset path / content URI). */
+  fun setSecondImageRef(ref: String?) {
+    val state = _uiState.value
+    val draft = state.edit.activeTool ?: return
+    if (draft.tool != "doubleExposure") return
+    updateDraftParams(linkedMapOf("secondImageDataUrl" to ref))
+    updateState { it.copy(secondImageRef = ref, busyPickingSecondImage = false) }
+  }
+
+  /** Moves the double-exposure second image by a UV delta (clamped -1..1). */
+  fun moveDoubleExposureSecond(deltaX: Float, deltaY: Float, startX: Float? = null, startY: Float? = null) {
+    val state = _uiState.value
+    val draft = state.edit.activeTool ?: return
+    if (draft.tool != "doubleExposure") return
+    val baseX = startX ?: (draft.params["tx"] as? Number)?.toFloat() ?: 0f
+    val baseY = startY ?: (draft.params["ty"] as? Number)?.toFloat() ?: 0f
+    val tx = (baseX + deltaX).coerceIn(-1f, 1f)
+    val ty = (baseY + deltaY).coerceIn(-1f, 1f)
+    updateDraftParams(linkedMapOf("tx" to tx.toDouble(), "ty" to ty.toDouble()))
+  }
+
+  /** Sets the double exposure blend mode. */
+  fun setBlendMode(mode: String) {
+    val state = _uiState.value
+    val draft = state.edit.activeTool ?: return
+    if (draft.tool != "doubleExposure") return
+    val valid = CanonicalSpecs.DOUBLE_EXPOSURE_BLEND_MODES
+    if (mode !in valid) return
+    if (mode == draft.params.str("blendMode")) return
+    updateDraftParams(linkedMapOf("blendMode" to mode))
+  }
+
+  // -- `lensBlur` / `vignette`: draggable focus ring -------------------
+
+  /** Moves the lensBlur/vignette focus-ring centre by (dx, dy) in UV, clamped 0.05..0.95. */
+  fun moveFocusRing(dx: Float, dy: Float) {
+    val state = _uiState.value
+    val draft = state.edit.activeTool ?: return
+    val tool = draft.tool
+    if (tool != "lensBlur" && tool != "vignette") return
+    val cx = (draft.params["centerX"] as? Number)?.toFloat() ?: 0.5f
+    val cy = (draft.params["centerY"] as? Number)?.toFloat() ?: 0.5f
+    moveFocusRingTo(cx + dx, cy + dy)
+  }
+
+  /** Places the lensBlur/vignette focus-ring centre at normalized (x, y), clamped 0.05..0.95. */
+  fun moveFocusRingTo(x: Float, y: Float) {
+    val state = _uiState.value
+    val draft = state.edit.activeTool ?: return
+    val tool = draft.tool
+    if (tool != "lensBlur" && tool != "vignette") return
+    val nextX = x.coerceIn(0.05f, 0.95f)
+    val nextY = y.coerceIn(0.05f, 0.95f)
+    if ((draft.params["centerX"] as? Number)?.toFloat() == nextX &&
+      (draft.params["centerY"] as? Number)?.toFloat() == nextY
+    ) return
+    updateDraftParams(linkedMapOf("centerX" to nextX.toDouble(), "centerY" to nextY.toDouble()))
+    showHud("Focus  (${(nextX * 100).toInt()}, ${(nextY * 100).toInt()})")
+  }
+
+  /** Selects one of the 8 grainyFilm style looks (clamped to 0..7). */
+  fun setGrainyFilmStyle(index: Int) {
+    val draft = _uiState.value.edit.activeTool ?: return
+    if (draft.tool != "grainyFilm") return
+    val next = index.coerceIn(0, CanonicalSpecs.GRAINY_FILM_STYLE_NAMES.lastIndex)
+    if (next == ((draft.params["style"] as? Number)?.toInt() ?: 0)) return
+    updateDraftParams(linkedMapOf("style" to next.toDouble()))
+    showHud("Style  ${CanonicalSpecs.GRAINY_FILM_STYLE_NAMES[next]}")
+  }
+
+  /**
+   * Switches lensBlur between `radial` and `linear` focus modes, matching the
+   * web defaults for each mode's radius and transition width.
+   */
+  fun setLensBlurMode(mode: String) {
+    val draft = _uiState.value.edit.activeTool ?: return
+    if (draft.tool != "lensBlur") return
+    if (mode != "radial" && mode != "linear") return
+    if (mode == draft.params.str("mode", "radial")) return
+    val linear = mode == "linear"
+    updateDraftParams(
+      linkedMapOf(
+        "mode" to mode,
+        "radius" to if (linear) 16.0 else 26.0,
+        "transition" to if (linear) 28.0 else 40.0,
+      ),
+    )
+    if (!linear) {
+      val params = catalog.tool("lensBlur")?.params
+      val currentParamId = params?.getOrNull(_uiState.value.activeParamIndex)?.id
+      if (currentParamId == "angle") {
+        updateState { it.copy(activeParamIndex = 0) }
+      }
+    }
+    showHud(if (linear) "Linear" else "Radial")
+  }
+
+  /** Sets the lensBlur focus radius (raw 5..80, stored raw like web). */
+  fun setLensBlurRadius(raw: Double) {
+    val draft = _uiState.value.edit.activeTool ?: return
+    if (draft.tool != "lensBlur") return
+    val next = raw.coerceIn(StageInteractions.LENS_RADIUS_MIN, StageInteractions.LENS_RADIUS_MAX)
+    updateDraftParams(linkedMapOf("radius" to next))
+    showHud("Focus Radius  ${next.toInt()}")
+  }
+
+  /** Sets the lensBlur linear-strip angle in degrees (-90..90). */
+  fun setLensBlurAngle(angleDeg: Double) {
+    val draft = _uiState.value.edit.activeTool ?: return
+    if (draft.tool != "lensBlur") return
+    val next = angleDeg.coerceIn(-90.0, 90.0)
+    updateDraftParams(linkedMapOf("angle" to next))
+    showHud("Linear Angle  ${next.toInt()}")
+  }
+
+  /**
+   * Applies a two-finger pinch to lensBlur: radius scales with finger distance
+   * from the drag-start radius (clamped 5..80); linear mode also rotates the
+   * band angle by [angleDeltaDeg] from its drag-start angle.
+   */
+  fun pinchLensBlur(
+    startRadiusRaw: Double,
+    startDistPx: Float,
+    distPx: Float,
+    linear: Boolean,
+    startAngleDeg: Double,
+    angleDeltaDeg: Float,
+  ) {
+    val draft = _uiState.value.edit.activeTool ?: return
+    if (draft.tool != "lensBlur") return
+    val radius = StageInteractions.pinchRadius(startRadiusRaw, startDistPx, distPx)
+    val patch = linkedMapOf<String, Any?>("radius" to radius)
+    if (linear) {
+      val angle = kotlin.math.round(startAngleDeg + angleDeltaDeg).coerceIn(-90.0, 90.0)
+      patch["angle"] = angle
+    }
+    updateDraftParams(patch)
+    showHud("Focus Radius  ${radius.toInt()}")
+  }
+
+  // ------------------------------------------------------------------
+  // Compare / split / scrubbing
+  // ------------------------------------------------------------------
+
+  /**
+   * Hold-to-preview-original. Deliberately does NOT queue an offscreen render:
+   * the stage draws the decoded original source bitmap directly while the flag
+   * is on, so press/release (and rapid repeated taps) are instant and can never
+   * desync the live RenderEffect path.
+   */
+  fun setCompareOriginal(on: Boolean) {
+    val state = _uiState.value
+    if (state.photo == null || state.edit.compareOriginal == on) return
+    updateState { s -> s.copy(edit = s.edit.setCompareOriginal(on)) }
+  }
+
+  fun toggleSplitCompare() {
+    setSplitCompareEnabled(!_uiState.value.splitCompareEnabled)
+  }
+
+  fun setSplitCompareEnabled(enabled: Boolean) {
+    val state = _uiState.value
+    if (state.photo == null) return
+    if (state.splitCompareEnabled == enabled) return
+    updateState(render = true) { s ->
+      s.copy(
+        splitCompareEnabled = enabled,
+        splitCompareX = if (enabled) EditorUiState.DEFAULT_SPLIT_X else s.splitCompareX,
+      )
+    }
+  }
+
+  fun setSplitCompareX(x: Float) {
+    val state = _uiState.value
+    if (state.photo == null) return
+    val clamped = x.coerceIn(EditorUiState.SPLIT_MIN, EditorUiState.SPLIT_MAX)
+    if (clamped == state.splitCompareX) return
+    updateState(render = state.splitCompareEnabled) { s -> s.copy(splitCompareX = clamped) }
+  }
+
+  /** Shifts the split divider by a fraction of canvas width (draggable handle). */
+  fun dragSplitCompareBy(deltaFraction: Float) {
+    val state = _uiState.value
+    if (state.photo == null || !state.splitCompareEnabled) return
+    setSplitCompareX(state.splitCompareX + deltaFraction)
+  }
+
+  fun setScrubbing(scrubbing: Boolean) {
+    val state = _uiState.value
+    if (state.photo == null || state.isScrubbing == scrubbing) return
+    updateState(render = true) { it.copy(isScrubbing = scrubbing) }
+  }
+
+  // ------------------------------------------------------------------
+  // Export
+  // ------------------------------------------------------------------
+
+  fun setExportFormat(format: app.softseed.editor.engine.export.ExportFormat.Format) {
+    updateState {
+      it.copy(
+        exportFormat = format,
+        export = if (it.export is ExportUiState.Progress) it.export else ExportUiState.Idle,
+      )
+    }
+  }
+
+  fun setExportQuality(quality: Int) {
+    updateState {
+      it.copy(
+        exportQuality = quality,
+        export = if (it.export is ExportUiState.Progress) it.export else ExportUiState.Idle,
+      )
+    }
+  }
+
+  fun runExport(action: ExportAction) {
+    val state = _uiState.value
+    val photo = state.photo ?: return
+    if (state.export is ExportUiState.Progress) return
+    val runner = exportRunner
+    if (runner == null) {
+      updateState { it.copy(export = ExportUiState.Error("Export is unavailable")) }
+      return
+    }
+    val format = state.exportFormat
+    val quality = state.exportQuality
+    val layers = state.edit.layers
+    val progressMessage = when (action) {
+      ExportAction.SAVE, ExportAction.SAVE_COPY -> "Exporting full-resolution photo…"
+      ExportAction.SHARE -> "Preparing share…"
+    }
+    exportJob?.cancel()
+    updateState { it.copy(export = ExportUiState.Progress(progressMessage)) }
+    exportJob = viewModelScope.launch {
+      try {
+        val message = withContext(ioDispatcher) {
+          when (action) {
+            ExportAction.SAVE -> runner.saveToGallery(photo, layers, format, quality, copy = false)
+            ExportAction.SAVE_COPY -> runner.saveToGallery(photo, layers, format, quality, copy = true)
+            ExportAction.SHARE -> runner.share(photo, layers, format, quality)
+          }
+        }
+        if (isActive) {
+          updateState { it.copy(export = ExportUiState.Success(message)) }
+        }
+      } catch (c: CancellationException) {
+        throw c
+      } catch (t: Throwable) {
+        updateState { it.copy(export = ExportUiState.Error(t.message ?: "Export failed")) }
+      }
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // Back handling: sheet/dialog → active tool → let the system exit
+  // ------------------------------------------------------------------
+
+  fun handleBack(): Boolean {
+    val state = _uiState.value
+    if (state.edit.compareOriginal) {
+      setCompareOriginal(false)
+      return true
+    }
+    if (state.sheet != null) {
+      closeSheet()
+      return true
+    }
+    if (state.edit.activeTool != null) {
+      cancelActiveTool()
+      return true
+    }
+    return false
+  }
+
+  public override fun onCleared() {
+    loadGeneration++
+    exportJob?.cancel()
+    renderChannel.close()
+    renderScope.cancel()
+    if (ownsRenderDispatcher) {
+      (renderDispatcher as? ExecutorCoroutineDispatcher)?.close()
+    }
+    try {
+      previewEngine.close()
+    } catch (_: Throwable) {
+      // Best-effort cleanup during ViewModel teardown.
+    }
+    sourceBitmap?.let { if (!it.isRecycled) it.recycle() }
+    sourceBitmap = null
+    while (true) {
+      val retired = retiredSources.poll() ?: break
+      if (!retired.isRecycled) retired.recycle()
+    }
+    super.onCleared()
+  }
+
+  // ------------------------------------------------------------------
+  // Factory (production wiring)
+  // ------------------------------------------------------------------
+
+  class Factory(private val appContext: Context) : ViewModelProvider.Factory {
+    @Suppress("UNCHECKED_CAST")
+    override fun <T : ViewModel> create(modelClass: Class<T>): T {
+      val application = appContext.applicationContext
+      val catalog = loadCatalog(application)
+      val vm = EditorViewModel(
+        photoLoader = AndroidPhotoLoader(application),
+        catalog = catalog,
+        previewEngine = HardwarePreviewEngine(provider = ExportAuxProvider(application)),
+        exportRunner = AndroidExportRunner(application),
+      )
+      return vm as T
+    }
+
+    private fun loadCatalog(context: Context): ToolCatalog =
+      context.assets.open("tools.json").bufferedReader().use { reader ->
+        ToolCatalog.parse(reader.readText())
+      }
+  }
+
+  companion object {
+    private val SELECTIVE_POINT_KEYS = setOf(
+      "brightness", "contrast", "saturation", "structure", "temperature", "tint", "radius",
+    )
+
+    private fun defaultRenderDispatcher(): CoroutineDispatcher =
+      Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "softseed-preview").apply { isDaemon = true }
+      }.asCoroutineDispatcher()
+  }
+}
