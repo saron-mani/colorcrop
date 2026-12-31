@@ -94,27 +94,32 @@ object ToolShadersBatchC {
             mix(outRect.y, outRect.w, topDown.y)
         );
 
-        float rotAspect = (uRotate90 == 1 || uRotate90 == 3)
-            ? (uSrcSize.y / max(1.0, uSrcSize.x))
-            : (uSrcSize.x / max(1.0, uSrcSize.y));
-
-        // Straighten around the crop rect centre, inscribed to the cropped
-        // frame's own aspect so the crop never shows empty corners. A single
-        // mirror (flipH XOR flipV) reverses the visible rotation direction, so
-        // negate the angle to keep positive = clockwise on screen.
-        if (abs(uStraighten) > 1e-4) {
-            float theta = abs(uFlipH - uFlipV) > 0.5 ? -uStraighten : uStraighten;
-            vec2 rectSpan = uCropRect.zw - uCropRect.xy;
-            vec2 rectCenter = (uCropRect.xy + uCropRect.zw) * 0.5;
-            float rectAspect = rotAspect * rectSpan.x / max(1e-5, rectSpan.y);
-            vec2 rel = float2((rotUv.x - rectCenter.x) * rotAspect, rotUv.y - rectCenter.y);
+        // Exact, singularity-free straighten auto-inscribe in physical pixel
+        // space. The target box is the full post-rotate90 frame during the
+        // active crop preview (uFullFrame) and the crop rect otherwise. A
+        // single mirror (flipH XOR flipV) reverses the visible rotation
+        // direction, so negate the angle to keep positive = clockwise on screen.
+        float theta = abs(uFlipH - uFlipV) > 0.5 ? -uStraighten : uStraighten;
+        theta = clamp(theta, -0.7853981634, 0.7853981634);
+        if (abs(theta) > 1e-4) {
+            vec2 rotSize = (uRotate90 == 1 || uRotate90 == 3)
+                ? uSrcSize.yx
+                : uSrcSize;
+            rotSize = max(rotSize, float2(1.0));
+            vec2 pivot = (outRect.xy + outRect.zw) * 0.5;
+            vec2 halfExtent = 0.5 * (outRect.zw - outRect.xy) * rotSize;
+            float absC = abs(cos(theta));
+            float absS = abs(sin(theta));
+            float rotHalfW = halfExtent.x * absC + halfExtent.y * absS;
+            float rotHalfH = halfExtent.x * absS + halfExtent.y * absC;
+            float availW = max(1.0, min(pivot.x, 1.0 - pivot.x) * rotSize.x);
+            float availH = max(1.0, min(pivot.y, 1.0 - pivot.y) * rotSize.y);
+            float scale = max(1.0, max(rotHalfW / availW, rotHalfH / availH));
+            float2 p = (rotUv - pivot) * rotSize;
             float c = cos(-theta);
             float s = sin(-theta);
-            float absC = abs(c);
-            float absS = abs(s);
-            float scale = 1.0 / max(absC + absS / rectAspect, absC + absS * rectAspect);
-            vec2 spun = float2(rel.x * c - rel.y * s, rel.x * s + rel.y * c) * scale;
-            rotUv = float2(spun.x / rotAspect + rectCenter.x, spun.y + rectCenter.y);
+            float2 spun = float2(p.x * c - p.y * s, p.x * s + p.y * c) / scale;
+            rotUv = pivot + spun / rotSize;
         }
 
         vec2 srcTopDown = rotUv;
@@ -146,7 +151,9 @@ object ToolShadersBatchC {
                 params.num("bottom", 1.0).toFloat(),
             )
             writer.int("uRotate90", CropMath.normalizeRotate90(params.num("rotate90", 0.0).toInt()))
-            writer.float("uStraighten", GpuParamMath.angleRadians(params, "straighten", 0.0))
+            val straightenDeg = params.num("straighten", 0.0)
+                .coerceIn(-CropMath.MAX_STRAIGHTEN_DEG, CropMath.MAX_STRAIGHTEN_DEG)
+            writer.float("uStraighten", (straightenDeg * Math.PI / 180.0).toFloat())
             writer.float("uFlipH", if (params.bool("flipH", false)) 1f else 0f)
             writer.float("uFlipV", if (params.bool("flipV", false)) 1f else 0f)
             writer.float("uFullFrame", if (params.bool("fullFrame", false)) 1f else 0f)

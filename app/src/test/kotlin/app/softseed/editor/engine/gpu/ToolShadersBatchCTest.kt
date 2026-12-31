@@ -91,13 +91,20 @@ class ToolShadersBatchCTest {
             "uniform float uStraighten;", "uniform float uFlipH;", "uniform float uFlipV;",
             "uniform float uFullFrame;",
         ))
-        // Rect-aware straighten: fullFrame output override, XOR flip angle sign,
-        // rect-centre pivot with the cropped aspect inscribe and an opaque
+        // Exact singularity-free straighten: fullFrame output override, XOR
+        // flip angle sign, radians clamped to ±45°, physical pixel-space
+        // auto-inscribe scale (pivot to nearest image edge), and an opaque
         // out-of-frame guard.
         assertTrue(source.contains("vec4 outRect = uFullFrame > 0.5 ? vec4(0.0, 0.0, 1.0, 1.0) : uCropRect;"))
         assertTrue(source.contains("float theta = abs(uFlipH - uFlipV) > 0.5 ? -uStraighten : uStraighten;"))
-        assertTrue(source.contains("vec2 rectCenter = (uCropRect.xy + uCropRect.zw) * 0.5;"))
-        assertTrue(source.contains("float rectAspect = rotAspect * rectSpan.x / max(1e-5, rectSpan.y);"))
+        assertTrue(source.contains("theta = clamp(theta, -0.7853981634, 0.7853981634);"))
+        assertTrue(source.contains("float rotHalfW = halfExtent.x * absC + halfExtent.y * absS;"))
+        assertTrue(source.contains("float rotHalfH = halfExtent.x * absS + halfExtent.y * absC;"))
+        assertTrue(source.contains("float availW = max(1.0, min(pivot.x, 1.0 - pivot.x) * rotSize.x);"))
+        assertTrue(source.contains("float availH = max(1.0, min(pivot.y, 1.0 - pivot.y) * rotSize.y);"))
+        assertTrue(source.contains("float scale = max(1.0, max(rotHalfW / availW, rotHalfH / availH));"))
+        assertTrue(source.contains("float2 spun = float2(p.x * c - p.y * s, p.x * s + p.y * c) / scale;"))
+        assertFalse(source.contains("rectAspect"))
         assertTrue(source.contains("edited = vec4(0.0, 0.0, 0.0, 1.0);"))
         assertHasHelpers(source, commonHelpers)
         assertTrue(source.contains("float4 sampleBicubicSrc(float2 uv, float2 texSize)"))
@@ -126,6 +133,14 @@ class ToolShadersBatchCTest {
         assertEquals(0f, w.sink.floats["uFlipV"]!!, 1e-6f)
         assertEquals(0f, w.sink.floats["uFullFrame"]!!, 1e-6f)
 
+        // Binder clamps straighten radians to ±45°.
+        val wClamp = ToolShadersBatchCTest.recording()
+        spec("crop").bindUniforms(wClamp.sink, mapOf("straighten" to 90.0), ctx(), 0f)
+        assertEquals((Math.PI / 4.0).toFloat(), wClamp.sink.floats["uStraighten"]!!, 1e-5f)
+        val wClampNeg = ToolShadersBatchCTest.recording()
+        spec("crop").bindUniforms(wClampNeg.sink, mapOf("straighten" to -90.0), ctx(), 0f)
+        assertEquals((-Math.PI / 4.0).toFloat(), wClampNeg.sink.floats["uStraighten"]!!, 1e-5f)
+
         val wFull = ToolShadersBatchCTest.recording()
         spec("crop").bindUniforms(wFull.sink, mapOf(
             "left" to 0.2, "top" to 0.1, "right" to 0.8, "bottom" to 0.9,
@@ -142,6 +157,31 @@ class ToolShadersBatchCTest {
         assertEquals(0, w2.sink.ints["uRotate90"]!!)
         assertEquals(0f, w2.sink.floats["uStraighten"]!!, 1e-6f)
         assertEquals(3, CropMath.normalizeRotate90(-1))
+    }
+
+    @Test
+    fun cropStraightenScale_matchesShaderFormulaAndStaysBounded() {
+        // Full-frame 4:3 expected bounded values and 16:9 45° cap (the AGSL
+        // shader mirrors straightenInscribeScale exactly).
+        val full43 = CropMath.straightenInscribeScale(15.0, app.softseed.editor.engine.math.CropRect.FULL, 4000, 3000)
+        assertEquals(1.31, full43, 0.01)
+        val full43At45 = CropMath.straightenInscribeScale(45.0, app.softseed.editor.engine.math.CropRect.FULL, 4000, 3000)
+        assertEquals(1.65, full43At45, 0.01)
+        val full169At45 = CropMath.straightenInscribeScale(45.0, app.softseed.editor.engine.math.CropRect.FULL, 1600, 900)
+        assertTrue("full-frame 16:9 at 45° must be <= 2.5f, was $full169At45", full169At45 <= 2.5)
+
+        // A tiny/offset crop rect must not collapse the scale (the old
+        // rectAspect formula zoomed without bound for narrow rects).
+        val tiny = app.softseed.editor.engine.math.CropRect(0.4, 0.4, 0.42, 0.42)
+        val tinyScale = CropMath.straightenInscribeScale(45.0, tiny, 4000, 3000)
+        assertTrue("tiny rect scale finite and bounded: $tinyScale", tinyScale.isFinite() && tinyScale in 1.0..2.5)
+
+        // Source carries the bounded singularity-free formula, not the old
+        // rectAspect reciprocal.
+        val source = spec("crop").assemble()
+        assertTrue(source.contains("float scale = max(1.0, max(rotHalfW / availW, rotHalfH / availH));"))
+        assertTrue(source.contains("/ scale"))
+        assertFalse(source.contains("1.0 / max(absC + absS"))
     }
 
     // ---- perspective ----

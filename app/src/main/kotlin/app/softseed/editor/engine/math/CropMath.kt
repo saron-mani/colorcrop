@@ -427,10 +427,9 @@ object CropMath {
     /**
      * Draft params adjusted so a live crop preview shows the full rotated frame
      * while keeping the stored crop rect. The `fullFrame` flag makes the crop
-     * shader map the output over [0,1] and [StackGeometry] ignore the rect spans,
-     * but the straighten transform still uses the stored rect's centre and
-     * aspect, so the preview inside the crop frame equals the applied output
-     * pixel for pixel.
+     * shader map the output over [0,1] and [StackGeometry] ignore the rect
+     * spans; straighten then inscribes the full frame (never a tiny stored
+     * crop rect), keeping the preview zoom smooth and bounded.
      */
     fun uncroppedParams(params: Map<String, Any?>): LinkedHashMap<String, Any?> =
         LinkedHashMap(params).apply {
@@ -458,16 +457,57 @@ object CropMath {
         return a * rect.width / max(1e-9, rect.height)
     }
 
+    /** Maximum straighten angle magnitude in degrees. */
+    const val MAX_STRAIGHTEN_DEG = 45.0
+
+    /**
+     * Exact, singularity-free auto-inscribe zoom factor for a straighten by
+     * [angleDeg] (clamped to ±45°).
+     *
+     * The target box is the full post-rotate90 frame when [fullFrame] is true
+     * (active crop preview) or [rect] otherwise. Working in physical pixel
+     * space around the box's pivot, the rotated half-extents of the box are
+     * compared against the available pixel half-space to the nearest image
+     * edge. The result is always `>= 1.0` (zoom in only), finite and continuous
+     * — it can never divide by zero or explode for tiny/narrow crop rects.
+     */
+    fun straightenInscribeScale(
+        angleDeg: Double,
+        rect: CropRect,
+        srcWidth: Int,
+        srcHeight: Int,
+        rotate90: Int = 0,
+        fullFrame: Boolean = false,
+    ): Double {
+        val rot = normalizeRotate90(rotate90)
+        val rotW = (if (rot == 1 || rot == 3) srcHeight else srcWidth).coerceAtLeast(1).toDouble()
+        val rotH = (if (rot == 1 || rot == 3) srcWidth else srcHeight).coerceAtLeast(1).toDouble()
+        val target = if (fullFrame) CropRect.FULL else rect
+        val theta = angleDeg.coerceIn(-MAX_STRAIGHTEN_DEG, MAX_STRAIGHTEN_DEG) * PI / 180.0
+        val absC = abs(cos(theta))
+        val absS = abs(sin(theta))
+        val pivotX = (target.left + target.right) * 0.5
+        val pivotY = (target.top + target.bottom) * 0.5
+        val halfW = 0.5 * target.width * rotW
+        val halfH = 0.5 * target.height * rotH
+        val rotHalfW = halfW * absC + halfH * absS
+        val rotHalfH = halfW * absS + halfH * absC
+        val availW = max(1.0, min(pivotX, 1.0 - pivotX) * rotW)
+        val availH = max(1.0, min(pivotY, 1.0 - pivotY) * rotH)
+        return max(1.0, max(rotHalfW / availW, rotHalfH / availH))
+    }
+
     /**
      * Maps a top-down normalized output coordinate of the crop pass back to the
      * top-down normalized source coordinate (matches the crop AGSL shader, minus
      * the GL Y-flip which the GPU layer applies at texture sample time).
      *
-     * Straighten rotates around the crop rect centre and auto-inscribes the
-     * crop rect's own aspect ratio, so a cropped frame never shows empty
-     * corners. When [fullFrame] is true the coordinate is mapped over [0,1]
-     * instead of [rect] (active crop preview) while the straighten transform
-     * still uses [rect], matching the applied output inside the frame.
+     * Straighten rotates around the target box pivot in physical pixel space
+     * and divides by [straightenInscribeScale], so every corner of the target
+     * box stays inside `[0, 1] × [0, 1]` with zero black borders. When
+     * [fullFrame] is true the coordinate is mapped over [0,1] and the whole
+     * image is inscribed (active crop preview); otherwise [rect] is both the
+     * output mapping and the inscribed crop box.
      */
     fun cropTopDownUv(
         output: Point2D,
@@ -486,32 +526,32 @@ object CropMath {
         if (flipH) x = 1.0 - x
         if (flipV) y = 1.0 - y
 
-        val outRect = if (fullFrame) CropRect.FULL else rect
+        val targetRect = if (fullFrame) CropRect.FULL else rect
         var rotUv = Point2D(
-            x = outRect.left + (outRect.right - outRect.left) * x,
-            y = outRect.top + (outRect.bottom - outRect.top) * y,
+            x = targetRect.left + (targetRect.right - targetRect.left) * x,
+            y = targetRect.top + (targetRect.bottom - targetRect.top) * y,
         )
 
+        val angleDeg = straightenDeg.coerceIn(-MAX_STRAIGHTEN_DEG, MAX_STRAIGHTEN_DEG)
         // A single mirror (flipH XOR flipV) reverses the visible rotation
         // direction, so negate the angle to keep positive = clockwise on screen.
-        val effectiveRad = if (flipH != flipV) -straightenDeg * PI / 180.0 else straightenDeg * PI / 180.0
+        val effectiveRad = if (flipH != flipV) -angleDeg * PI / 180.0 else angleDeg * PI / 180.0
         if (abs(effectiveRad) > 1e-4) {
-            val rotAspect = if (rot == 1 || rot == 3) {
-                srcHeight.toDouble() / max(1, srcWidth).toDouble()
-            } else {
-                srcWidth.toDouble() / max(1, srcHeight).toDouble()
-            }
-            val rectAspect = (rotAspect * rect.width / max(1e-9, rect.height)).coerceAtLeast(1e-6)
-            val centerX = (rect.left + rect.right) / 2.0
-            val centerY = (rect.top + rect.bottom) / 2.0
-            val relX = (rotUv.x - centerX) * rotAspect
-            val relY = rotUv.y - centerY
+            val rotW = (if (rot == 1 || rot == 3) srcHeight else srcWidth).coerceAtLeast(1).toDouble()
+            val rotH = (if (rot == 1 || rot == 3) srcWidth else srcHeight).coerceAtLeast(1).toDouble()
+            val zoom = straightenInscribeScale(angleDeg, rect, srcWidth, srcHeight, rot, fullFrame)
+            val pivotX = (targetRect.left + targetRect.right) * 0.5
+            val pivotY = (targetRect.top + targetRect.bottom) * 0.5
+            val px = (rotUv.x - pivotX) * rotW
+            val py = (rotUv.y - pivotY) * rotH
             val c = cos(-effectiveRad)
             val s = sin(-effectiveRad)
-            val scale = 1.0 / max(abs(c) + abs(s) / rectAspect, abs(c) + abs(s) * rectAspect)
-            val spunX = (relX * c - relY * s) * scale
-            val spunY = (relX * s + relY * c) * scale
-            rotUv = Point2D(spunX / rotAspect + centerX, spunY + centerY)
+            val rotatedX = px * c - py * s
+            val rotatedY = px * s + py * c
+            rotUv = Point2D(
+                pivotX + (rotatedX / zoom) / rotW,
+                pivotY + (rotatedY / zoom) / rotH,
+            )
         }
 
         val srcTopDown = when (rot) {

@@ -4,6 +4,7 @@ import app.softseed.editor.engine.model.Point2D
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.abs
 
 class CropMathTest {
     private val eps = 1e-9
@@ -292,20 +293,131 @@ class CropMathTest {
         val flipRight = CropMath.cropTopDownUv(Point2D(0.75, 0.5), CropRect.FULL, 0, true, false, 10.0, 400, 300)
         assertTrue("flipped positive straighten samples above", flipRight.y < 0.5 - 1e-4)
 
-        // Full-frame preview uses the stored rect pivot and scale, so the
-        // preview restricted to the crop frame equals the applied output.
-        val applied = CropMath.cropTopDownUv(Point2D(0.3, 0.6), rect, 1, false, false, 9.0, 400, 300)
-        val preview = CropMath.cropTopDownUv(
-            Point2D(rect.left + rect.width * 0.3, rect.top + rect.height * 0.6),
-            rect, 1, false, false, 9.0, 400, 300, fullFrame = true,
+        // Full-frame crop preview maps over the whole [0,1] frame and inscribes
+        // the full frame, independent of the stored crop rect (so a tiny or
+        // offset stored rect cannot cause runaway zoom).
+        val preview = CropMath.cropTopDownUv(Point2D(0.3, 0.6), rect, 1, false, false, 9.0, 400, 300, fullFrame = true)
+        val full = CropMath.cropTopDownUv(Point2D(0.3, 0.6), CropRect.FULL, 1, false, false, 9.0, 400, 300)
+        assertEquals(full.x, preview.x, 1e-9)
+        assertEquals(full.y, preview.y, 1e-9)
+        assertEquals(
+            CropMath.straightenInscribeScale(9.0, CropRect.FULL, 400, 300, 1),
+            CropMath.straightenInscribeScale(9.0, CropRect(0.0, 0.0, 0.05, 0.05), 400, 300, 1, fullFrame = true),
+            1e-9,
         )
-        assertEquals(applied.x, preview.x, 1e-9)
-        assertEquals(applied.y, preview.y, 1e-9)
 
         // Output rect aspect helper.
         assertEquals(4.0 / 3.0, CropMath.cropRectAspect(4000, 3000, 0, CropRect.FULL), 1e-9)
         assertEquals(1.0, CropMath.cropRectAspect(4000, 3000, 0, CropRect(0.125, 0.0, 0.875, 1.0)), 1e-9)
         assertEquals(0.75, CropMath.cropRectAspect(4000, 3000, 1, CropRect.FULL), 1e-9)
+    }
+
+    @Test
+    fun straightenInscribeScale_exactFullFrameValuesAndSingularityFree() {
+        // Full-frame 4:3: 1.0 at 0°, ~1.31 at 15°, ~1.65 at 45°.
+        assertEquals(1.0, CropMath.straightenInscribeScale(0.0, CropRect.FULL, 4000, 3000), 1e-12)
+        assertEquals(1.31, CropMath.straightenInscribeScale(15.0, CropRect.FULL, 4000, 3000), 0.01)
+        assertEquals(1.65, CropMath.straightenInscribeScale(45.0, CropRect.FULL, 4000, 3000), 0.01)
+        // Full-frame 16:9 must stay bounded at 45°.
+        val wide45 = CropMath.straightenInscribeScale(45.0, CropRect.FULL, 1600, 900)
+        assertTrue("16:9 45° scale $wide45 <= 2.5", wide45 <= 2.5)
+
+        // Angles are clamped to ±45° and symmetric in sign.
+        for ((w, h) in listOf(1000 to 1000, 4000 to 3000, 3000 to 4000, 1600 to 900, 900 to 1600)) {
+            for (rect in listOf(CropRect.FULL, CropRect(0.1, 0.1, 0.7, 0.7), CropRect(0.05, 0.2, 0.55, 0.8))) {
+                val pos45 = CropMath.straightenInscribeScale(45.0, rect, w, h)
+                assertEquals("negative symmetry", pos45, CropMath.straightenInscribeScale(-45.0, rect, w, h), 1e-12)
+                assertEquals("clamp above", pos45, CropMath.straightenInscribeScale(90.0, rect, w, h), 1e-12)
+                assertEquals("clamp below", pos45, CropMath.straightenInscribeScale(-90.0, rect, w, h), 1e-12)
+                assertTrue("finite", pos45.isFinite() && pos45 >= 1.0 && pos45 <= 2.5)
+            }
+        }
+
+        // Tiny/degenerate crop rects must never blow up the scale or divide by zero.
+        for (rect in listOf(
+            CropRect(0.5, 0.5, 0.5001, 0.5001),
+            CropRect(0.0, 0.0, 0.05, 0.05),
+            CropRect(0.95, 0.95, 1.0, 1.0),
+            CropRect(0.5, 0.5, 0.5, 0.5),
+        )) {
+            for (deg in -45..45 step 5) {
+                val s = CropMath.straightenInscribeScale(deg.toDouble(), rect, 4000, 3000)
+                assertTrue("rect=$rect deg=$deg finite=$s", s.isFinite())
+                assertTrue("rect=$rect deg=$deg bounded=$s", s >= 1.0 && s <= 2.5)
+                val uv = CropMath.cropTopDownUv(
+                    Point2D(0.0, 0.0), rect, 0, false, false, deg.toDouble(), 4000, 3000,
+                )
+                assertTrue("tiny rect corner $uv", uv.x.isFinite() && uv.y.isFinite())
+                assertTrue("tiny rect in frame $uv", uv.x in -1e-9..1.0 + 1e-9 && uv.y in -1e-9..1.0 + 1e-9)
+            }
+        }
+    }
+
+    @Test
+    fun straightenInscribeScale_allAspectsAnglesAndRects_monotonicAndCornerSafe() {
+        val aspects = listOf(
+            "1:1" to (1000 to 1000),
+            "4:3" to (4000 to 3000),
+            "3:4" to (3000 to 4000),
+            "16:9" to (1600 to 900),
+            "9:16" to (900 to 1600),
+        )
+        val rects = listOf(
+            "full" to CropRect.FULL,
+            "offsetD" to CropRect(0.1, 0.1, 0.7, 0.7),
+            "offsetF" to CropRect(0.15, 0.15, 0.75, 0.65),
+            "offsetH" to CropRect(0.1, 0.15, 0.6, 0.75),
+        )
+        val corners = listOf(
+            Point2D(0.0, 0.0), Point2D(1.0, 0.0), Point2D(0.0, 1.0), Point2D(1.0, 1.0),
+        )
+        for ((aspectName, dims) in aspects) {
+            val (w, h) = dims
+            for ((rectName, rect) in rects) {
+                var prevScale = 0.0
+                for (degAbs in 0..45 step 5) {
+                    val deg = degAbs.toDouble()
+                    val scalePos = CropMath.straightenInscribeScale(deg, rect, w, h)
+                    val scaleNeg = CropMath.straightenInscribeScale(-deg, rect, w, h)
+                    val msg = "aspect=$aspectName rect=$rectName deg=$deg"
+                    assertTrue("$msg scalePos finite/bounded=$scalePos", scalePos.isFinite() && scalePos >= 1.0 && scalePos <= 2.5)
+                    assertTrue("$msg scaleNeg finite/bounded=$scaleNeg", scaleNeg.isFinite() && scaleNeg >= 1.0 && scaleNeg <= 2.5)
+                    assertEquals("$msg symmetric", scalePos, scaleNeg, 1e-12)
+                    if (degAbs == 0) {
+                        assertEquals("$msg identity at 0°", 1.0, scalePos, 1e-12)
+                    } else {
+                        assertTrue("$msg monotonic in |angle| ($prevScale -> $scalePos)", scalePos >= prevScale - 1e-12)
+                    }
+                    prevScale = scalePos
+                    for (degSigned in listOf(-deg, deg)) {
+                        for (rot in 0..3) {
+                            for (flipH in listOf(false, true)) for (flipV in listOf(false, true)) {
+                                for (corner in corners) {
+                                    val uv = CropMath.cropTopDownUv(
+                                        corner, rect, rot, flipH, flipV, degSigned, w, h,
+                                    )
+                                    val m = "$aspectName $rectName rot=$rot fh=$flipH fv=$flipV deg=$degSigned corner=$corner -> $uv"
+                                    assertTrue("$m finite", uv.x.isFinite() && uv.y.isFinite())
+                                    assertTrue("$m inside source frame", uv.x >= -1e-9 && uv.x <= 1.0 + 1e-9 &&
+                                        uv.y >= -1e-9 && uv.y <= 1.0 + 1e-9)
+                                }
+                            }
+                        }
+                        // Full-frame preview maps the whole frame and must also
+                        // keep all four frame corners inside the source.
+                        for (corner in corners) {
+                            val uv = CropMath.cropTopDownUv(
+                                corner, rect, 0, false, false, degSigned, w, h, fullFrame = true,
+                            )
+                            val m = "$aspectName fullFrame $rectName deg=$degSigned corner=$corner -> $uv"
+                            assertTrue("$m finite", uv.x.isFinite() && uv.y.isFinite())
+                            assertTrue("$m inside source frame", uv.x >= -1e-9 && uv.x <= 1.0 + 1e-9 &&
+                                uv.y >= -1e-9 && uv.y <= 1.0 + 1e-9)
+                        }
+                    }
+                }
+            }
+        }
     }
 
     @Test
