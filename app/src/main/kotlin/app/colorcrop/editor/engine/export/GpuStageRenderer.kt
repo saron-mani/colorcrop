@@ -47,7 +47,13 @@ object GpuStageRenderer {
         val renderer: HardwareRenderer,
         val node: RenderNode,
     ) {
+        @Volatile
+        var disposed: Boolean = false
+            private set
+
         fun dispose() {
+            if (disposed) return
+            disposed = true
             try {
                 renderer.setSurface(null)
             } catch (_: Throwable) {
@@ -147,7 +153,9 @@ object GpuStageRenderer {
      */
     private fun poolFor(width: Int, height: Int): StagePool {
         val current = poolThreadLocal.get()
-        if (current != null && current.width == width && current.height == height) return current
+        if (current != null && !current.disposed && current.width == width && current.height == height) {
+            return current
+        }
         current?.dispose()
         val reader = try {
             ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2, READER_USAGE)

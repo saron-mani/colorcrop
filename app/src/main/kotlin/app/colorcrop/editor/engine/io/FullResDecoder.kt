@@ -172,8 +172,15 @@ object FullResDecoder {
             val wantLandscape = expected.width > expected.height
             if (gotLandscape != wantLandscape) {
                 if (bitmap.config == Bitmap.Config.HARDWARE) {
-                    val software = bitmap.copy(Bitmap.Config.ARGB_8888, false)
-                        ?: throw IOException("Unable to copy decoded bitmap")
+                    val software = try {
+                        bitmap.copy(Bitmap.Config.ARGB_8888, false)
+                    } catch (t: Throwable) {
+                        if (!bitmap.isRecycled) bitmap.recycle()
+                        throw t
+                    } ?: run {
+                        if (!bitmap.isRecycled) bitmap.recycle()
+                        throw IOException("Unable to copy decoded bitmap")
+                    }
                     bitmap.recycle()
                     bitmap = software
                 }
@@ -219,7 +226,11 @@ object FullResDecoder {
         val scaled = try {
             Bitmap.createScaledBitmap(bitmap, targetSize.width, targetSize.height, true)
         } catch (e: OutOfMemoryError) {
+            if (!bitmap.isRecycled) bitmap.recycle()
             throw IOException("Not enough memory to scale decoded image", e)
+        } catch (t: Throwable) {
+            if (!bitmap.isRecycled) bitmap.recycle()
+            throw t
         }
         if (scaled !== bitmap) bitmap.recycle()
         return scaled
@@ -235,7 +246,12 @@ object FullResDecoder {
                 0f, 0f, 1f,
             ),
         )
-        val transformed = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+        val transformed = try {
+            Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+        } catch (t: Throwable) {
+            if (!bitmap.isRecycled) bitmap.recycle()
+            throw t
+        }
         if (transformed !== bitmap) bitmap.recycle()
         return transformed
     }

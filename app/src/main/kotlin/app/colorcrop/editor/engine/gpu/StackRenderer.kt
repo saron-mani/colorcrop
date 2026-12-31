@@ -76,71 +76,88 @@ class StackRenderer(
         val fallback = fallback()
         val boundPasses = ArrayList<BoundPass>(stage.passes.size)
         val shaders = ArrayList<RuntimeShader>(stage.passes.size)
+        var pendingOwned: MutableList<Bitmap>? = null
 
-        for (pass in stage.passes) {
-            val toolId = pass.layer.tool
-            val spec = ToolShaderRegistry.requireSpec(toolId)
-            val shader = programCache.getOrCreate("stack:${pass.layerIndex}:$toolId") { spec.assemble() }
-            val writer = UniformWriter(shader)
-            val ctx = pass.context
+        try {
+            for (pass in stage.passes) {
+                val toolId = pass.layer.tool
+                val spec = ToolShaderRegistry.requireSpec(toolId)
+                val shader = programCache.getOrCreate("stack:${pass.layerIndex}:$toolId") { spec.assemble() }
+                val writer = UniformWriter(shader)
+                val ctx = pass.context
 
-            // `uSize` is always written by the renderer (never by a tool binder).
-            writer.vec2("uSize", ctx.w, ctx.h)
-            // Mask defaults + mandatory fallback binding for `uMask`.
-            writer.input("uMask", fallback)
-            writer.vec2("uMaskSize", 1f, 1f)
-            writer.float("uMaskEnabled", 0f)
-            writer.float("uMaskInverted", 0f)
-            writer.float("uMaskShowOverlay", 0f)
+                // `uSize` is always written by the renderer (never by a tool binder).
+                writer.vec2("uSize", ctx.w, ctx.h)
+                // Mask defaults + mandatory fallback binding for `uMask`.
+                writer.input("uMask", fallback)
+                writer.vec2("uMaskSize", 1f, 1f)
+                writer.float("uMaskEnabled", 0f)
+                writer.float("uMaskInverted", 0f)
+                writer.float("uMaskShowOverlay", 0f)
 
-            val inputNames = ArrayList<String>()
-            inputNames.add("uMask")
-            for (auxInput in TOOL_AUX_INPUTS[toolId].orEmpty()) {
-                writer.input(auxInput, fallback)
-                inputNames.add(auxInput)
-            }
+                val inputNames = ArrayList<String>()
+                inputNames.add("uMask")
+                for (auxInput in TOOL_AUX_INPUTS[toolId].orEmpty()) {
+                    writer.input(auxInput, fallback)
+                    inputNames.add(auxInput)
+                }
 
-            val ownedBitmaps = ArrayList<Bitmap>()
-            val aux = buildAuxInputs(
-                layer = pass.layer,
-                ctx = ctx,
-                auxFrame = auxFrame,
-                softwareInput = softwareInput,
-                stageInput = stageInput ?: softwareInput,
-                stageSrcRect = stageSrcRect,
-                provider = provider,
-                ownedBitmaps = ownedBitmaps,
-            )
-            ToolShaderRegistry.bind(toolId, writer, pass.layer.params, ctx, ctx.frameSeed, aux)
-
-            val mask = pass.layer.mask
-            if (mask != null && mask.hasContent && !pass.isGeometry) {
-                val strokes = auxFrame.transformStrokes(mask.strokes)
-                val maskBitmap = MaskRaster.renderBrushMaskBitmap(
-                    max(1, ctx.width),
-                    max(1, ctx.height),
-                    strokes,
+                val ownedBitmaps = ArrayList<Bitmap>()
+                pendingOwned = ownedBitmaps
+                val aux = buildAuxInputs(
+                    layer = pass.layer,
+                    ctx = ctx,
+                    auxFrame = auxFrame,
+                    softwareInput = softwareInput,
+                    stageInput = stageInput ?: softwareInput,
+                    stageSrcRect = stageSrcRect,
+                    provider = provider,
+                    ownedBitmaps = ownedBitmaps,
                 )
-                ownedBitmaps.add(maskBitmap)
-                writer.input("uMask", shaderFor(maskBitmap))
-                writer.vec2("uMaskSize", max(1, ctx.width).toFloat(), max(1, ctx.height).toFloat())
-                writer.float("uMaskEnabled", 1f)
-                writer.float("uMaskInverted", if (mask.inverted) 1f else 0f)
-                writer.float("uMaskShowOverlay", if (mask.showOverlay) 1f else 0f)
+                ToolShaderRegistry.bind(toolId, writer, pass.layer.params, ctx, ctx.frameSeed, aux)
+
+                val mask = pass.layer.mask
+                if (mask != null && mask.hasContent && !pass.isGeometry) {
+                    val strokes = auxFrame.transformStrokes(mask.strokes)
+                    val maskBitmap = MaskRaster.renderBrushMaskBitmap(
+                        max(1, ctx.width),
+                        max(1, ctx.height),
+                        strokes,
+                    )
+                    ownedBitmaps.add(maskBitmap)
+                    writer.input("uMask", shaderFor(maskBitmap))
+                    writer.vec2("uMaskSize", max(1, ctx.width).toFloat(), max(1, ctx.height).toFloat())
+                    writer.float("uMaskEnabled", 1f)
+                    writer.float("uMaskInverted", if (mask.inverted) 1f else 0f)
+                    writer.float("uMaskShowOverlay", if (mask.showOverlay) 1f else 0f)
+                }
+
+                shaders.add(shader)
+                boundPasses.add(BoundPass(shader, inputNames, ownedBitmaps))
+                pendingOwned = null
             }
 
-            shaders.add(shader)
-            boundPasses.add(BoundPass(shader, inputNames, ownedBitmaps))
+            var effect: RenderEffect? = RenderEffectChain.build(shaders)
+            if (dither != null && effect != null) {
+                val ditherShader = configureDitherShader(dither, fallback)
+                val ditherEffect = RenderEffect.createRuntimeShaderEffect(ditherShader, "uTex")
+                effect = RenderEffect.createChainEffect(ditherEffect, effect)
+                boundPasses.add(BoundPass(ditherShader, listOf("uOrigTex"), emptyList()))
+            }
+            return BuiltStage(effect, boundPasses, fallback)
+        } catch (t: Throwable) {
+            // A later pass, bind or effect build failed: detach and recycle every
+            // auxiliary bitmap already created so they do not leak until GC.
+            for (pass in boundPasses) {
+                try {
+                    pass.release(fallback)
+                } catch (_: Throwable) {
+                    // Best-effort cleanup on the error path.
+                }
+            }
+            pendingOwned?.forEach { if (!it.isRecycled) it.recycle() }
+            throw t
         }
-
-        var effect: RenderEffect? = RenderEffectChain.build(shaders)
-        if (dither != null && effect != null) {
-            val ditherShader = configureDitherShader(dither, fallback)
-            val ditherEffect = RenderEffect.createRuntimeShaderEffect(ditherShader, "uTex")
-            effect = RenderEffect.createChainEffect(ditherEffect, effect)
-            boundPasses.add(BoundPass(ditherShader, listOf("uOrigTex"), emptyList()))
-        }
-        return BuiltStage(effect, boundPasses, fallback)
     }
 
     /**

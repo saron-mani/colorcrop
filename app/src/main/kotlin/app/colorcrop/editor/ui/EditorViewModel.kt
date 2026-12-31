@@ -7,6 +7,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import app.colorcrop.editor.engine.export.ExportAuxProvider
+import app.colorcrop.editor.engine.export.GpuStageRenderer
 import app.colorcrop.editor.engine.gpu.HardwarePreviewEngine
 import app.colorcrop.editor.engine.gpu.PreviewEngine
 import app.colorcrop.editor.engine.gpu.PreviewFrame
@@ -126,9 +127,43 @@ class EditorViewModel(
 
   init {
     renderScope.launch {
-      for (job in renderChannel) {
-        renderJob(job)
+      try {
+        for (job in renderChannel) {
+          renderJob(job)
+        }
+      } finally {
+        releaseRenderResources()
       }
+    }
+  }
+
+  /**
+   * Releases the preview engine, the per-thread GPU stage pool and all owned
+   * bitmaps. Runs on the render thread after the render loop exits so an
+   * in-flight render can never touch a recycled bitmap, and so the render
+   * thread's pooled `ImageReader`/`HardwareRenderer` is disposed on the thread
+   * that owns it.
+   */
+  private fun releaseRenderResources() {
+    GpuStageRenderer.closeCurrentThread()
+    try {
+      previewEngine.close()
+    } catch (_: Throwable) {
+      // Best-effort cleanup during ViewModel teardown.
+    }
+    val source = sourceBitmap
+    sourceBitmap = null
+    if (source != null && !source.isRecycled) source.recycle()
+    while (true) {
+      val retired = retiredSources.poll() ?: break
+      if (!retired.isRecycled) retired.recycle()
+    }
+    val previewBitmap = _uiState.value.preview?.bitmap
+    if (previewBitmap != null && previewBitmap !== source && !previewBitmap.isRecycled) {
+      previewBitmap.recycle()
+    }
+    if (ownsRenderDispatcher) {
+      (renderDispatcher as? ExecutorCoroutineDispatcher)?.close()
     }
   }
 
@@ -250,7 +285,12 @@ class EditorViewModel(
     viewModelScope.launch {
       try {
         val data = withContext(ioDispatcher) { photoLoader.load(source, sample) }
-        if (generation != loadGeneration) return@launch
+        if (generation != loadGeneration) {
+          // Photo was superseded or the ViewModel cleared while decoding:
+          // release the freshly decoded bitmap instead of leaking it to GC.
+          data.bitmap?.let { if (!it.isRecycled) it.recycle() }
+          return@launch
+        }
         applyLoadedPhoto(data)
       } catch (c: CancellationException) {
         throw c
@@ -1953,22 +1993,12 @@ class EditorViewModel(
   public override fun onCleared() {
     loadGeneration++
     exportJob?.cancel()
+    hudJob?.cancel()
     renderChannel.close()
+    // The render loop's finally block closes the preview engine, recycles the
+    // owned bitmaps and disposes the render thread's GPU pool once any
+    // in-flight render has finished.
     renderScope.cancel()
-    if (ownsRenderDispatcher) {
-      (renderDispatcher as? ExecutorCoroutineDispatcher)?.close()
-    }
-    try {
-      previewEngine.close()
-    } catch (_: Throwable) {
-      // Best-effort cleanup during ViewModel teardown.
-    }
-    sourceBitmap?.let { if (!it.isRecycled) it.recycle() }
-    sourceBitmap = null
-    while (true) {
-      val retired = retiredSources.poll() ?: break
-      if (!retired.isRecycled) retired.recycle()
-    }
     super.onCleared()
   }
 

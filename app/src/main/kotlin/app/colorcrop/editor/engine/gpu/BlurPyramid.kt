@@ -73,20 +73,31 @@ object BlurPyramid {
         } else {
             renderPaddedBlur(input, srcRect, outW, outH, nearW, nearH, nearSigmaFull, nearSigma, paint)
         }
-        val farBitmap = if (srcRect == null) {
-            renderBlur(nearBitmap, null, farW, farH, farSigma, paint)
-        } else {
-            renderPaddedBlur(input, srcRect, outW, outH, farW, farH, farSigmaFull, farSigma, paint)
+        val farBitmap = try {
+            if (srcRect == null) {
+                renderBlur(nearBitmap, null, farW, farH, farSigma, paint)
+            } else {
+                renderPaddedBlur(input, srcRect, outW, outH, farW, farH, farSigmaFull, farSigma, paint)
+            }
+        } catch (t: Throwable) {
+            if (!nearBitmap.isRecycled) nearBitmap.recycle()
+            throw t
         }
 
-        val nearShader = linearShader(nearBitmap)
-        val farShader = linearShader(farBitmap)
-        return Result(
-            nearBitmap = nearBitmap,
-            farBitmap = farBitmap,
-            near = AuxTexture(nearShader, nearW, nearH),
-            far = AuxTexture(farShader, farW, farH),
-        )
+        return try {
+            val nearShader = linearShader(nearBitmap)
+            val farShader = linearShader(farBitmap)
+            Result(
+                nearBitmap = nearBitmap,
+                farBitmap = farBitmap,
+                near = AuxTexture(nearShader, nearW, nearH),
+                far = AuxTexture(farShader, farW, farH),
+            )
+        } catch (t: Throwable) {
+            if (!nearBitmap.isRecycled) nearBitmap.recycle()
+            if (!farBitmap.isRecycled) farBitmap.recycle()
+            throw t
+        }
     }
 
     private fun renderBlur(

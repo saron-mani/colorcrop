@@ -1,9 +1,12 @@
 package app.colorcrop.editor.engine.io
 
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 
 class SharedImageImporterTest {
     @Test
@@ -40,5 +43,25 @@ class SharedImageImporterTest {
             SharedImageImporter.cacheFileName("a.jpg", 1L) !=
                 SharedImageImporter.cacheFileName("a.jpg", 2L),
         )
+    }
+
+    @Test
+    fun copyWithLimit_copiesExactAndUnderLimit() {
+        val exact = ByteArray(8) { it.toByte() }
+        val out = ByteArrayOutputStream()
+        assertTrue(SharedImageImporter.copyWithLimit(ByteArrayInputStream(exact), out, 8L, 3))
+        assertArrayEquals(exact, out.toByteArray())
+
+        val small = ByteArrayOutputStream()
+        assertTrue(SharedImageImporter.copyWithLimit(ByteArrayInputStream(byteArrayOf(1, 2)), small, 8L))
+        assertArrayEquals(byteArrayOf(1, 2), small.toByteArray())
+    }
+
+    @Test
+    fun copyWithLimit_rejectsStreamsOverLimit() {
+        val over = ByteArray(9) { 7 }
+        val out = ByteArrayOutputStream()
+        assertFalse(SharedImageImporter.copyWithLimit(ByteArrayInputStream(over), out, 8L, 4))
+        assertTrue(out.size() <= 8)
     }
 }

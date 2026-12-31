@@ -76,6 +76,8 @@ class HardwarePreviewEngine(
     private val paint: Paint by lazy { Paint(Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG) }
 
     private var scaledSource: Bitmap? = null
+    /** True only when [scaledSource] was allocated by this engine (never the caller's source). */
+    private var scaledOwned: Boolean = false
     private var scaledShader: BitmapShader? = null
     private var scaledKey: String? = null
 
@@ -143,8 +145,14 @@ class HardwarePreviewEngine(
         renderer.close()
         provider.close()
         scaledShader = null
-        scaledSource?.let { if (!it.isRecycled) it.recycle() }
+        // Only recycle the scaled bitmap when this engine allocated it; when
+        // the source already matched the target size, scaledSource is the
+        // caller's bitmap and must be left untouched.
+        if (scaledOwned) {
+            scaledSource?.let { if (!it.isRecycled) it.recycle() }
+        }
         scaledSource = null
+        scaledOwned = false
         scaledKey = null
         prefixBitmap?.let { if (!it.isRecycled) it.recycle() }
         prefixBitmap = null
@@ -164,13 +172,15 @@ class HardwarePreviewEngine(
         val key = "$sourceKey:${source.width}x${source.height}:${width}x$height"
         val cached = scaledSource
         if (key == scaledKey && cached != null && !cached.isRecycled) return cached
-        val scaled = if (source.width == width && source.height == height) {
+        val reusedSource = source.width == width && source.height == height
+        val scaled = if (reusedSource) {
             source
         } else {
             Bitmap.createScaledBitmap(source, width, height, true)
         }
-        if (cached != null && cached !== source && !cached.isRecycled) cached.recycle()
+        if (scaledOwned && cached != null && cached !== source && !cached.isRecycled) cached.recycle()
         scaledSource = scaled
+        scaledOwned = !reusedSource
         scaledShader = BitmapShader(scaled, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
         scaledKey = key
         return scaled

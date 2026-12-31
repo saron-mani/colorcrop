@@ -111,6 +111,7 @@ class LiveRenderEffect {
         fallbackShader = null
         baseBitmap = null
         blurPyramidBase = null
+        blurPyramid = null
         try {
             auxProvider.close()
         } catch (_: Throwable) {
@@ -226,7 +227,14 @@ class LiveRenderEffect {
 
     private fun auxSignature(layer: EditLayer, width: Int, height: Int): String {
         val maskSig = layer.mask?.let { m -> m.strokes.toString() } ?: ""
-        return "${layer.tool}|${layer.params}|$width x $height|$maskSig"
+        // Portrait's face mask is rasterized from the base frame pixels, so a
+        // new base bitmap must invalidate its cached mask as well.
+        val baseSig = if (layer.tool == "portrait") {
+            "|base=${System.identityHashCode(baseBitmap)}"
+        } else {
+            ""
+        }
+        return "${layer.tool}|${layer.params}|$width x $height|$maskSig$baseSig"
     }
 
     private fun buildAux(layer: EditLayer, width: Int, height: Int): ToolAuxInputs {

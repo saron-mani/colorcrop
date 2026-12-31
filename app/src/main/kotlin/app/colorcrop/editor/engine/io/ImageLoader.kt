@@ -201,7 +201,12 @@ object ImageLoader {
                 0f, 0f, 1f,
             ),
         )
-        val transformed = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+        val transformed = try {
+            Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+        } catch (t: Throwable) {
+            if (!bitmap.isRecycled) bitmap.recycle()
+            throw t
+        }
         if (transformed !== bitmap) bitmap.recycle()
         return transformed
     }
@@ -209,7 +214,12 @@ object ImageLoader {
     private fun scaleToFit(bitmap: Bitmap, maxEdge: Int): Bitmap {
         val fit = DecodeMath.fitLongEdge(bitmap.width, bitmap.height, maxEdge)
         if (fit.width == bitmap.width && fit.height == bitmap.height) return bitmap
-        val scaled = Bitmap.createScaledBitmap(bitmap, fit.width, fit.height, true)
+        val scaled = try {
+            Bitmap.createScaledBitmap(bitmap, fit.width, fit.height, true)
+        } catch (t: Throwable) {
+            if (!bitmap.isRecycled) bitmap.recycle()
+            throw t
+        }
         if (scaled !== bitmap) bitmap.recycle()
         return scaled
     }
