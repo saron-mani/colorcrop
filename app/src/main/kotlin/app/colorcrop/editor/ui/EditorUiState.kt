@@ -8,6 +8,8 @@ import app.colorcrop.editor.engine.model.ActiveToolDraft
 import app.colorcrop.editor.engine.model.EditLayer
 import app.colorcrop.editor.engine.model.EditState
 import app.colorcrop.editor.engine.model.SavedLook
+import app.colorcrop.editor.engine.video.VideoEditState
+import app.colorcrop.editor.engine.video.VideoResolutionPreset
 
 /** The three single-screen modes from `MIGRATION_SPEC.md` §2. */
 enum class EditorMode { EMPTY, IDLE, ACTIVE_TOOL }
@@ -30,6 +32,14 @@ sealed interface ExportUiState {
   data class Progress(val message: String) : ExportUiState
   data class Success(val message: String) : ExportUiState
   data class Error(val message: String) : ExportUiState
+}
+
+/** Video (MP4) export sheet lifecycle, parallel to the photo export state. */
+sealed interface VideoExportUiState {
+  data object Idle : VideoExportUiState
+  data class Progress(val message: String) : VideoExportUiState
+  data class Success(val message: String) : VideoExportUiState
+  data class Error(val message: String) : VideoExportUiState
 }
 
 /**
@@ -74,6 +84,7 @@ data class EditorUiState(
   val sourceVersion: Long = 0L,
   val loadingPhoto: Boolean = false,
   val photoError: String? = null,
+  val videoError: String? = null,
   val edit: EditState = EditState(),
   val sheet: EditorSheet? = null,
   val bottomTab: BottomTab = BottomTab.TOOLS,
@@ -99,6 +110,14 @@ data class EditorUiState(
   val hudMessage: String? = null,
   /** Monotonic counter bumped whenever [hudMessage] is (re)shown, used for expiry. */
   val hudToken: Long = 0L,
+  // -- P4.4 Tool-specific option state --
+  // -- V3 Video mode state --
+  /** Active video edit session (video URI + layers/tracks/playhead/trim). */
+  val video: VideoEditState? = null,
+  /** Video export sheet lifecycle (Save to Movies/colorCrop / Share MP4). */
+  val videoExport: VideoExportUiState = VideoExportUiState.Idle,
+  /** Selected video export resolution preset. */
+  val videoResolution: VideoResolutionPreset = VideoResolutionPreset.ORIGINAL,
   // -- P4.4 Tool-specific option state --
   /** `color` tool: the selected hue band (0..7). */
   val activeColorBand: Int = 0,
@@ -128,6 +147,7 @@ data class EditorUiState(
   val activeLookLayerIds: Set<String> = emptySet(),
 ) {
   val hasPhoto: Boolean get() = photo != null
+  val hasVideo: Boolean get() = video != null
   val isComparingOriginal: Boolean get() = edit.compareOriginal
   val layers: List<EditLayer> get() = edit.layers
   val activeTool: ActiveToolDraft? get() = edit.activeTool
@@ -137,7 +157,7 @@ data class EditorUiState(
 
   val mode: EditorMode
     get() = when {
-      photo == null -> EditorMode.EMPTY
+      photo == null && video == null -> EditorMode.EMPTY
       edit.activeTool != null -> EditorMode.ACTIVE_TOOL
       else -> EditorMode.IDLE
     }
@@ -146,9 +166,9 @@ data class EditorUiState(
   val splitX: Double?
     get() = if (splitCompareEnabled && photo != null) splitCompareX.toDouble() else null
 
-  /** Back gesture has something to dismiss (sheet or active tool). */
+  /** Back gesture has something to dismiss (sheet, active tool, video). */
   val canHandleBack: Boolean
-    get() = sheet != null || edit.activeTool != null
+    get() = sheet != null || edit.activeTool != null || video != null
 
   fun toolName(toolId: String): String = toolNames[toolId] ?: toolId
 

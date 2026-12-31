@@ -1,6 +1,7 @@
 package app.colorcrop.editor.ui
 
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import androidx.lifecycle.ViewModel
@@ -29,6 +30,7 @@ import app.colorcrop.editor.engine.model.CurvePoint
 import app.colorcrop.editor.engine.model.CurvePresets
 import app.colorcrop.editor.engine.model.EditLayer
 import app.colorcrop.editor.engine.model.EditState
+import app.colorcrop.editor.engine.model.JsonSupport
 import app.colorcrop.editor.engine.model.FacePose
 import app.colorcrop.editor.engine.model.JsonMap
 import app.colorcrop.editor.engine.model.LookStack
@@ -42,7 +44,20 @@ import app.colorcrop.editor.engine.model.ToolCatalog
 import app.colorcrop.editor.engine.model.bool
 import app.colorcrop.editor.engine.model.newEntityId
 import app.colorcrop.editor.engine.model.selectivePoints
+import app.colorcrop.editor.engine.model.withSelectivePoints
 import app.colorcrop.editor.engine.model.str
+import app.colorcrop.editor.engine.video.AndroidVideoMediaLoader
+import app.colorcrop.editor.engine.video.Keyframe
+import app.colorcrop.editor.engine.video.KeyframeTrack
+import app.colorcrop.editor.engine.video.KeyframeEvaluator
+import app.colorcrop.editor.engine.video.VideoEditState
+import app.colorcrop.editor.engine.video.VideoExportConfig
+import app.colorcrop.editor.engine.video.VideoMediaInfo
+import app.colorcrop.editor.engine.video.VideoMediaLoader
+import app.colorcrop.editor.engine.video.VideoModeSupport
+import app.colorcrop.editor.engine.video.VideoSnapshotHolder
+import app.colorcrop.editor.engine.video.VideoExporter
+import app.colorcrop.editor.engine.video.VideoResolutionPreset
 import java.util.concurrent.ConcurrentLinkedQueue
 import kotlin.math.atan2
 import kotlin.math.hypot
@@ -89,7 +104,19 @@ class EditorViewModel(
   private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
   private val renderDispatcher: CoroutineDispatcher = defaultRenderDispatcher(),
   private val exportRunner: ExportRunner? = null,
+  private val videoMediaLoader: VideoMediaLoader? = null,
+  private val videoExporter: VideoExporter? = null,
+  private val videoSnapshotHolder: VideoSnapshotHolder = VideoSnapshotHolder(),
+  private val videoShareStarter: ((Uri, String) -> Unit)? = null,
 ) : ViewModel() {
+
+  /** Snapshot holder shared with the Media3 GL effect (preview + export). */
+  val videoSnapshots: VideoSnapshotHolder get() = videoSnapshotHolder
+
+  /** Layer state captured when a video tool draft opens, restored on cancel. */
+  private var videoToolUndoLayer: EditLayer? = null
+  private var videoToolUndoLayerExisted: Boolean = false
+  private var videoToolUndoToolId: String? = null
 
   private val ownsRenderDispatcher = renderDispatcher is ExecutorCoroutineDispatcher
   private val toolNames: Map<String, String> = catalog.tools.associate { it.id to it.name }
@@ -241,6 +268,23 @@ class EditorViewModel(
   private fun updateState(render: Boolean = false, transform: (EditorUiState) -> EditorUiState) {
     val seq = if (render) latestRenderSeq.incrementAndGet() else 0L
     _uiState.update(transform)
+    // Draft param/point changes for an active video tool are pushed onto
+    // the video layer state (with the keyframe auto-upsert rule applied).
+    val current = _uiState.value
+    val synced = current.syncVideoLayerFromDraft()
+    if (synced !== current) {
+      _uiState.update { it.copy(video = synced.video) }
+    }
+    // Publish the immutable frame snapshot for the Media3 GL thread.
+    val published = _uiState.value
+    val videoState = published.video
+    if (videoState != null) {
+      videoSnapshotHolder.publish(
+        layers = videoState.layers,
+        keyframeTracks = videoState.keyframeTracks,
+        bypassOriginal = published.edit.compareOriginal,
+      )
+    }
     if (!render) return
     val state = _uiState.value
     // While the live zero-copy RenderEffect path is active, param updates
@@ -340,6 +384,8 @@ class EditorViewModel(
         preview = null,
         previewError = null,
         export = ExportUiState.Idle,
+        video = null,
+        videoError = null,
       )
     }
   }
@@ -351,6 +397,335 @@ class EditorViewModel(
   /** Shows a photo-level error banner (for example a failed share import). */
   fun showPhotoError(message: String) {
     updateState { it.copy(photoError = message) }
+  }
+
+  // ------------------------------------------------------------------
+  // Video mode session (V3)
+  // ------------------------------------------------------------------
+
+  /** Opens a picked video URI; loads metadata via [VideoMediaLoader]. */
+  fun openVideo(uri: Uri) {
+    val loader = videoMediaLoader
+    if (loader == null) {
+      showVideoError("Video import is unavailable")
+      return
+    }
+    updateState { it.copy(videoError = null) }
+    val generation = ++loadGeneration
+    viewModelScope.launch {
+      val info = try {
+        withContext(ioDispatcher) { loader.load(uri.toString()) }
+      } catch (c: CancellationException) {
+        throw c
+      } catch (t: Throwable) {
+        if (generation != loadGeneration) return@launch
+        showVideoError(t.message ?: "Could not open video")
+        return@launch
+      }
+      if (generation != loadGeneration) return@launch
+      applyLoadedVideo(info)
+    }
+  }
+
+  private fun applyLoadedVideo(info: VideoMediaInfo) {
+    updateState { s ->
+      s.copy(
+        photo = null,
+        edit = s.edit.withPhotoLayers(emptyList()),
+        video = s.video?.copy(video = info) ?: VideoEditState(video = info),
+        videoError = null,
+        sheet = null,
+      )
+    }
+  }
+
+  fun closeVideo() {
+    updateState { s ->
+      s.copy(video = null, videoError = null, videoExport = VideoExportUiState.Idle)
+    }
+  }
+
+  fun showVideoError(message: String) {
+    updateState { it.copy(videoError = message) }
+  }
+
+  fun dismissVideoError() {
+    updateState { it.copy(videoError = null) }
+  }
+
+  /** Opens the video export sheet (reuses the shared sheet slot). */
+  fun openVideoExportSheet() {
+    if (_uiState.value.video == null) return
+    updateState {
+      it.copy(
+        sheet = EditorSheet.Export,
+        videoExport = if (it.videoExport is VideoExportUiState.Progress) it.videoExport else VideoExportUiState.Idle,
+      )
+    }
+  }
+
+  /**
+   * Adds a keyframe at the playhead for the active video layer/param when none
+   * exists there, or removes every keyframe at the playhead for that layer.
+   * Returns true when something changed.
+   */
+  fun toggleVideoKeyframeAtPlayhead(): Boolean {
+    val state = _uiState.value
+    val video = state.video ?: return false
+    val layerId = activeVideoLayerId(state) ?: return false
+    val draft = state.edit.activeTool
+    val head = video.playheadMs
+    val hasAny = KeyframeEvaluator.hasKeyframeAt(video.keyframeTracks, layerId, head)
+    if (hasAny) {
+      updateState { s ->
+        val v = s.video ?: return@updateState s
+        s.copy(video = v.copy(keyframeTracks = KeyframeEvaluator.removeLayerKeyframesAt(v.keyframeTracks, layerId, head)))
+      }
+      return true
+    }
+    if (draft == null) return false
+    val spec = catalog.tool(draft.tool) ?: return false
+    val param = spec.params.getOrNull(state.activeParamIndex.coerceIn(0, maxOf(0, spec.params.lastIndex))) ?: return false
+    val key = if (draft.tool == "selective" && param.id in SELECTIVE_POINT_KEYS) {
+      val idx = (draft.params["activePoint"] as? Number)?.toInt() ?: 0
+      "point.$idx.${param.id}"
+    } else {
+      param.id
+    }
+    val value = activeParamValue(param, draft)
+    addVideoKeyframe(layerId, key, head, value)
+    return true
+  }
+
+  fun setVideoResolution(preset: VideoResolutionPreset) {
+    updateState { it.copy(videoResolution = preset) }
+  }
+
+  fun setVideoAutoKeyframe(enabled: Boolean) {
+    updateState { s ->
+      val v = s.video
+      if (v == null) s
+      else s.copy(video = v.copy(autoKeyframeEnabled = enabled))
+    }
+  }
+
+  fun toggleVideoPlayback() {
+    updateState { s ->
+      val v = s.video
+      if (v == null) s
+      else s.copy(video = v.copy(isPlaying = !v.isPlaying))
+    }
+  }
+
+  /** Seeks the playhead, clamped to the trim range. */
+  fun setVideoPlayhead(ms: Long) {
+    val state = _uiState.value
+    val video = state.video ?: return
+    if (ms < video.effectiveTrimStartMs || ms > video.effectiveTrimEndMs) return
+    if (ms == video.playheadMs) return
+    updateState { s ->
+      val v = s.video
+      if (v == null) s
+      else s.copy(video = v.copy(playheadMs = ms))
+    }
+  }
+
+  fun setVideoTrimStart(ms: Long) {
+    updateState { s ->
+      val v = s.video
+      if (v == null) s
+      else s.copy(video = v.copy(trimStartMs = ms.coerceIn(0L, v.effectiveTrimEndMs)))
+    }
+  }
+
+  fun setVideoTrimEnd(ms: Long) {
+    updateState { s ->
+      val v = s.video
+      if (v == null) s
+      else s.copy(video = v.copy(trimEndMs = if (ms <= 0L) 0L else ms.coerceIn(v.effectiveTrimStartMs, v.effectiveTrimEndMs)))
+    }
+  }
+
+  fun addVideoKeyframe(layerId: String?, paramKey: String, timeMs: Long, value: Double) {
+    updateState { s ->
+      val v = s.video
+      if (v == null) s
+      else s.copy(video = VideoModeSupport.addVideoKeyframe(v, layerId, paramKey, timeMs, value))
+    }
+  }
+
+  fun removeVideoKeyframe(layerId: String?, paramKey: String, timeMs: Long) {
+    updateState { s ->
+      val v = s.video
+      if (v == null) s
+      else s.copy(video = VideoModeSupport.removeVideoKeyframe(v, layerId, paramKey, timeMs))
+    }
+  }
+
+  private fun activeVideoLayerId(state: EditorUiState): String? {
+    val draft = state.edit.activeTool
+    if (draft != null && VideoModeSupport.isVideoTool(draft.tool)) {
+      return VideoModeSupport.layerIdForTool(state.video?.layers ?: emptyList(), draft.tool)
+    }
+    return state.video?.layers?.firstOrNull()?.id
+  }
+
+  fun previousVideoKeyframe(): Boolean {
+    val state = _uiState.value
+    val video = state.video ?: return false
+    val layerId = activeVideoLayerId(state) ?: return false
+    val prev = KeyframeEvaluator.prevKeyframeMs(video.keyframeTracks, video.playheadMs, layerId) ?: return false
+    setVideoPlayhead(prev)
+    return true
+  }
+
+  fun nextVideoKeyframe(): Boolean {
+    val state = _uiState.value
+    val video = state.video ?: return false
+    val layerId = activeVideoLayerId(state) ?: return false
+    val next = KeyframeEvaluator.nextKeyframeMs(video.keyframeTracks, video.playheadMs, layerId) ?: return false
+    setVideoPlayhead(next)
+    return true
+  }
+
+  fun runVideoExport(share: Boolean = false) {
+    val state = _uiState.value
+    val video = state.video ?: return
+    if (state.videoExport is VideoExportUiState.Progress) return
+    val exporter = videoExporter
+    if (exporter == null) {
+      updateState { it.copy(videoExport = VideoExportUiState.Error("Video export is unavailable")) }
+      return
+    }
+    val info = video.video
+    if (info == null) {
+      updateState { it.copy(videoExport = VideoExportUiState.Error("Video metadata is missing")) }
+      return
+    }
+    val config = VideoExportConfig(
+      inputUri = info.uri,
+      displayName = info.displayName,
+      resolution = state.videoResolution,
+      trimStartMs = video.trimStartMs,
+      trimEndMs = video.trimEndMs,
+      durationMs = info.durationMs,
+      sourceHeight = info.height,
+    )
+    exportJob?.cancel()
+    updateState { it.copy(videoExport = VideoExportUiState.Progress("Exporting video…")) }
+    exportJob = viewModelScope.launch {
+      try {
+        val uri = withContext(ioDispatcher) {
+          exporter.export(
+            config,
+            { videoSnapshotHolder.get() },
+            { fraction ->
+              if (_uiState.value.videoExport is VideoExportUiState.Progress) {
+                val pct = (fraction * 100).toInt()
+                updateState { it.copy(videoExport = VideoExportUiState.Progress("Exporting… ${pct}%")) }
+              }
+            },
+          )
+        }
+        if (!isActive) return@launch
+        val name = VideoExportConfig(info.displayName).outputFileName
+        if (share) videoShareStarter?.invoke(uri, name)
+        updateState { it.copy(videoExport = VideoExportUiState.Success("Exported $name")) }
+      } catch (c: CancellationException) {
+        throw c
+      } catch (t: Throwable) {
+        if (isActive) {
+          updateState { it.copy(videoExport = VideoExportUiState.Error(t.message ?: "Video export failed")) }
+        }
+      }
+    }
+  }
+
+  fun cancelVideoExport() {
+    exportJob?.cancel()
+    exportJob = null
+    videoExporter?.cancel()
+    updateState { it.copy(videoExport = VideoExportUiState.Idle) }
+  }
+
+  // ------------------------------------------------------------------
+  // Draft → video layer sync helpers
+  // ------------------------------------------------------------------
+
+  /** Diff-based push of active-tool draft params/point fields onto the video layer. */
+  private fun EditorUiState.syncVideoLayerFromDraft(): EditorUiState {
+    val video = this.video ?: return this
+    val draft = edit.activeTool ?: return this
+    if (!VideoModeSupport.isVideoTool(draft.tool)) return this
+    val layerId = VideoModeSupport.layerIdForTool(video.layers, draft.tool) ?: return this
+    var next = this
+    val initialLayer = video.layers.firstOrNull { it.id == layerId } ?: return this
+    if (draft.tool == "selective") {
+      val draftPts = draft.params.selectivePoints()
+      val layerPts = initialLayer.params.selectivePoints()
+      if (draftPts.size > layerPts.size) {
+        val merged = layerPts + draftPts.drop(layerPts.size)
+        val updatedLayer = initialLayer.copy(params = initialLayer.params.withSelectivePoints(merged))
+        next = next.copy(
+          video = next.video?.copy(layers = next.video.layers.map { if (it.id == layerId) updatedLayer else it }),
+        )
+      }
+    }
+    for ((k, v) in draft.params) {
+      if (k == "points" || k == "activePoint" || k == "addMode" || k == "showMask") continue
+      if (draft.tool == "selective" && k == "radius") continue
+      val layer = next.video?.layers?.firstOrNull { it.id == layerId } ?: return next
+      if (layer.params[k] != v) {
+        next = next.applyVideoDraftParamChange(k, v)
+      }
+    }
+    val layer = next.video?.layers?.firstOrNull { it.id == layerId } ?: return next
+    val draftPoints = draft.params.selectivePoints()
+    val layerPoints = layer.params.selectivePoints()
+    for (i in 0 until maxOf(draftPoints.size, layerPoints.size)) {
+      val dp = draftPoints.getOrNull(i)
+      val lp = layerPoints.getOrNull(i)
+      if (dp == null || lp == null) continue
+      for (field in SELECTIVE_DIFF_FIELDS) {
+        val dv = selectivePointFieldValue(dp, field)
+        val lv = selectivePointFieldValue(lp, field)
+        if (dv != lv) {
+          next = next.applyVideoDraftParamChange("point.$i.$field", dv)
+        }
+      }
+    }
+    return next
+  }
+
+  /** Maps a draft param/point key onto the video param key and applies it. */
+  private fun EditorUiState.applyVideoDraftParamChange(key: String, value: Any?): EditorUiState {
+    val video = this.video ?: return this
+    val draft = edit.activeTool ?: return this
+    if (!VideoModeSupport.isVideoTool(draft.tool)) return this
+    val layerId = VideoModeSupport.layerIdForTool(video.layers, draft.tool) ?: return this
+    val paramKey = when {
+      key.startsWith("point.") -> key
+      key in SELECTIVE_POINT_KEYS -> "point.$(draftPointIndex(draft)).$key"
+      else -> key
+    }
+    val next = VideoModeSupport.applyVideoParamChange(video, layerId, paramKey, value)
+    return copy(video = next)
+  }
+
+  private fun draftPointIndex(draft: ActiveToolDraft): Int =
+    (draft.params["activePoint"] as? Number)?.toInt() ?: 0
+
+  private fun selectivePointFieldValue(point: SelectivePoint, field: String): Double = when (field) {
+    "x" -> point.x
+    "y" -> point.y
+    "radius" -> point.radius
+    "brightness" -> point.brightness
+    "contrast" -> point.contrast
+    "saturation" -> point.saturation
+    "structure" -> point.structure
+    "temperature" -> point.temperature
+    "tint" -> point.tint
+    else -> 0.0
   }
 
   // ------------------------------------------------------------------
@@ -376,7 +751,10 @@ class EditorViewModel(
   }
 
   fun openExportSheet() {
-    if (_uiState.value.photo == null) return
+    if (_uiState.value.photo == null) {
+      if (_uiState.value.video != null) openVideoExportSheet()
+      return
+    }
     updateState { it.copy(sheet = EditorSheet.Export, export = if (it.export is ExportUiState.Progress) it.export else ExportUiState.Idle) }
   }
 
@@ -407,7 +785,9 @@ class EditorViewModel(
   /** Opens a tool draft with its spec defaults; returns false when unavailable. */
   fun openTool(toolId: String): Boolean {
     val state = _uiState.value
-    if (state.photo == null) return false
+    val videoActive = state.video != null
+    if (!videoActive && state.photo == null) return false
+    if (videoActive && !VideoModeSupport.isVideoTool(toolId)) return false
     val spec = catalog.tool(toolId) ?: return false
     val defaults = if (toolId == "headPose") {
       // The head-pose warp needs a face box in params; without it the shader
@@ -422,8 +802,19 @@ class EditorViewModel(
     } else {
       spec.createDefaultParams()
     }
-    updateState(render = true) { s ->
-      s.copy(
+    if (videoActive) {
+      val existing = state.video?.layers?.firstOrNull { it.tool == toolId }
+      videoToolUndoLayer = existing?.let { it.copy(params = LinkedHashMap(it.params)) }
+      videoToolUndoLayerExisted = existing != null
+      videoToolUndoToolId = toolId
+    } else {
+      videoToolUndoLayer = null
+      videoToolUndoLayerExisted = false
+      videoToolUndoToolId = null
+    }
+    val render = state.photo != null
+    updateState(render = render) { s ->
+      var next = s.copy(
         sheet = null,
         isScrubbing = false,
         showParamMenu = false,
@@ -434,6 +825,34 @@ class EditorViewModel(
         edit = s.edit.setCompareOriginal(false)
           .openTool(spec.id, defaults, editingIndex = null),
       )
+      // In video mode, create the video layer for the draft immediately so
+      // param changes reach the GL pipeline without waiting for Apply.
+      val video = if (videoActive) next.video else null
+      if (video != null) {
+        val existing = video.layers.firstOrNull { it.tool == toolId }
+        if (existing == null) {
+          val layer = EditLayer(
+            id = newEntityId(),
+            tool = toolId,
+            params = JsonSupport.deepCopyMap(defaults),
+            enabled = true,
+          )
+          next = next.copy(video = video.copy(layers = video.layers + layer))
+        } else {
+          // Reopen: seed the draft from the existing video layer params.
+          val layer = existing.copy(params = JsonSupport.deepCopyMap(existing.params))
+          val draftParams = LinkedHashMap(defaults)
+          for ((k, v) in layer.params) {
+            if (k == "points" || k == "activePoint" || k == "addMode" || k == "showMask") continue
+            draftParams[k] = v
+          }
+          val draft = next.edit.activeTool
+          if (draft != null) {
+            next = next.copy(edit = next.edit.copy(activeTool = draft.copy(params = draftParams)))
+          }
+        }
+      }
+      next
     }
     return true
   }
@@ -566,6 +985,40 @@ class EditorViewModel(
 
   fun cancelActiveTool() {
     val state = _uiState.value
+    val draft = state.edit.activeTool ?: return
+    val video = state.video
+    if (video != null && VideoModeSupport.isVideoTool(draft.tool) && videoToolUndoToolId == draft.tool) {
+      // Restore the video layer to its state before this draft opened.
+      val layerId = VideoModeSupport.layerIdForTool(video.layers, draft.tool)
+      val undoLayer = videoToolUndoLayer
+      val existed = videoToolUndoLayerExisted
+      val restoredLayers = when {
+        !existed -> video.layers.filterNot { it.tool == draft.tool }
+        undoLayer != null -> video.layers.map { if (it.tool == draft.tool) undoLayer else it }
+        else -> video.layers
+      }
+      val restoredTracks = if (layerId != null && !existed) {
+        video.keyframeTracks.filterNot { it.layerId == layerId }
+      } else {
+        video.keyframeTracks
+      }
+      videoToolUndoLayer = null
+      videoToolUndoLayerExisted = false
+      videoToolUndoToolId = null
+      updateState(render = state.photo != null) { s ->
+        s.copy(
+          isScrubbing = false,
+          showParamMenu = false,
+          eyedropperActive = false,
+          loupePosition = null,
+          showSelectiveMask = false,
+          showSelectivePoints = true,
+          edit = s.edit.setCompareOriginal(false).cancelActiveTool(),
+          video = s.video?.copy(layers = restoredLayers, keyframeTracks = restoredTracks),
+        )
+      }
+      return
+    }
     if (state.edit.activeTool == null) return
     updateState(render = true) { s ->
       s.copy(
@@ -582,7 +1035,18 @@ class EditorViewModel(
 
   fun applyActiveTool(): Boolean {
     val state = _uiState.value
-    if (state.edit.activeTool == null) return false
+    val draft = state.edit.activeTool ?: return false
+    // In video mode, video tool layers are created when the draft opens; Apply
+    // only commits the draft (cancels it).
+    if (state.video != null && VideoModeSupport.isVideoTool(draft.tool)) {
+      videoToolUndoLayer = null
+      videoToolUndoLayerExisted = false
+      videoToolUndoToolId = null
+      updateState(render = false) { s ->
+        s.copy(edit = s.edit.cancelActiveTool())
+      }
+      return true
+    }
     updateState(render = true) { s ->
       s.copy(
         isScrubbing = false,
@@ -614,14 +1078,14 @@ class EditorViewModel(
   /** Toggles the floating parameter list menu on the stage. */
   fun toggleParamMenu() {
     val state = _uiState.value
-    if (state.photo == null) return
+    if (state.photo == null && state.video == null) return
     updateState { it.copy(showParamMenu = !state.showParamMenu) }
   }
 
   /** Forces the floating parameter menu visible (vertical-drag gesture lock). */
   fun openParamMenu() {
     val state = _uiState.value
-    if (state.photo == null || state.edit.activeTool == null) return
+    if ((state.photo == null && state.video == null) || state.edit.activeTool == null) return
     if (!state.showParamMenu) updateState { it.copy(showParamMenu = true) }
   }
 
@@ -1322,7 +1786,33 @@ class EditorViewModel(
     }
     val cx = x.coerceIn(0.02f, 0.98f).toDouble()
     val cy = y.coerceIn(0.02f, 0.98f).toDouble()
-    val (r, g, b) = sampleSourceColor(cx, cy)
+    val videoInfo = state.video?.video
+    val loader = videoMediaLoader
+    if (videoInfo != null && loader != null) {
+      // Video mode: sample the paused frame at the playhead on IO.
+      val playheadMs = state.video.playheadMs
+      viewModelScope.launch {
+        val rgb = try {
+          withContext(ioDispatcher) { loader.sampleColor(videoInfo.uri, playheadMs, cx, cy) }
+        } catch (c: CancellationException) {
+          throw c
+        } catch (_: Throwable) {
+          null
+        } ?: Triple(0.5, 0.5, 0.5)
+        addSelectivePointWithColor(cx, cy, rgb)
+      }
+      return
+    }
+    addSelectivePointWithColor(cx, cy, sampleSourceColor(cx, cy))
+  }
+
+  private fun addSelectivePointWithColor(cx: Double, cy: Double, rgb: Triple<Double, Double, Double>) {
+    val state = _uiState.value
+    val draft = state.edit.activeTool ?: return
+    if (draft.tool != "selective") return
+    val points = draft.params.selectivePoints()
+    if (points.size >= CanonicalSpecs.SELECTIVE_MAX_POINTS) return
+    val (r, g, b) = rgb
     val point = SelectivePoint(
       x = cx,
       y = cy,
@@ -1868,7 +2358,7 @@ class EditorViewModel(
    */
   fun setCompareOriginal(on: Boolean) {
     val state = _uiState.value
-    if (state.photo == null || state.edit.compareOriginal == on) return
+    if ((state.photo == null && state.video == null) || state.edit.compareOriginal == on) return
     updateState { s -> s.copy(edit = s.edit.setCompareOriginal(on)) }
   }
 
@@ -1987,6 +2477,10 @@ class EditorViewModel(
       cancelActiveTool()
       return true
     }
+    if (state.video != null) {
+      closeVideo()
+      return true
+    }
     return false
   }
 
@@ -2016,6 +2510,11 @@ class EditorViewModel(
         catalog = catalog,
         previewEngine = HardwarePreviewEngine(provider = ExportAuxProvider(application)),
         exportRunner = AndroidExportRunner(application),
+        videoMediaLoader = AndroidVideoMediaLoader(application),
+        videoExporter = VideoExporter(application),
+        videoShareStarter = { uri, name ->
+          app.colorcrop.editor.engine.video.VideoShare.shareExportedVideo(application, uri, name)
+        },
       )
       return vm as T
     }
@@ -2029,6 +2528,11 @@ class EditorViewModel(
   companion object {
     private val SELECTIVE_POINT_KEYS = setOf(
       "brightness", "contrast", "saturation", "structure", "temperature", "tint", "radius",
+    )
+
+    /** Per-point fields diffed when the draft points change (matches the GL point binding). */
+    private val SELECTIVE_DIFF_FIELDS = listOf(
+      "x", "y", "radius", "brightness", "contrast", "saturation", "structure", "temperature", "tint",
     )
 
     private fun defaultRenderDispatcher(): CoroutineDispatcher =

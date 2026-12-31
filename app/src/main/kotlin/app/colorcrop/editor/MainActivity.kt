@@ -34,8 +34,11 @@ import app.colorcrop.editor.ui.theme.ThemeMode
 import app.colorcrop.editor.ui.theme.ThemePreferences
 
 class MainActivity : ComponentActivity() {
-  /** Incoming ACTION_SEND / ACTION_EDIT image URI, handled once by Compose. */
-  private val incomingShareUri = mutableStateOf<Uri?>(null)
+  /** Incoming ACTION_SEND / ACTION_EDIT media URI, handled once by Compose. */
+  private val incomingShareUri = mutableStateOf<PendingIncomingUri?>(null)
+
+  /** A shared incoming media URI plus whether it is a video. */
+  private data class PendingIncomingUri(val uri: Uri, val isVideo: Boolean)
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
@@ -68,7 +71,9 @@ class MainActivity : ComponentActivity() {
         val picker = rememberLauncherForActivityResult(
           contract = ActivityResultContracts.PickVisualMedia(),
         ) { uri ->
-          if (uri != null) viewModel.openUri(uri)
+          if (uri != null) {
+            if (isVideoUri(uri)) viewModel.openVideo(uri) else viewModel.openUri(uri)
+          }
         }
         val secondImagePicker = rememberLauncherForActivityResult(
           contract = ActivityResultContracts.PickVisualMedia(),
@@ -76,16 +81,22 @@ class MainActivity : ComponentActivity() {
           if (uri != null) viewModel.setSecondImageRef(uri.toString())
         }
         // Copy a shared image into app cache, then open it straight in the editor.
+        // Shared videos open directly (no cache copy).
         val pendingShare by incomingShareUri
         LaunchedEffect(pendingShare) {
-          val uri = pendingShare ?: return@LaunchedEffect
-          // Copy first, then clear the keyed state: clearing before the copy
-          // would recompose this effect and cancel the import coroutine.
-          val imported = SharedImageImporter.importToCache(applicationContext, uri)
-          if (imported != null) {
-            viewModel.openUri(imported.uri)
+          val incoming = pendingShare ?: return@LaunchedEffect
+          val uri = incoming.uri
+          if (incoming.isVideo) {
+            viewModel.openVideo(uri)
           } else {
-            viewModel.showPhotoError("Could not open shared image")
+            // Copy first, then clear the keyed state: clearing before the copy
+            // would recompose this effect and cancel the import coroutine.
+            val imported = SharedImageImporter.importToCache(applicationContext, uri)
+            if (imported != null) {
+              viewModel.openUri(imported.uri)
+            } else {
+              viewModel.showPhotoError("Could not open shared image")
+            }
           }
           incomingShareUri.value = null
         }
@@ -103,7 +114,7 @@ class MainActivity : ComponentActivity() {
             catalog = viewModel.catalog,
             onOpenPhoto = {
               picker.launch(
-                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                PickVisualMediaRequest(),
               )
             },
             onPickSecondImage = {
@@ -130,16 +141,25 @@ class MainActivity : ComponentActivity() {
     handleIncomingIntent(intent)
   }
 
-  /** Accepts image shares (ACTION_SEND) and edits (ACTION_EDIT) via EXTRA_STREAM or data. */
+  /** Accepts image/video shares (ACTION_SEND) and edits (ACTION_EDIT) via EXTRA_STREAM or data. */
   private fun handleIncomingIntent(intent: Intent?) {
     intent ?: return
     val action = intent.action
     if (action != Intent.ACTION_SEND && action != Intent.ACTION_EDIT) return
     val mime = intent.type
-    if (mime != null && !mime.startsWith("image/")) return
+    val isVideo = mime?.startsWith("video/") == true
+    if (!isVideo && (mime == null || !mime.startsWith("image/"))) return
     val stream = extractStreamUri(intent)
     val uri = if (action == Intent.ACTION_SEND) stream ?: intent.data else intent.data ?: stream
-    if (uri != null) incomingShareUri.value = uri
+    if (uri != null) incomingShareUri.value = PendingIncomingUri(uri, isVideo)
+  }
+
+  /** Whether [uri] resolves to a video MIME type (used to route picked media). */
+  private fun isVideoUri(uri: Uri): Boolean {
+    return runCatching {
+      val type = applicationContext.contentResolver.getType(uri)
+      type != null && type.startsWith("video/")
+    }.getOrDefault(false)
   }
 
   /** Reads EXTRA_STREAM whether a sender delivers a Parcelable Uri or a string URI. */
