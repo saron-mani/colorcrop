@@ -15,7 +15,8 @@ import app.softseed.editor.engine.gpu.StackGeometry
 import app.softseed.editor.engine.io.ImageSource
 import app.softseed.editor.engine.io.SamplePhoto
 import app.softseed.editor.engine.math.CropMath
-import app.softseed.editor.engine.math.CropRect
+import app.softseed.editor.engine.math.CropRect
+import app.softseed.editor.engine.math.Homography
 import app.softseed.editor.engine.math.SizeI
 import app.softseed.editor.engine.math.WhiteBalanceMath
 import app.softseed.editor.engine.model.ActiveToolDraft
@@ -750,8 +751,45 @@ class EditorViewModel(
       if (s.edit.activeTool?.tool != "whiteBalance") s
       else s.copy(eyedropperActive = false, edit = s.edit.updateDraftParams(patch))
     }
-    showHud("Neutral picked")
-    return true
+    showHud("Neutral picked")
+    return true
+  }
+
+  // ------------------------------------------------------------------
+  // Portrait: style presets
+  // ------------------------------------------------------------------
+
+  /** Applies a Portrait style preset index and writes the three dial params. */
+  fun setPortraitPreset(index: Int) {
+    val state = _uiState.value
+    val draft = state.edit.activeTool ?: return
+    if (draft.tool != "portrait") return
+    val next = index.coerceIn(0, CanonicalSpecs.PORTRAIT_PRESET_COUNT - 1)
+    val preset = CanonicalSpecs.portraitPreset(next)
+    val patch = linkedMapOf<String, Any?>(
+      "preset" to next,
+      "faceSpotlight" to preset.faceSpotlight,
+      "skinSmoothing" to preset.skinSmoothing,
+      "eyeClarity" to preset.eyeClarity,
+    )
+    updateDraftParams(patch)
+    showHud("Portrait style ${preset.name}")
+  }
+
+  // ------------------------------------------------------------------
+  // Perspective: free-mode corners
+  // ------------------------------------------------------------------
+
+  /** Moves a free-mode perspective corner (0..3) to a top-down UV position. */
+  fun movePerspectiveCorner(index: Int, x: Double, y: Double) {
+    val state = _uiState.value
+    val draft = state.edit.activeTool ?: return
+    if (draft.tool != "perspective") return
+    if (index !in 0..3) return
+    val corners = Homography.paramsFrom(draft.params).corners.toMutableList()
+    corners[index] = Point2D(x.coerceIn(0.02, 0.98), y.coerceIn(0.02, 0.98))
+    val list = corners.map { linkedMapOf<String, Any?>("x" to it.x, "y" to it.y) }
+    updateDraftParams(linkedMapOf("mode" to "free", "corners" to list))
   }
 
   // ------------------------------------------------------------------
@@ -910,6 +948,41 @@ class EditorViewModel(
     updateState { it.copy(colorGradeZone = zone) }
   }
 
+  /** Reads the active color-grade wheel zone value: hue 0..359, sat 0..100, lum -100..100. */
+  fun colorGradeZoneValue(field: String, zone: String? = null): Double {
+    val state = _uiState.value
+    val draft = state.edit.activeTool ?: return 0.0
+    if (draft.tool != "colorGrade") return 0.0
+    val z = zone ?: state.colorGradeZone
+    val key = when (field) {
+      "hue" -> "${z}Hue"
+      "sat" -> "${z}Sat"
+      "lum" -> "${z}Lum"
+      else -> return 0.0
+    }
+    return (draft.params[key] as? Number)?.toDouble() ?: 0.0
+  }
+
+  /** Writes the active color-grade wheel zone value (hue wraps, sat/lum clamp). */
+  fun setColorGradeZoneValue(field: String, value: Double) {
+    val state = _uiState.value
+    val draft = state.edit.activeTool ?: return
+    if (draft.tool != "colorGrade") return
+    val zone = state.colorGradeZone
+    val key = when (field) {
+      "hue" -> "${zone}Hue"
+      "sat" -> "${zone}Sat"
+      "lum" -> "${zone}Lum"
+      else -> return
+    }
+    val v = when (field) {
+      "hue" -> (((value % 360.0) + 360.0) % 360.0).let { if (it >= 359.5) 0.0 else it }
+      "sat" -> value.coerceIn(0.0, 100.0)
+      else -> value.coerceIn(-100.0, 100.0)
+    }
+    updateDraftParams(linkedMapOf(key to v))
+  }
+
   /** Drags the active color wheel zone: hue = degrees, sat = radius%. */
   fun dragColorGradeZone(dx: Float, dy: Float) {
     val state = _uiState.value

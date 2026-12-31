@@ -113,6 +113,11 @@ class ToolSpecTest {
         assertEquals(8, CanonicalSpecs.GRAINY_FILM_STYLE_NAMES.size)
         assertEquals(4, CanonicalSpecs.HDR_SCAPE_STYLE_NAMES.size)
         assertEquals(6, CanonicalSpecs.FRAMES_STYLE_NAMES.size)
+        assertEquals(12, CanonicalSpecs.VINTAGE_STYLE_NAMES.size)
+        assertEquals(8, CanonicalSpecs.RETROLUX_STYLE_NAMES.size)
+        assertEquals(6, CanonicalSpecs.DRAMA_STYLE_NAMES.size)
+        assertEquals(6, CanonicalSpecs.NOIR_STYLE_NAMES.size)
+        assertEquals(6, CanonicalSpecs.GRUNGE_STYLE_NAMES.size)
 
         // Black & White filters
         val bw = catalog.requireTool("blackAndWhite").createDefaultParams()

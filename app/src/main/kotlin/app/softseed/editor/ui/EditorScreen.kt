@@ -116,6 +116,7 @@ import app.softseed.editor.engine.model.bool
 import app.softseed.editor.engine.model.intOr
 import app.softseed.editor.engine.model.num
 import app.softseed.editor.engine.model.str
+import app.softseed.editor.engine.math.Homography
 import app.softseed.editor.ui.components.ActiveToolDock
 import app.softseed.editor.ui.components.EditorBottomChrome
 import app.softseed.editor.ui.components.EditorTopBar
@@ -980,6 +981,47 @@ private fun ActiveToolOverlay(
         }
       }
     }
+    "perspective" -> Modifier.pointerInput("perspective", widthPx, heightPx, densityD) {
+      val hitPx = 28f * densityD
+      awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false)
+        if (down.isConsumed) return@awaitEachGesture
+        val draft = viewModel.uiState.value.edit.activeTool
+        if (draft?.tool != "perspective" || draft.params.str("mode", "tilt") != "free") {
+          return@awaitEachGesture
+        }
+        val corners = Homography.paramsFrom(draft.params).corners
+        var bestIndex = -1
+        var bestDist = Float.MAX_VALUE
+        corners.forEachIndexed { i, c ->
+          val d = hypot(down.position.x - c.x.toFloat() * widthPx, down.position.y - c.y.toFloat() * heightPx)
+          if (d < bestDist) {
+            bestDist = d
+            bestIndex = i
+          }
+        }
+        if (bestIndex < 0 || bestDist > hitPx) return@awaitEachGesture
+        down.consume()
+        while (true) {
+          val event = awaitPointerEvent()
+          val change = event.changes.firstOrNull { it.id == down.id } ?: break
+          if (!change.pressed) {
+            change.consume()
+            break
+          }
+          val uv = StageInteractions.canvasToUv(
+            change.position.x,
+            change.position.y,
+            widthPx,
+            heightPx,
+            0.02,
+            0.98,
+          )
+          viewModel.movePerspectiveCorner(bestIndex, uv.x, uv.y)
+          change.consume()
+        }
+      }
+    }
     "lensBlur" -> Modifier.pointerInput("lensBlur", widthPx, heightPx, densityD) {
       val hitPx = 28f * densityD
       fun geometryFor(draft: ActiveToolDraft): LensGuideGeometry {
@@ -1241,6 +1283,26 @@ private fun ActiveToolOverlay(
           style = Stroke(width = 2f * densityD),
         )
         drawCircle(color = ssAccent.copy(alpha = centerA), center = center, radius = 4.5f * densityD)
+      }
+      "perspective" -> {
+        if (params.str("mode", "tilt") == "free") {
+          val corners = Homography.paramsFrom(params).corners.map { uvToPx(it.x, it.y) }
+          if (corners.size == 4) {
+            for (i in 0 until 4) {
+              drawLine(
+                color = ssAccent,
+                start = corners[i],
+                end = corners[(i + 1) % 4],
+                strokeWidth = 1.5f * densityD,
+              )
+            }
+            corners.forEach { pt ->
+              drawCircle(color = ssBg.copy(alpha = 0.55f), center = pt, radius = 10f * densityD)
+              drawCircle(color = Color.White, center = pt, radius = 8f * densityD)
+              drawCircle(color = ssAccent, center = pt, radius = 4.5f * densityD)
+            }
+          }
+        }
       }
       "vignette" -> {
         val cx = params.num("centerX", 0.5).toFloat()

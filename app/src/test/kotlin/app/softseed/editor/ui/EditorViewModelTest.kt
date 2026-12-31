@@ -12,11 +12,13 @@ import app.softseed.editor.engine.io.SamplePhotos
 import app.softseed.editor.engine.math.CropHandle
 import app.softseed.editor.engine.math.CropMath
 import app.softseed.editor.engine.math.CropRect
+import app.softseed.editor.engine.math.Homography
 import app.softseed.editor.engine.math.SizeI
 import app.softseed.editor.engine.model.CanonicalSpecs
 import app.softseed.editor.engine.model.EditLayer
 import app.softseed.editor.engine.model.EditState
 import app.softseed.editor.engine.model.LookStack
+import app.softseed.editor.engine.model.Point2D
 import app.softseed.editor.engine.model.ToolCatalog
 import app.softseed.editor.engine.model.TestFixtures
 import app.softseed.editor.engine.model.CurvePoint
@@ -2152,6 +2154,78 @@ class EditorViewModelTest {
     advanceUntilIdle()
     vm.setGrainyFilmStyle(3)
     assertEquals(0.0, vm.uiState.value.activeTool!!.params.num("style"), 0.0)
+  }
+
+  @Test
+  fun colorGradeZoneValues_andBlackAndWhiteFilter_updateDraft() = runEditorTest { env ->
+    val vm = env.vm
+    vm.loadSample(SamplePhotos.PORTRAIT)
+    advanceUntilIdle()
+    assertTrue(vm.openTool("colorGrade"))
+    advanceUntilIdle()
+    vm.setColorGradeZone("midtones")
+    vm.setColorGradeZoneValue("hue", 120.0)
+    vm.setColorGradeZoneValue("sat", 150.0)
+    vm.setColorGradeZoneValue("lum", -140.0)
+    val p = vm.uiState.value.activeTool!!.params
+    assertEquals(120.0, p.num("midtonesHue"), 0.0)
+    assertEquals(100.0, p.num("midtonesSat"), 0.0)
+    assertEquals(-100.0, p.num("midtonesLum"), 0.0)
+    assertEquals(120.0, vm.colorGradeZoneValue("hue"), 0.0)
+    // Hue wraps around 360.
+    vm.setColorGradeZoneValue("hue", 400.0)
+    assertEquals(40.0, vm.uiState.value.activeTool!!.params.num("midtonesHue"), 0.0)
+    vm.applyActiveTool()
+    advanceUntilIdle()
+
+    assertTrue(vm.openTool("blackAndWhite"))
+    advanceUntilIdle()
+    assertEquals("neutral", vm.uiState.value.activeTool!!.params.str("filter"))
+    vm.updateDraftParams(linkedMapOf("filter" to "red"))
+    advanceUntilIdle()
+    assertEquals("red", vm.uiState.value.activeTool!!.params.str("filter"))
+  }
+
+  @Test
+  fun portraitStyle_andPerspectiveCorners_updateDraftParams() = runEditorTest { env ->
+    val vm = env.vm
+    vm.loadSample(SamplePhotos.PORTRAIT)
+    advanceUntilIdle()
+    assertTrue(vm.openTool("portrait"))
+    advanceUntilIdle()
+    vm.setPortraitPreset(3)
+    advanceUntilIdle()
+    val pp = vm.uiState.value.activeTool!!.params
+    assertEquals(3, pp.intOr("preset"))
+    assertEquals(55.0, pp.num("faceSpotlight"), 0.0)
+    assertEquals(50.0, pp.num("skinSmoothing"), 0.0)
+    assertEquals(45.0, pp.num("eyeClarity"), 0.0)
+    vm.setPortraitPreset(99)
+    assertEquals(3, vm.uiState.value.activeTool!!.params.intOr("preset"))
+    vm.applyActiveTool()
+    advanceUntilIdle()
+
+    assertTrue(vm.openTool("perspective"))
+    advanceUntilIdle()
+    assertEquals("tilt", vm.uiState.value.activeTool!!.params.str("mode"))
+    vm.movePerspectiveCorner(2, 0.8, 0.9)
+    advanceUntilIdle()
+    val persp = vm.uiState.value.activeTool!!.params
+    assertEquals("free", persp.str("mode"))
+    val corners = Homography.paramsFrom(persp).corners
+    assertEquals(0.8, corners[2].x, 1e-6)
+    assertEquals(0.9, corners[2].y, 1e-6)
+    assertEquals(Point2D(0.0, 0.0), corners[0])
+    // Out-of-range input clamps inside the frame.
+    vm.movePerspectiveCorner(2, 5.0, -3.0)
+    val clamped = Homography.paramsFrom(vm.uiState.value.activeTool!!.params).corners
+    assertEquals(0.98, clamped[2].x, 1e-6)
+    assertEquals(0.02, clamped[2].y, 1e-6)
+    // Ignored once the tool is applied.
+    vm.applyActiveTool()
+    advanceUntilIdle()
+    vm.movePerspectiveCorner(2, 0.5, 0.5)
+    assertEquals(0.98, Homography.paramsFrom(vm.uiState.value.layers.last().params).corners[2].x, 1e-6)
   }
 
   // ------------------------------------------------------------------

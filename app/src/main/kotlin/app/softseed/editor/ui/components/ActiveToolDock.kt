@@ -41,6 +41,7 @@ import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -382,7 +383,18 @@ private fun OptionStrips(
 
   when (toolId) {
     "color" -> ColorBandStrips(state, viewModel, params)
-    "colorGrade" -> ColorGradeZoneStrips(state, viewModel, params)
+    "colorGrade" -> Column(modifier = Modifier.fillMaxWidth()) {
+      ColorGradeZoneStrips(state, viewModel, params)
+      ColorGradeWheelSliders(state, viewModel)
+    }
+    "blackAndWhite" -> FillModeStrips(
+      title = "Colour filter",
+      items = CanonicalSpecs.BLACK_AND_WHITE_FILTERS.map { it.replaceFirstChar { c -> c.uppercase() } },
+      selected = params.str("filter", "neutral").replaceFirstChar { c -> c.uppercase() },
+      onSelect = { label ->
+        viewModel.updateDraftParams(linkedMapOf("filter" to label.lowercase()))
+      },
+    )
     "crop" -> CropAspectStrips(viewModel, params)
     "curves" -> CurvesStrips(state, viewModel, params)
     "lensBlur" -> FillModeStrips(
@@ -401,18 +413,40 @@ private fun OptionStrips(
         viewModel.setGrainyFilmStyle(CanonicalSpecs.GRAINY_FILM_STYLE_NAMES.indexOf(label))
       },
     )
-    "hdrScape" -> StyleIndexStrips(
+    "hdrScape", "vintage", "drama", "noir", "grunge", "retrolux", "frames" -> StyleIndexStrips(
       title = "Style",
-      items = CanonicalSpecs.HDR_SCAPE_STYLE_NAMES,
+      items = when (toolId) {
+        "hdrScape" -> CanonicalSpecs.HDR_SCAPE_STYLE_NAMES
+        "vintage" -> CanonicalSpecs.VINTAGE_STYLE_NAMES
+        "drama" -> CanonicalSpecs.DRAMA_STYLE_NAMES
+        "noir" -> CanonicalSpecs.NOIR_STYLE_NAMES
+        "grunge" -> CanonicalSpecs.GRUNGE_STYLE_NAMES
+        "retrolux" -> CanonicalSpecs.RETROLUX_STYLE_NAMES
+        else -> CanonicalSpecs.FRAMES_STYLE_NAMES
+      },
       selectedIndex = params.intOr("style", 0),
       onSelect = { index -> viewModel.updateDraftParams(linkedMapOf("style" to index)) },
     )
-    "perspective" -> FillModeStrips(
-      title = "Fill mode",
-      items = CanonicalSpecs.PERSPECTIVE_FILL_MODES.keys.toList(),
-      selected = params.str("fillMode"),
-      onSelect = { viewModel.updateDraftParams(linkedMapOf("fillMode" to it)) },
+    "portrait" -> StyleIndexStrips(
+      title = "Style",
+      items = CanonicalSpecs.PORTRAIT_PRESET_NAMES,
+      selectedIndex = params.intOr("preset", 0),
+      onSelect = { index -> viewModel.setPortraitPreset(index) },
     )
+    "perspective" -> Column(modifier = Modifier.fillMaxWidth()) {
+      FillModeStrips(
+        title = "Mode",
+        items = CanonicalSpecs.PERSPECTIVE_MODES,
+        selected = params.str("mode", "tilt"),
+        onSelect = { viewModel.updateDraftParams(linkedMapOf("mode" to it)) },
+      )
+      FillModeStrips(
+        title = "Fill mode",
+        items = CanonicalSpecs.PERSPECTIVE_FILL_MODES.keys.toList(),
+        selected = params.str("fillMode"),
+        onSelect = { viewModel.updateDraftParams(linkedMapOf("fillMode" to it)) },
+      )
+    }
     "expand" -> FillModeStrips(
       title = "Fill mode",
       items = CanonicalSpecs.EXPAND_FILL_MODES.keys.toList(),
@@ -477,31 +511,106 @@ private fun ColorBandStrips(
   viewModel: EditorViewModel,
   params: app.softseed.editor.engine.model.JsonMap,
 ) {
+  val names = listOf("Red", "Orange", "Yellow", "Green", "Aqua", "Blue", "Purple", "Magenta")
+  val swatches = listOf(
+    Color(0xFFFF3B30), Color(0xFFFF9500), Color(0xFFFFE600), Color(0xFF34C759),
+    Color(0xFF32ADE6), Color(0xFF2F6BFF), Color(0xFFAF52DE), Color(0xFFFF2D92),
+  )
   Row(
     modifier = Modifier
       .fillMaxWidth()
       .horizontalScroll(rememberScrollState())
       .padding(horizontal = SsDimens.Space10, vertical = SsDimens.Space6),
-    horizontalArrangement = Arrangement.spacedBy(SsDimens.Space6),
+    horizontalArrangement = Arrangement.spacedBy(SsDimens.Space10),
   ) {
     (0 until CanonicalSpecs.COLOR_BAND_COUNT).forEach { band ->
       val selected = state.activeColorBand == band
-      val centerDeg = (CanonicalSpecs.COLOR_BAND_CENTERS[band] * 360).toInt()
-      Box(
+      Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
-          .clip(RoundedCornerShape(SsDimens.RadiusPill))
-          .background(if (selected) SsTheme.accent else SsTheme.surfaceChip)
-          .border(1.dp, if (selected) SsTheme.accent else SsTheme.borderSoft, RoundedCornerShape(SsDimens.RadiusPill))
+          .clip(RoundedCornerShape(SsDimens.Space8))
           .clickable(role = Role.Button) { viewModel.setColorBand(band) }
-          .padding(horizontal = SsDimens.Space10, vertical = SsDimens.Space6),
+          .padding(vertical = SsDimens.Space4),
       ) {
+        Box(
+          modifier = Modifier
+            .size(30.dp)
+            .clip(CircleShape)
+            .background(swatches.getOrElse(band) { Color.Gray })
+            .border(
+              width = if (selected) 2.dp else 1.dp,
+              color = if (selected) SsTheme.accent else SsTheme.borderSoft,
+              shape = CircleShape,
+            ),
+        )
+        Spacer(modifier = Modifier.height(SsDimens.Space4))
         Text(
-          text = "$centerDeg°",
-          style = SsType.BodyStrong,
-          color = if (selected) SsTheme.accentContent else SsTheme.textLabel,
+          text = names.getOrElse(band) { "" },
+          style = SsType.Body,
+          color = if (selected) SsTheme.accent else SsTheme.textMuted,
+          maxLines = 1,
+          softWrap = false,
         )
       }
     }
+  }
+}
+
+@Composable
+private fun ColorGradeWheelSliders(
+  state: EditorUiState,
+  viewModel: EditorViewModel,
+) {
+  val zone = state.colorGradeZone
+  val hue = viewModel.colorGradeZoneValue("hue", zone)
+  val sat = viewModel.colorGradeZoneValue("sat", zone)
+  val lum = viewModel.colorGradeZoneValue("lum", zone)
+  Column(modifier = Modifier.fillMaxWidth().padding(horizontal = SsDimens.Space10)) {
+    WheelSliderRow("Hue", "${hue.toInt()}°", hue.toFloat(), 0f..359f) {
+      viewModel.setColorGradeZoneValue("hue", it.toDouble())
+    }
+    WheelSliderRow("Saturation", "${sat.toInt()}", sat.toFloat(), 0f..100f) {
+      viewModel.setColorGradeZoneValue("sat", it.toDouble())
+    }
+    WheelSliderRow("Luminance", "${lum.toInt()}", lum.toFloat(), -100f..100f) {
+      viewModel.setColorGradeZoneValue("lum", it.toDouble())
+    }
+  }
+}
+
+@Composable
+private fun WheelSliderRow(
+  label: String,
+  valueText: String,
+  value: Float,
+  range: ClosedFloatingPointRange<Float>,
+  onValueChange: (Float) -> Unit,
+) {
+  Row(
+    modifier = Modifier.fillMaxWidth().height(36.dp),
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    Text(
+      text = label,
+      style = SsType.Body,
+      color = SsTheme.textMuted,
+      modifier = Modifier.width(76.dp),
+      maxLines = 1,
+    )
+    Slider(
+      value = value.coerceIn(range.start, range.endInclusive),
+      onValueChange = onValueChange,
+      valueRange = range,
+      modifier = Modifier.weight(1f).height(32.dp),
+    )
+    Text(
+      text = valueText,
+      style = SsType.Body,
+      color = SsTheme.textLabel,
+      textAlign = TextAlign.End,
+      modifier = Modifier.width(44.dp),
+      maxLines = 1,
+    )
   }
 }
 
@@ -848,6 +957,7 @@ private fun TextStrips(
     Row(
       modifier = Modifier
         .fillMaxWidth()
+        .horizontalScroll(rememberScrollState())
         .padding(horizontal = SsDimens.Space10, vertical = SsDimens.Space6),
       horizontalArrangement = Arrangement.spacedBy(SsDimens.Space6),
     ) {
@@ -865,6 +975,8 @@ private fun TextStrips(
             text = "Style $style",
             style = SsType.BodyStrong,
             color = if (selected) SsTheme.accentContent else SsTheme.textLabel,
+            maxLines = 1,
+            softWrap = false,
           )
         }
       }

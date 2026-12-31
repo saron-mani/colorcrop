@@ -37,6 +37,12 @@ object CanonicalSpecs {
     val NOIR_STYLE_COUNT = 6
     val GRUNGE_STYLE_COUNT = 6
 
+    val VINTAGE_STYLE_NAMES = (1..VINTAGE_STYLE_COUNT).map { "Style $it" }
+    val RETROLUX_STYLE_NAMES = listOf("Sunlit", "Emerald", "Magenta", "Faded", "Retro 5", "Retro 6", "Retro 7", "Retro 8")
+    val DRAMA_STYLE_NAMES = listOf("Drama", "Bright", "Dark 1", "Dark 2", "Cool", "Warm")
+    val NOIR_STYLE_NAMES = listOf("Classic", "High Key", "Silver", "Deep", "Warm", "Cool")
+    val GRUNGE_STYLE_NAMES = listOf("Amber", "Mineral", "Slate", "Rust", "Sepia", "Steel")
+
     val BLACK_AND_WHITE_FILTERS = listOf("neutral", "red", "orange", "yellow", "green", "blue")
 
     /** Luma weights per B&W filter (R, G, B), canonical from blackAndWhite.frag.glsl. */
