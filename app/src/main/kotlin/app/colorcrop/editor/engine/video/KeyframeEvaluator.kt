@@ -88,6 +88,26 @@ object KeyframeEvaluator {
     fun evaluate(track: KeyframeTrack, timeMs: Long, fallback: Double): Double =
         evaluate(track, timeMs) ?: fallback
 
+    /**
+     * Allocation-free lookup used on the GL thread: evaluates the track for
+     * [layerId] + [paramKey] at [timeMs], or returns [fallback] when there is
+     * no track.
+     */
+    fun evaluateValue(
+        tracks: List<KeyframeTrack>,
+        layerId: String,
+        paramKey: String,
+        timeMs: Long,
+        fallback: Double,
+    ): Double {
+        for (track in tracks) {
+            if (track.layerId == layerId && track.paramKey == paramKey) {
+                return evaluate(track, timeMs) ?: fallback
+            }
+        }
+        return fallback
+    }
+
     /** Looks up and evaluates the track for one layer + param key. */
     fun evaluateTracks(
         tracks: List<KeyframeTrack>,

@@ -72,6 +72,10 @@ dependencies {
   implementation(libs.androidx.compose.material.icons.extended)
   implementation(libs.androidx.exifinterface)
   implementation(libs.kotlinx.coroutines.android)
+  implementation(libs.androidx.media3.exoplayer)
+  implementation(libs.androidx.media3.effect)
+  implementation(libs.androidx.media3.transformer)
+  implementation(libs.androidx.media3.common)
 
   debugImplementation(libs.androidx.compose.ui.tooling)
 

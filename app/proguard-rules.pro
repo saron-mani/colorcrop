@@ -12,3 +12,13 @@
 # Native methods are not used (no NDK). Suppress notes about missing classes
 # from optional dependencies if any are pulled transitively.
 -dontwarn org.jetbrains.annotations.**
+
+# Video engine: Media3 GlEffect / Transformer entry points are invoked through
+# AAR callbacks, and the shader pipeline classes must survive release minify.
+-keep class app.colorcrop.editor.engine.video.ColorCropVideoGlEffect { *; }
+-keep class app.colorcrop.editor.engine.video.VideoExporter { *; }
+-keep class app.colorcrop.editor.engine.video.VideoExporter$* { *; }
+-keep class app.colorcrop.editor.engine.video.VideoFrameSnapshot { *; }
+-keep class app.colorcrop.editor.engine.video.VideoExportConfig { *; }
+-keep class app.colorcrop.editor.engine.video.VideoExportConfig$* { *; }
+-keepattributes Signature,InnerClasses,EnclosingMethod
