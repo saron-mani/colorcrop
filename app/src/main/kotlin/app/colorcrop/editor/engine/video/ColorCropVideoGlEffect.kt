@@ -27,15 +27,18 @@ import java.nio.ByteOrder
 @UnstableApi
 class ColorCropVideoGlEffect(
     private val snapshotProvider: () -> VideoFrameSnapshot,
+    /** Source-timeline offset added to presentation time (trim start, ms). */
+    private val timeOffsetMs: Long = 0L,
 ) : GlEffect {
     override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram =
-        ColorCropVideoProgram(snapshotProvider, useHdr)
+        ColorCropVideoProgram(snapshotProvider, useHdr, timeOffsetMs)
 }
 
 @UnstableApi
 private class ColorCropVideoProgram(
     private val snapshotProvider: () -> VideoFrameSnapshot,
     useHdr: Boolean,
+    private val timeOffsetMs: Long,
 ) : BaseGlShaderProgram(useHdr, 2) {
 
     private data class GlProgram(
@@ -61,9 +64,9 @@ private class ColorCropVideoProgram(
         ByteBuffer.allocateDirect(256 * 4).order(ByteOrder.nativeOrder())
 
     // Reusable scratch uniform arrays (no per-frame allocation).
-    private val selPosRad = FloatArray(32)
-    private val selAdj = FloatArray(48)
-    private val selColor = FloatArray(24)
+    private val selPosRad = FloatArray(VideoShaderSource.SELECTIVE_POS_RAD_COUNT)
+    private val selAdj = FloatArray(VideoShaderSource.SELECTIVE_ADJ_COUNT)
+    private val selColor = FloatArray(VideoShaderSource.SELECTIVE_COLOR_COUNT)
     private val intScratch = IntArray(1)
     private val viewportScratch = IntArray(4)
 
@@ -82,10 +85,13 @@ private class ColorCropVideoProgram(
         ensureGlObjects(w, h)
 
         val snapshot = snapshotProvider()
-        val timeMs = presentationTimeUs / 1000L
+        // Media3 timestamps are microseconds; keyframes are milliseconds on the
+        // source timeline. Trimmed exports start at 0, so shift by timeOffsetMs.
+        val timeMs = KeyframeEvaluator.frameTimeMs(presentationTimeUs, timeOffsetMs)
         // Deterministic per-frame grain seed: preview and export render the
-        // same texture noise for the same timestamp, with no mutable counter.
-        val seed = ((presentationTimeUs / 33_333L) % 100_000L).toFloat()
+        // same texture noise for the same source timestamp, with no mutable counter.
+        val sourceTimeUs = timeMs * KeyframeEvaluator.US_PER_MS
+        val seed = (Math.floorMod(sourceTimeUs / 33_333L, 100_000L)).toFloat()
 
         // Capture Media3's bound framebuffer + viewport so intermediate passes
         // can use our own FBOs and the final blit lands in Media3's target.
@@ -99,6 +105,9 @@ private class ColorCropVideoProgram(
 
         GLES30.glGetIntegerv(GLES30.GL_VERTEX_ARRAY_BINDING, intScratch, 0)
         val prevVao = intScratch[0]
+        val blendWasEnabled = GLES30.glIsEnabled(GLES30.GL_BLEND)
+        val depthWasEnabled = GLES30.glIsEnabled(GLES30.GL_DEPTH_TEST)
+        val scissorWasEnabled = GLES30.glIsEnabled(GLES30.GL_SCISSOR_TEST)
 
         GLES30.glDisable(GLES30.GL_BLEND)
         GLES30.glDisable(GLES30.GL_DEPTH_TEST)
@@ -144,6 +153,9 @@ private class ColorCropVideoProgram(
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
+        if (blendWasEnabled) GLES30.glEnable(GLES30.GL_BLEND)
+        if (depthWasEnabled) GLES30.glEnable(GLES30.GL_DEPTH_TEST)
+        if (scissorWasEnabled) GLES30.glEnable(GLES30.GL_SCISSOR_TEST)
     }
 
     // ------------------------------------------------------------------
@@ -470,23 +482,28 @@ private class ColorCropVideoProgram(
         val rawPoints = params["points"] as? List<*>
         var count = 0
         if (rawPoints != null) {
-            val max = minOf(rawPoints.size, 8)
+            val max = minOf(rawPoints.size, VideoShaderSource.SELECTIVE_MAX_POINTS)
             for (i in 0 until max) {
                 val point: Map<*, *> = rawPoints[i] as? Map<*, *> ?: continue
-                selPosRad[i * 4 + 0] = pointNumber(point, tracks, id, i, "x", 0.5, timeMs).toFloat()
-                selPosRad[i * 4 + 1] = pointNumber(point, tracks, id, i, "y", 0.5, timeMs).toFloat()
-                val rawRadius = pointNumber(point, tracks, id, i, "radius", 0.28, timeMs)
-                selPosRad[i * 4 + 2] =
+                val slot = count
+                val posBase = slot * VideoShaderSource.SELECTIVE_POS_RAD_STRIDE
+                val adjBase = slot * VideoShaderSource.SELECTIVE_ADJ_STRIDE
+                val colorBase = slot * VideoShaderSource.SELECTIVE_COLOR_STRIDE
+                val pointIdx = i
+                selPosRad[posBase + 0] = pointNumber(point, tracks, id, pointIdx, "x", 0.5, timeMs).toFloat()
+                selPosRad[posBase + 1] = pointNumber(point, tracks, id, pointIdx, "y", 0.5, timeMs).toFloat()
+                val rawRadius = pointNumber(point, tracks, id, pointIdx, "radius", 0.28, timeMs)
+                selPosRad[posBase + 2] =
                     (if (rawRadius > 1.0) rawRadius / 100.0 else rawRadius).toFloat()
-                selAdj[i * 6 + 0] = (pointNumber(point, tracks, id, i, "brightness", 0.0, timeMs) / 100.0).toFloat()
-                selAdj[i * 6 + 1] = (pointNumber(point, tracks, id, i, "contrast", 0.0, timeMs) / 100.0).toFloat()
-                selAdj[i * 6 + 2] = (pointNumber(point, tracks, id, i, "structure", 0.0, timeMs) / 100.0).toFloat()
-                selAdj[i * 6 + 3] = (pointNumber(point, tracks, id, i, "saturation", 0.0, timeMs) / 100.0).toFloat()
-                selAdj[i * 6 + 4] = (pointNumber(point, tracks, id, i, "temperature", 0.0, timeMs) / 100.0).toFloat()
-                selAdj[i * 6 + 5] = (pointNumber(point, tracks, id, i, "tint", 0.0, timeMs) / 100.0).toFloat()
-                selColor[i * 3 + 0] = mapNum(point, "sampleR", 0.5).toFloat()
-                selColor[i * 3 + 1] = mapNum(point, "sampleG", 0.5).toFloat()
-                selColor[i * 3 + 2] = mapNum(point, "sampleB", 0.5).toFloat()
+                selAdj[adjBase + 0] = (pointNumber(point, tracks, id, pointIdx, "brightness", 0.0, timeMs) / 100.0).toFloat()
+                selAdj[adjBase + 1] = (pointNumber(point, tracks, id, pointIdx, "contrast", 0.0, timeMs) / 100.0).toFloat()
+                selAdj[adjBase + 2] = (pointNumber(point, tracks, id, pointIdx, "structure", 0.0, timeMs) / 100.0).toFloat()
+                selAdj[adjBase + 3] = (pointNumber(point, tracks, id, pointIdx, "saturation", 0.0, timeMs) / 100.0).toFloat()
+                selAdj[adjBase + 4] = (pointNumber(point, tracks, id, pointIdx, "temperature", 0.0, timeMs) / 100.0).toFloat()
+                selAdj[adjBase + 5] = (pointNumber(point, tracks, id, pointIdx, "tint", 0.0, timeMs) / 100.0).toFloat()
+                selColor[colorBase + 0] = mapNum(point, "sampleR", 0.5).toFloat()
+                selColor[colorBase + 1] = mapNum(point, "sampleG", 0.5).toFloat()
+                selColor[colorBase + 2] = mapNum(point, "sampleB", 0.5).toFloat()
                 count++
             }
         }
@@ -494,9 +511,9 @@ private class ColorCropVideoProgram(
         val showMask = (params["showMask"] as? Boolean) ?: false
         val activePoint = param(params, tracks, id, "activePoint", -1.0, timeMs).toInt()
         uniform1i(prog, "uShowMaskIndex", if (showMask) activePoint else -1)
-        setFloatArray(prog, "uPointPosRad", selPosRad, 32)
-        setFloatArray(prog, "uPointAdj", selAdj, 48)
-        setFloatArray(prog, "uPointColor", selColor, 24)
+        setFloatArray(prog, "uPointPosRad", selPosRad, VideoShaderSource.SELECTIVE_POS_RAD_COUNT)
+        setFloatArray(prog, "uPointAdj", selAdj, VideoShaderSource.SELECTIVE_ADJ_COUNT)
+        setFloatArray(prog, "uPointColor", selColor, VideoShaderSource.SELECTIVE_COLOR_COUNT)
     }
 
     private fun setFloatArray(prog: GlProgram, name: String, data: FloatArray, count: Int) {
@@ -542,6 +559,8 @@ private class ColorCropVideoProgram(
             super.release()
         } catch (_: VideoFrameProcessingException) {
             // Best-effort cleanup below still runs.
+        } catch (_: RuntimeException) {
+            // GL context may already be gone during teardown.
         }
         for (p in programs.values) GLES30.glDeleteProgram(p.id)
         programs.clear()

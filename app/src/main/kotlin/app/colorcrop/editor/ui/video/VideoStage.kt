@@ -14,24 +14,28 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
 import app.colorcrop.editor.engine.model.JsonMap
 import app.colorcrop.editor.engine.model.bool
-import app.colorcrop.editor.engine.model.intOr
 import app.colorcrop.editor.engine.model.num
 import app.colorcrop.editor.engine.video.ColorCropVideoGlEffect
 import app.colorcrop.editor.engine.video.VideoFrameSnapshot
@@ -50,6 +54,9 @@ import kotlin.math.min
  * Live video stage: Media3 `ExoPlayer` with the shared [ColorCropVideoGlEffect]
  * (same effect as the hardware exporter), exact paused seeking, hold-to-compare
  * original and Selective / Vignette overlays over the fitted video rect.
+ *
+ * The player is released on `ON_STOP` and on dispose, so leaving the app or
+ * closing the video leaves no live decoder/GL pipeline behind.
  */
 @OptIn(UnstableApi::class)
 @Composable
@@ -64,32 +71,68 @@ fun VideoStage(
   val snapshotProvider: () -> VideoFrameSnapshot = remember(viewModel) {
     { viewModel.videoSnapshots.get() }
   }
-  val player = remember {
-    ExoPlayer.Builder(context).build().apply {
-      setSeekParameters(SeekParameters.EXACT)
-      setVideoEffects(listOf(ColorCropVideoGlEffect(snapshotProvider)))
+
+  val lifecycleOwner = LocalLifecycleOwner.current
+  var playerActive by remember {
+    mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+  }
+  DisposableEffect(lifecycleOwner) {
+    val observer = LifecycleEventObserver { _, event ->
+      when (event) {
+        Lifecycle.Event.ON_START -> playerActive = true
+        Lifecycle.Event.ON_STOP -> {
+          playerActive = false
+          viewModel.pauseVideoPlayback()
+        }
+        else -> {}
+      }
+    }
+    lifecycleOwner.lifecycle.addObserver(observer)
+    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+  }
+
+  val player = remember(playerActive) {
+    if (!playerActive) {
+      null
+    } else {
+      ExoPlayer.Builder(context).build().apply {
+        setSeekParameters(SeekParameters.EXACT)
+        setVideoEffects(listOf(ColorCropVideoGlEffect(snapshotProvider)))
+      }
     }
   }
   DisposableEffect(player) {
-    onDispose { player.release() }
+    onDispose { player?.release() }
   }
-  LaunchedEffect(info.uri) {
+  LaunchedEffect(player, info.uri) {
+    if (player == null) return@LaunchedEffect
     player.setMediaItem(MediaItem.fromUri(info.uri))
+    val startMs = viewModel.uiState.value.video?.playheadMs ?: 0L
+    if (startMs > 0L) player.seekTo(startMs)
     player.prepare()
+    player.playWhenReady = false
   }
 
   val isPlaying = videoState.isPlaying
-  LaunchedEffect(isPlaying, info.uri) {
+  LaunchedEffect(player, isPlaying, info.uri) {
+    if (player == null) return@LaunchedEffect
     if (isPlaying) {
       player.playWhenReady = true
       while (isActive) {
+        val currentVideo = viewModel.uiState.value.video ?: break
+        val end = currentVideo.effectiveTrimEndMs
         val pos = player.currentPosition
-        val end = videoState.effectiveTrimEndMs
         if (end > 0L && end < Long.MAX_VALUE && pos >= end) {
           player.playWhenReady = false
           player.pause()
           viewModel.setVideoPlayhead(end.coerceIn(0L, info.durationMs.coerceAtLeast(0L)))
-          viewModel.toggleVideoPlayback()
+          viewModel.pauseVideoPlayback()
+          break
+        }
+        if (player.playbackState == Player.STATE_ENDED) {
+          player.playWhenReady = false
+          player.pause()
+          viewModel.pauseVideoPlayback()
           break
         }
         if (pos >= 0L) viewModel.setVideoPlayhead(pos)
@@ -99,18 +142,36 @@ fun VideoStage(
       player.playWhenReady = false
     }
   }
-  LaunchedEffect(videoState.playheadMs, isPlaying) {
-    if (!isPlaying) {
-      val target = videoState.playheadMs
+  LaunchedEffect(player, videoState.playheadMs, isPlaying) {
+    if (player != null && !isPlaying) {
+      val target = viewModel.uiState.value.video?.playheadMs ?: videoState.playheadMs
       if (abs(player.currentPosition - target) > 16L) {
         player.seekTo(target.coerceAtLeast(0L))
       }
     }
   }
+  // Paused edits/compare must repaint the current frame with the latest
+  // snapshot. Re-seek to the same position flushes the effect pipeline and
+  // renders the paused frame again; 48 ms coalescing keeps drags smooth.
+  LaunchedEffect(player, state.videoSnapshotVersion, isPlaying) {
+    if (player == null || isPlaying) return@LaunchedEffect
+    delay(48L)
+    val current = viewModel.uiState.value.video ?: return@LaunchedEffect
+    if (!current.isPlaying && player.playbackState != Player.STATE_IDLE) {
+      runCatching { player.seekTo(player.currentPosition.coerceAtLeast(0L)) }
+    }
+  }
 
-  val rotated = info.rotationDegrees == 90 || info.rotationDegrees == 270
-  val vw = if (rotated) info.height else info.width
-  val vh = if (rotated) info.width else info.height
+  val vw = if (info.rotationDegrees == 90 || info.rotationDegrees == 270) {
+    info.height
+  } else {
+    info.width
+  }
+  val vh = if (info.rotationDegrees == 90 || info.rotationDegrees == 270) {
+    info.width
+  } else {
+    info.height
+  }
   val aspect = if (vw > 0 && vh > 0) vw.toFloat() / vh.toFloat() else 16f / 9f
   val density = LocalDensity.current
 
@@ -171,17 +232,19 @@ fun VideoStage(
           }
         },
     ) {
-      androidx.compose.ui.viewinterop.AndroidView(
-        modifier = Modifier.fillMaxSize(),
-        factory = { ctx ->
-          android.view.SurfaceView(ctx).apply {
-            holder.setFixedSize(vw.coerceAtLeast(2), vh.coerceAtLeast(2))
-          }
-        },
-        update = { surfaceView ->
-          player.setVideoSurfaceView(surfaceView)
-        },
-      )
+      if (player != null) {
+        androidx.compose.ui.viewinterop.AndroidView(
+          modifier = Modifier.fillMaxSize(),
+          factory = { ctx ->
+            android.view.SurfaceView(ctx).apply {
+              holder.setFixedSize(vw.coerceAtLeast(2), vh.coerceAtLeast(2))
+            }
+          },
+          update = { surfaceView ->
+            player.setVideoSurfaceView(surfaceView)
+          },
+        )
+      }
       if (state.loadingPhoto && state.preview == null) {
         CircularProgressIndicator(
           modifier = Modifier.align(Alignment.Center).size(28.dp),
@@ -276,7 +339,7 @@ private fun VignetteVideoOverlay(
     val center = Offset(cx * size.width, cy * size.height)
     val rPx = radius * min(size.width, size.height)
     drawCircle(color = accent.copy(alpha = 0.16f), center = center, radius = rPx)
-    drawCircle(color = accent, center = center, radius = rPx, style = Stroke(width = 2f * densityD))
+    drawCircle(color = accent, center = center, radius = rPx, style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2f * densityD))
     drawCircle(color = bg.copy(alpha = 0.6f), center = center, radius = 9f * densityD)
     drawCircle(color = accent, center = center, radius = 4.5f * densityD)
   }

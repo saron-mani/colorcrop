@@ -181,7 +181,14 @@ class VideoExporter(private val context: Context) {
         if (outputHeight != null) {
             videoEffects.add(Presentation.createForHeight(outputHeight))
         }
-        videoEffects.add(ColorCropVideoGlEffect(snapshotProvider))
+        // Trimmed clips restart presentation time at 0; the effect shifts it back
+        // onto the source timeline so keyframes stay aligned with the preview.
+        videoEffects.add(
+            ColorCropVideoGlEffect(
+                snapshotProvider,
+                timeOffsetMs = config.effectiveTrimStartMs,
+            ),
+        )
         return EditedMediaItem.Builder(mediaBuilder.build())
             .setEffects(Effects(emptyList(), videoEffects))
             .build()

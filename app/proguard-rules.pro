@@ -16,6 +16,9 @@
 # Video engine: Media3 GlEffect / Transformer entry points are invoked through
 # AAR callbacks, and the shader pipeline classes must survive release minify.
 -keep class app.colorcrop.editor.engine.video.ColorCropVideoGlEffect { *; }
+-keep class app.colorcrop.editor.engine.video.ColorCropVideoGlEffect$* { *; }
+-keep class app.colorcrop.editor.engine.video.VideoShaderSource { *; }
+-keep class app.colorcrop.editor.engine.video.VideoSnapshotHolder { *; }
 -keep class app.colorcrop.editor.engine.video.VideoExporter { *; }
 -keep class app.colorcrop.editor.engine.video.VideoExporter$* { *; }
 -keep class app.colorcrop.editor.engine.video.VideoFrameSnapshot { *; }

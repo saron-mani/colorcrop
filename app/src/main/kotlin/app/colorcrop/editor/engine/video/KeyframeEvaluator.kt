@@ -21,6 +21,18 @@ import app.colorcrop.editor.engine.model.toJsonMap
  * easing curves.
  */
 object KeyframeEvaluator {
+    /** Microseconds per millisecond; Media3 timestamps are always microseconds. */
+    const val US_PER_MS: Long = 1000L
+
+    /**
+     * Converts a Media3 `presentationTimeUs` value to the clip timeline in
+     * milliseconds. When the exported clip is trimmed, presentation time starts
+     * at 0 for the trim start, so [trimOffsetMs] shifts it back onto the source
+     * timeline that keyframes and the preview playhead use.
+     */
+    fun frameTimeMs(presentationTimeUs: Long, trimOffsetMs: Long = 0L): Long =
+        Math.floorDiv(presentationTimeUs.coerceAtLeast(0L), US_PER_MS) + trimOffsetMs
+
     private val POINT_KEY = Regex("""^point\.(\d+)\.([A-Za-z][A-Za-z0-9_]*)$""")
 
     const val SELECTIVE_X = "x"

@@ -52,12 +52,15 @@ import app.colorcrop.editor.engine.video.KeyframeTrack
 import app.colorcrop.editor.engine.video.KeyframeEvaluator
 import app.colorcrop.editor.engine.video.VideoEditState
 import app.colorcrop.editor.engine.video.VideoExportConfig
+import app.colorcrop.editor.engine.video.VideoFrameSnapshot
+import app.colorcrop.editor.engine.video.VideoMemoryTrim
 import app.colorcrop.editor.engine.video.VideoMediaInfo
 import app.colorcrop.editor.engine.video.VideoMediaLoader
 import app.colorcrop.editor.engine.video.VideoModeSupport
 import app.colorcrop.editor.engine.video.VideoSnapshotHolder
 import app.colorcrop.editor.engine.video.VideoExporter
 import app.colorcrop.editor.engine.video.VideoResolutionPreset
+import java.io.File
 import java.util.concurrent.ConcurrentLinkedQueue
 import kotlin.math.atan2
 import kotlin.math.hypot
@@ -108,6 +111,7 @@ class EditorViewModel(
   private val videoExporter: VideoExporter? = null,
   private val videoSnapshotHolder: VideoSnapshotHolder = VideoSnapshotHolder(),
   private val videoShareStarter: ((Uri, String) -> Unit)? = null,
+  private val appContext: Context? = null,
 ) : ViewModel() {
 
   /** Snapshot holder shared with the Media3 GL effect (preview + export). */
@@ -117,6 +121,8 @@ class EditorViewModel(
   private var videoToolUndoLayer: EditLayer? = null
   private var videoToolUndoLayerExisted: Boolean = false
   private var videoToolUndoToolId: String? = null
+  /** Keyframe tracks captured at video tool open, restored on cancel. */
+  private var videoToolUndoTracks: List<KeyframeTrack>? = null
 
   private val ownsRenderDispatcher = renderDispatcher is ExecutorCoroutineDispatcher
   private val toolNames: Map<String, String> = catalog.tools.associate { it.id to it.name }
@@ -275,15 +281,32 @@ class EditorViewModel(
     if (synced !== current) {
       _uiState.update { it.copy(video = synced.video) }
     }
-    // Publish the immutable frame snapshot for the Media3 GL thread.
+    // Publish the immutable frame snapshot for the Media3 GL thread only when
+    // the layer/track/bypass data actually changed (not on playhead ticks).
     val published = _uiState.value
     val videoState = published.video
-    if (videoState != null) {
-      videoSnapshotHolder.publish(
-        layers = videoState.layers,
-        keyframeTracks = videoState.keyframeTracks,
-        bypassOriginal = published.edit.compareOriginal,
-      )
+    val lastSnapshot = videoSnapshotHolder.get()
+    if (videoState == null) {
+      if (lastSnapshot.layers.isNotEmpty() ||
+        lastSnapshot.keyframeTracks.isNotEmpty() ||
+        lastSnapshot.bypassOriginal
+      ) {
+        videoSnapshotHolder.set(VideoFrameSnapshot())
+        _uiState.update { it.copy(videoSnapshotVersion = it.videoSnapshotVersion + 1) }
+      }
+    } else {
+      val bypass = published.edit.compareOriginal
+      if (lastSnapshot.layers !== videoState.layers ||
+        lastSnapshot.keyframeTracks !== videoState.keyframeTracks ||
+        lastSnapshot.bypassOriginal != bypass
+      ) {
+        videoSnapshotHolder.publish(
+          layers = videoState.layers,
+          keyframeTracks = videoState.keyframeTracks,
+          bypassOriginal = bypass,
+        )
+        _uiState.update { it.copy(videoSnapshotVersion = it.videoSnapshotVersion + 1) }
+      }
     }
     if (!render) return
     val state = _uiState.value
@@ -428,20 +451,57 @@ class EditorViewModel(
   }
 
   private fun applyLoadedVideo(info: VideoMediaInfo) {
+    // A freshly opened clip starts a clean session: no leftover layers,
+    // keyframes, draft or export from a previous clip.
+    exportJob?.cancel()
+    exportJob = null
+    runCatching { videoExporter?.cancel() }
+    videoToolUndoLayer = null
+    videoToolUndoLayerExisted = false
+    videoToolUndoToolId = null
+    videoToolUndoTracks = null
     updateState { s ->
       s.copy(
         photo = null,
-        edit = s.edit.withPhotoLayers(emptyList()),
-        video = s.video?.copy(video = info) ?: VideoEditState(video = info),
+        loadingPhoto = false,
+        edit = s.edit
+          .withPhotoLayers(emptyList())
+          .setCompareOriginal(false)
+          .cancelActiveTool(),
+        video = VideoEditState(video = info),
         videoError = null,
+        videoExport = VideoExportUiState.Idle,
         sheet = null,
+        isScrubbing = false,
+        showParamMenu = false,
+        eyedropperActive = false,
+        loupePosition = null,
+        showSelectiveMask = false,
       )
     }
   }
 
   fun closeVideo() {
+    exportJob?.cancel()
+    exportJob = null
+    runCatching { videoExporter?.cancel() }
+    videoToolUndoLayer = null
+    videoToolUndoLayerExisted = false
+    videoToolUndoToolId = null
+    videoToolUndoTracks = null
     updateState { s ->
-      s.copy(video = null, videoError = null, videoExport = VideoExportUiState.Idle)
+      s.copy(
+        video = null,
+        videoError = null,
+        videoExport = VideoExportUiState.Idle,
+        sheet = if (s.sheet == EditorSheet.Export) null else s.sheet,
+        edit = s.edit.setCompareOriginal(false).cancelActiveTool(),
+        isScrubbing = false,
+        showParamMenu = false,
+        eyedropperActive = false,
+        loupePosition = null,
+        showSelectiveMask = false,
+      )
     }
   }
 
@@ -514,6 +574,15 @@ class EditorViewModel(
       val v = s.video
       if (v == null) s
       else s.copy(video = v.copy(isPlaying = !v.isPlaying))
+    }
+  }
+
+  /** Stops playback (used on trim end, natural end and app background/stop). */
+  fun pauseVideoPlayback() {
+    updateState { s ->
+      val v = s.video
+      if (v == null || !v.isPlaying) s
+      else s.copy(video = v.copy(isPlaying = false))
     }
   }
 
@@ -609,7 +678,9 @@ class EditorViewModel(
       trimStartMs = video.trimStartMs,
       trimEndMs = video.trimEndMs,
       durationMs = info.durationMs,
-      sourceHeight = info.height,
+      // Preset limiting uses the upright display height so portrait clips
+      // recorded with rotation metadata scale correctly (never stretched).
+      sourceHeight = if (info.displayHeight > 0) info.displayHeight else info.height,
     )
     exportJob?.cancel()
     updateState { it.copy(videoExport = VideoExportUiState.Progress("Exporting video…")) }
@@ -807,10 +878,12 @@ class EditorViewModel(
       videoToolUndoLayer = existing?.let { it.copy(params = LinkedHashMap(it.params)) }
       videoToolUndoLayerExisted = existing != null
       videoToolUndoToolId = toolId
+      videoToolUndoTracks = state.video?.keyframeTracks
     } else {
       videoToolUndoLayer = null
       videoToolUndoLayerExisted = false
       videoToolUndoToolId = null
+      videoToolUndoTracks = null
     }
     val render = state.photo != null
     updateState(render = render) { s ->
@@ -997,14 +1070,16 @@ class EditorViewModel(
         undoLayer != null -> video.layers.map { if (it.tool == draft.tool) undoLayer else it }
         else -> video.layers
       }
-      val restoredTracks = if (layerId != null && !existed) {
-        video.keyframeTracks.filterNot { it.layerId == layerId }
-      } else {
-        video.keyframeTracks
+      val undoTracks = videoToolUndoTracks
+      val restoredTracks = when {
+        !existed && layerId != null -> video.keyframeTracks.filterNot { it.layerId == layerId }
+        undoTracks != null -> undoTracks
+        else -> video.keyframeTracks
       }
       videoToolUndoLayer = null
       videoToolUndoLayerExisted = false
       videoToolUndoToolId = null
+      videoToolUndoTracks = null
       updateState(render = state.photo != null) { s ->
         s.copy(
           isScrubbing = false,
@@ -1042,6 +1117,7 @@ class EditorViewModel(
       videoToolUndoLayer = null
       videoToolUndoLayerExisted = false
       videoToolUndoToolId = null
+      videoToolUndoTracks = null
       updateState(render = false) { s ->
         s.copy(edit = s.edit.cancelActiveTool())
       }
@@ -2484,9 +2560,37 @@ class EditorViewModel(
     return false
   }
 
+  /**
+   * Drops non-essential caches under system memory pressure. Safe from the
+   * main thread: file cleanup runs on the IO dispatcher, active exports keep
+   * their temp file, and no bitmap that Compose may still draw is recycled.
+   */
+  fun onTrimMemory(level: Int) {
+    if (!VideoMemoryTrim.shouldTrimCaches(level)) return
+    val ctx = appContext ?: return
+    val exportBusy = _uiState.value.videoExport is VideoExportUiState.Progress
+    viewModelScope.launch(ioDispatcher) {
+      runCatching {
+        if (!exportBusy) {
+          File(ctx.cacheDir, "video_export").listFiles()?.forEach { file ->
+            runCatching { file.delete() }
+          }
+        }
+        if (VideoMemoryTrim.shouldTrimShareCache(level)) {
+          File(ctx.cacheDir, "shared").listFiles()?.forEach { file ->
+            if (file.name.startsWith("video_share_")) runCatching { file.delete() }
+          }
+        }
+      }
+    }
+  }
+
   public override fun onCleared() {
     loadGeneration++
     exportJob?.cancel()
+    runCatching { videoExporter?.cancel() }
+    videoSnapshotHolder.set(VideoFrameSnapshot())
+    videoToolUndoTracks = null
     hudJob?.cancel()
     renderChannel.close()
     // The render loop's finally block closes the preview engine, recycles the
@@ -2515,6 +2619,7 @@ class EditorViewModel(
         videoShareStarter = { uri, name ->
           app.colorcrop.editor.engine.video.VideoShare.shareExportedVideo(application, uri, name)
         },
+        appContext = application,
       )
       return vm as T
     }

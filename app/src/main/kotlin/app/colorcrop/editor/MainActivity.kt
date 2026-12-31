@@ -1,5 +1,6 @@
 package app.colorcrop.editor
 
+import android.content.ComponentCallbacks2
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -40,6 +41,9 @@ class MainActivity : ComponentActivity() {
   /** A shared incoming media URI plus whether it is a video. */
   private data class PendingIncomingUri(val uri: Uri, val isVideo: Boolean)
 
+  /** Current ViewModel, used by the memory-pressure hooks. */
+  private var editorViewModel: EditorViewModel? = null
+
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     handleIncomingIntent(intent)
@@ -67,6 +71,12 @@ class MainActivity : ComponentActivity() {
       ColorCropTheme(dark = dark) {
         val factory = remember { EditorViewModel.Factory(applicationContext) }
         val viewModel: EditorViewModel = viewModel(factory = factory)
+        DisposableEffect(viewModel) {
+          editorViewModel = viewModel
+          onDispose {
+            if (editorViewModel === viewModel) editorViewModel = null
+          }
+        }
         val state by viewModel.uiState.collectAsStateWithLifecycle()
         val picker = rememberLauncherForActivityResult(
           contract = ActivityResultContracts.PickVisualMedia(),
@@ -139,6 +149,18 @@ class MainActivity : ComponentActivity() {
     super.onNewIntent(intent)
     setIntent(intent)
     handleIncomingIntent(intent)
+  }
+
+  /** Drops non-essential video caches under system memory pressure. */
+  override fun onTrimMemory(level: Int) {
+    super.onTrimMemory(level)
+    editorViewModel?.onTrimMemory(level)
+  }
+
+  /** Older low-memory callback: treat it as the strongest trim level. */
+  override fun onLowMemory() {
+    super.onLowMemory()
+    editorViewModel?.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_COMPLETE)
   }
 
   /** Accepts image/video shares (ACTION_SEND) and edits (ACTION_EDIT) via EXTRA_STREAM or data. */

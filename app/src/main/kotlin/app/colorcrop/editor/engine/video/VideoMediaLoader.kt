@@ -24,8 +24,8 @@ interface VideoMediaLoader {
 class AndroidVideoMediaLoader(private val context: Context) : VideoMediaLoader {
     override suspend fun load(uri: String): VideoMediaInfo {
         val retriever = MediaMetadataRetriever()
-        retriever.setDataSource(uri)
         try {
+            retriever.setDataSource(uri)
             val duration = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLong() ?: -1L
             val width = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toInt() ?: -1
             val height = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toInt() ?: -1
@@ -46,7 +46,7 @@ class AndroidVideoMediaLoader(private val context: Context) : VideoMediaLoader {
                 rotationDegrees = rotation,
             )
         } finally {
-            retriever.release()
+            runCatching { retriever.release() }
         }
     }
 
@@ -59,9 +59,19 @@ class AndroidVideoMediaLoader(private val context: Context) : VideoMediaLoader {
         val retriever = MediaMetadataRetriever()
         try {
             retriever.setDataSource(uri)
-            val frame = retriever.getFrameAtTime(
-                (timeMs * 1000L).coerceAtLeast(0L),
-                MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+            val timeUs = (timeMs * 1000L).coerceAtLeast(0L)
+            // Decode the exact paused frame at a bounded resolution so a 4K
+            // source never allocates a full-size bitmap just to read one pixel.
+            val frame = runCatching {
+                retriever.getScaledFrameAtTime(
+                    timeUs,
+                    MediaMetadataRetriever.OPTION_CLOSEST,
+                    960,
+                    960,
+                )
+            }.getOrNull() ?: retriever.getFrameAtTime(
+                timeUs,
+                MediaMetadataRetriever.OPTION_CLOSEST,
             ) ?: return null
             try {
                 val w = frame.width
@@ -76,7 +86,7 @@ class AndroidVideoMediaLoader(private val context: Context) : VideoMediaLoader {
                     android.graphics.Color.blue(c) / 255.0,
                 )
             } finally {
-                if (!frame.isRecycled) frame.recycle()
+                if (!frame.isRecycled) runCatching { frame.recycle() }
             }
         } catch (_: Throwable) {
             return null

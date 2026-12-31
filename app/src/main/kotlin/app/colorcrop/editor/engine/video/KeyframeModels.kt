@@ -50,6 +50,14 @@ data class VideoMediaInfo(
     val frameRate: Float,
     val rotationDegrees: Int,
 ) {
+    /** Width of the upright (display) frame after applying rotation metadata. */
+    val displayWidth: Int
+        get() = if (rotationDegrees == 90 || rotationDegrees == 270) height else width
+
+    /** Height of the upright (display) frame after applying rotation metadata. */
+    val displayHeight: Int
+        get() = if (rotationDegrees == 90 || rotationDegrees == 270) width else height
+
     fun toJsonMap(): JsonMap = linkedMapOf(
         "uri" to uri,
         "displayName" to displayName,

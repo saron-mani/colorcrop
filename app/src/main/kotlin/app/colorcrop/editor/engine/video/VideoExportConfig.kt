@@ -15,6 +15,53 @@ enum class VideoResolutionPreset(val label: String, val height: Int) {
 }
 
 /**
+ * Pure export sizing math shared by the export sheet and JVM tests.
+ *
+ * All dimensions here are upright/display dimensions (rotation metadata
+ * already applied). Output scaling must preserve the aspect ratio: a portrait
+ * source stays portrait, a square source stays square, and a landscape source
+ * stays landscape for every preset, and presets never upscale.
+ */
+object VideoExportMath {
+    /** Upright (display) size after applying rotation metadata. */
+    fun displayWidth(width: Int, height: Int, rotationDegrees: Int): Int =
+        if (rotationDegrees == 90 || rotationDegrees == 270) height else width
+
+    fun displayHeight(width: Int, height: Int, rotationDegrees: Int): Int =
+        if (rotationDegrees == 90 || rotationDegrees == 270) width else height
+
+    /**
+     * Output height for [preset], or null to keep the source size. Presets
+     * never upscale a source that is already at or below the preset height.
+     */
+    fun outputHeight(preset: VideoResolutionPreset, displayHeight: Int): Int? {
+        val wanted = preset.height
+        if (wanted <= 0) return null
+        if (displayHeight <= 0) return wanted
+        return if (wanted < displayHeight) wanted else null
+    }
+
+    /**
+     * Output width/height for [preset] on an upright source frame, preserving
+     * aspect ratio. Matches Media3 `Presentation.createForHeight`: the width is
+     * `round(targetHeight * displayWidth / displayHeight)`. Returns (0, 0) when
+     * the source dimensions are unknown.
+     */
+    fun outputSize(
+        displayWidth: Int,
+        displayHeight: Int,
+        preset: VideoResolutionPreset,
+    ): Pair<Int, Int> {
+        if (displayWidth <= 0 || displayHeight <= 0) return 0 to 0
+        val targetHeight = outputHeight(preset, displayHeight)
+            ?: return displayWidth to displayHeight
+        val targetWidth = Math.round(targetHeight.toDouble() * displayWidth / displayHeight)
+            .toInt().coerceAtLeast(1)
+        return targetWidth to targetHeight
+    }
+}
+
+/**
  * Pure export configuration for one MP4 export. Kept free of Android types so
  * JVM tests can cover trim clamping, output height selection, file naming and
  * the share caption.
@@ -26,6 +73,7 @@ data class VideoExportConfig(
     val trimStartMs: Long = 0L,
     val trimEndMs: Long = 0L,
     val durationMs: Long = 0L,
+    /** Upright display height of the source (rotation already applied). */
     val sourceHeight: Int = 0,
 ) {
     /** Trim start clamped into the clip range. */
@@ -62,12 +110,7 @@ data class VideoExportConfig(
      * resolution. Presets never upscale a smaller source clip.
      */
     val effectiveOutputHeight: Int?
-        get() {
-            val preset = resolution.height
-            if (preset <= 0) return null
-            if (sourceHeight <= 0) return preset
-            return if (preset < sourceHeight) preset else null
-        }
+        get() = VideoExportMath.outputHeight(resolution, sourceHeight)
 
     /** Base display name with extension/unsafe characters stripped. */
     val baseName: String

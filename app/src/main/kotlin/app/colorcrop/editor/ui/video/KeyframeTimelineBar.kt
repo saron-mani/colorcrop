@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -42,6 +41,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.colorcrop.editor.engine.model.ToolCatalog
@@ -156,12 +156,12 @@ fun KeyframeTimelineBar(
       .fillMaxWidth()
       .background(bg)
       .navigationBarsPadding()
-      .padding(horizontal = 12.dp, vertical = 4.dp),
+      .padding(horizontal = 8.dp, vertical = 4.dp),
   ) {
     Row(
       modifier = Modifier.fillMaxWidth(),
       verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(6.dp),
+      horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
       IconButtonBox(
         icon = if (video.isPlaying) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
@@ -171,14 +171,16 @@ fun KeyframeTimelineBar(
       Text(
         text = "${VideoModeSupport.formatVideoTimecode(playhead)} / ${VideoModeSupport.formatVideoTimecode(duration)}",
         color = SsTheme.textPrimary,
+        modifier = Modifier.weight(1f),
         style = TextStyle(
-          fontSize = 13.sp,
+          fontSize = 11.sp,
           fontFamily = FontFamily.Monospace,
           fontFeatureSettings = "tnum",
         ),
         maxLines = 1,
+        softWrap = false,
+        overflow = TextOverflow.Ellipsis,
       )
-      Spacer(modifier = Modifier.weight(1f))
       Box(
         modifier = Modifier
           .clip(RoundedCornerShape(14.dp))
@@ -186,13 +188,14 @@ fun KeyframeTimelineBar(
           .clickable(role = Role.Button) {
             viewModel.setVideoAutoKeyframe(!video.autoKeyframeEnabled)
           }
-          .padding(horizontal = 10.dp, vertical = 6.dp),
+          .padding(horizontal = 8.dp, vertical = 5.dp),
       ) {
         Text(
           text = "Auto ◆",
           color = if (video.autoKeyframeEnabled) SsTheme.accentContent else SsTheme.textPrimary,
-          fontSize = 12.sp,
+          fontSize = 11.sp,
           maxLines = 1,
+          softWrap = false,
         )
       }
       IconButtonBox(
@@ -287,7 +290,7 @@ private fun IconButtonBox(
 ) {
   Box(
     modifier = Modifier
-      .size(36.dp)
+      .size(34.dp)
       .clip(RoundedCornerShape(10.dp))
       .clickable(role = Role.Button, onClick = onClick),
     contentAlignment = Alignment.Center,
@@ -296,7 +299,7 @@ private fun IconButtonBox(
       imageVector = icon,
       contentDescription = contentDescription,
       tint = SsTheme.textPrimary,
-      modifier = Modifier.size(22.dp),
+      modifier = Modifier.size(20.dp),
     )
   }
 }

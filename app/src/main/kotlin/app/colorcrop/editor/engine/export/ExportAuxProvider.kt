@@ -56,6 +56,15 @@ class ExportAuxProvider(context: Context) : StackRenderer.AuxProvider {
                 url.startsWith("/") || url.startsWith("samples/") -> {
                     decodeAsset(url.removePrefix("/"))
                 }
+                url.startsWith("file://", ignoreCase = true) -> {
+                    val uri = Uri.parse(url)
+                    val path = uri.path
+                    if (path != null && path.startsWith("/android_asset/")) {
+                        decodeAsset(path.removePrefix("/android_asset/"))
+                    } else {
+                        BitmapFactory.decodeFile(uri.path)?.let { makeSoftware(it) }
+                    }
+                }
                 else -> decodeDataUrl(url)
             }
         } catch (_: Throwable) {

@@ -27,6 +27,19 @@ object VideoShaderSource {
         "curves",
     )
 
+    /** Maximum Selective points the shader loops over. */
+    const val SELECTIVE_MAX_POINTS: Int = 8
+
+    /** Per-field strides of the Selective uniform arrays. */
+    const val SELECTIVE_POS_RAD_STRIDE: Int = 4
+    const val SELECTIVE_ADJ_STRIDE: Int = 6
+    const val SELECTIVE_COLOR_STRIDE: Int = 3
+
+    /** Element counts of the Selective uniform arrays (must match the shader). */
+    const val SELECTIVE_POS_RAD_COUNT: Int = SELECTIVE_MAX_POINTS * SELECTIVE_POS_RAD_STRIDE
+    const val SELECTIVE_ADJ_COUNT: Int = SELECTIVE_MAX_POINTS * SELECTIVE_ADJ_STRIDE
+    const val SELECTIVE_COLOR_COUNT: Int = SELECTIVE_MAX_POINTS * SELECTIVE_COLOR_STRIDE
+
     const val VERTEX_SHADER: String = """#version 300 es
 precision highp float;
 precision highp int;

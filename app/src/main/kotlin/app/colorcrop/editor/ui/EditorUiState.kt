@@ -118,6 +118,8 @@ data class EditorUiState(
   val videoExport: VideoExportUiState = VideoExportUiState.Idle,
   /** Selected video export resolution preset. */
   val videoResolution: VideoResolutionPreset = VideoResolutionPreset.ORIGINAL,
+  /** Bumped when the published video frame snapshot changes (paused redraw). */
+  val videoSnapshotVersion: Long = 0L,
   // -- P4.4 Tool-specific option state --
   /** `color` tool: the selected hue band (0..7). */
   val activeColorBand: Int = 0,
