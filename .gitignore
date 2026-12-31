@@ -14,7 +14,11 @@
 .cxx
 local.properties
 
+.kotlin/
+_tmp_*
+*_tmp_*
+gemini.md
+
 # Reference assets (visual spec only, not part of build)
 references/
-UI_REF_SPEC.md
-SELECTIVE_REF_SPEC.md
+*_REF_SPEC.md
