@@ -572,11 +572,13 @@ private fun StyleIndexStrips(
         val selected = index == selectedIndex
         Box(
           modifier = Modifier
+            .heightIn(min = 40.dp)
             .clip(RoundedCornerShape(SsDimens.RadiusPill))
             .background(if (selected) SsTheme.accent else SsTheme.surfaceChip)
             .border(1.dp, if (selected) SsTheme.accent else SsTheme.borderSoft, RoundedCornerShape(SsDimens.RadiusPill))
             .clickable(role = Role.Button) { onSelect(index) }
             .padding(horizontal = SsDimens.Space10, vertical = SsDimens.Space6),
+          contentAlignment = Alignment.Center,
         ) {
           Text(
             text = label,
@@ -724,7 +726,7 @@ private fun CropAspectStrips(
         val isSelected = aspect == selected
         Box(
           modifier = Modifier
-            .height(32.dp)
+            .height(40.dp)
             .clip(RoundedCornerShape(SsDimens.RadiusPill))
             .background(if (isSelected) SsTheme.accent else SsTheme.surfaceChip)
             .border(1.dp, if (isSelected) SsTheme.accent else SsTheme.borderSoft, RoundedCornerShape(SsDimens.RadiusPill))
@@ -865,11 +867,13 @@ private fun FillModeStrips(
         val isSelected = item == selected
         Box(
           modifier = Modifier
+            .heightIn(min = 40.dp)
             .clip(RoundedCornerShape(SsDimens.RadiusPill))
             .background(if (isSelected) SsTheme.accent else SsTheme.surfaceChip)
             .border(1.dp, if (isSelected) SsTheme.accent else SsTheme.borderSoft, RoundedCornerShape(SsDimens.RadiusPill))
             .clickable(role = Role.Button) { onSelect(item) }
             .padding(horizontal = SsDimens.Space10, vertical = SsDimens.Space6),
+          contentAlignment = Alignment.Center,
         ) {
           Text(
             text = item.replaceFirstChar { it.uppercase() },
@@ -901,11 +905,13 @@ private fun BrushStrips(
         val selected = params.str("mode") == mode
         Box(
           modifier = Modifier
+            .heightIn(min = 40.dp)
             .clip(RoundedCornerShape(SsDimens.RadiusPill))
             .background(if (selected) SsTheme.accent else SsTheme.surfaceChip)
             .border(1.dp, if (selected) SsTheme.accent else SsTheme.borderSoft, RoundedCornerShape(SsDimens.RadiusPill))
             .clickable(role = Role.Button) { viewModel.setBrushMode(mode) }
             .padding(horizontal = SsDimens.Space10, vertical = SsDimens.Space6),
+          contentAlignment = Alignment.Center,
         ) {
           Text(
             text = mode.replaceFirstChar { it.uppercase() },
@@ -927,11 +933,13 @@ private fun BrushStrips(
       val eraser = params.bool("eraser")
       Box(
         modifier = Modifier
+          .heightIn(min = 40.dp)
           .clip(RoundedCornerShape(SsDimens.RadiusPill))
           .background(if (eraser) SsTheme.accent else SsTheme.surfaceChip)
           .border(1.dp, if (eraser) SsTheme.accent else SsTheme.borderSoft, RoundedCornerShape(SsDimens.RadiusPill))
           .clickable(role = Role.Button) { viewModel.toggleBrushEraser() }
           .padding(horizontal = SsDimens.Space10, vertical = SsDimens.Space6),
+        contentAlignment = Alignment.Center,
       ) {
         Text(
           text = "Eraser",
@@ -942,11 +950,13 @@ private fun BrushStrips(
       val showMask = params.bool("showMask")
       Box(
         modifier = Modifier
+          .heightIn(min = 40.dp)
           .clip(RoundedCornerShape(SsDimens.RadiusPill))
           .background(if (showMask) SsTheme.accent else SsTheme.surfaceChip)
           .border(1.dp, if (showMask) SsTheme.accent else SsTheme.borderSoft, RoundedCornerShape(SsDimens.RadiusPill))
           .clickable(role = Role.Button) { viewModel.toggleBrushShowMask() }
           .padding(horizontal = SsDimens.Space10, vertical = SsDimens.Space6),
+        contentAlignment = Alignment.Center,
       ) {
         Text(
           text = "Show Mask",

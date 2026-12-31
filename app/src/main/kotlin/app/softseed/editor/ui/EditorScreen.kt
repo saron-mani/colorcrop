@@ -62,6 +62,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -468,6 +469,11 @@ private fun ZoomableCanvas(
   // Live zero-copy RenderEffect host (Step 2): cached RuntimeShader per tool
   // id; uniform-only param updates while a live tool draft is active.
   val liveHost = remember { LiveRenderEffect() }
+  // Release cached shaders/aux textures when the stage leaves composition (photo
+  // switch via key(sourceVersion) or editor teardown).
+  DisposableEffect(liveHost) {
+    onDispose { liveHost.release() }
+  }
   var blurPyramidVersion by remember { mutableStateOf(0) }
   // The base (prefix) frame bitmap is the live effect's input (uTex); needed
   // by tools whose aux (portrait mask, lensBlur pyramid) reads input pixels.
@@ -1256,6 +1262,8 @@ private fun ActiveToolOverlay(
 
   if (toolId == "crop") {
     val cropInput = viewModel.cropInputSize(state)
+    val activeParamId = viewModel.catalog.tool("crop")?.params
+      ?.getOrNull(state.activeParamIndex.coerceAtLeast(0))?.id
     CropOverlay(
       params = params,
       inputWidth = cropInput?.width ?: state.photo?.sourceWidth ?: 1,
@@ -1265,6 +1273,8 @@ private fun ActiveToolOverlay(
       density = densityD,
       onRectChange = { rect -> viewModel.updateCropRect(rect) },
       modifier = Modifier.fillMaxSize(),
+      straightenDeg = params.num("straighten", 0.0),
+      straightenActive = state.isScrubbing && activeParamId == "straighten",
     )
     return
   }

@@ -228,7 +228,7 @@ private fun ToolsSheet(
         val selected = category == value
         Column(
           modifier = Modifier
-            .height(32.dp)
+            .height(44.dp)
             .clip(RoundedCornerShape(6.dp))
             .clickable(role = Role.Button) { category = value }
             .padding(horizontal = 12.dp),
@@ -678,11 +678,13 @@ private fun ExportChip(
   val shape = RoundedCornerShape(SsDimens.RadiusPill)
   Box(
     modifier = Modifier
+      .heightIn(min = 40.dp)
       .clip(shape)
       .background(if (selected) SsTheme.accent else SsTheme.surfaceChip)
       .border(1.dp, if (selected) SsTheme.accent else SsTheme.borderSoft, shape)
       .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
       .padding(horizontal = SsDimens.Space14, vertical = SsDimens.Space6),
+    contentAlignment = Alignment.Center,
   ) {
     Text(
       text = label,
@@ -787,11 +789,13 @@ private fun ThemeChip(
   val shape = RoundedCornerShape(SsDimens.RadiusPill)
   Box(
     modifier = Modifier
+      .heightIn(min = 40.dp)
       .clip(shape)
       .background(if (selected) SsTheme.accent else SsTheme.surfaceChip)
       .border(1.dp, if (selected) SsTheme.accent else SsTheme.borderSoft, shape)
       .clickable(role = Role.Button, onClick = onClick)
       .padding(horizontal = SsDimens.Space16, vertical = SsDimens.Space8),
+    contentAlignment = Alignment.Center,
   ) {
     Text(
       text = label,
@@ -851,7 +855,7 @@ private fun SaveLookDialog(
         modifier = Modifier
           .clip(RoundedCornerShape(SsDimens.Radius8))
           .clickable(role = Role.Button, onClick = viewModel::closeSheet)
-          .padding(SsDimens.Space8),
+          .padding(horizontal = SsDimens.Space12, vertical = SsDimens.Space12),
       )
       Spacer(modifier = Modifier.width(SsDimens.Space8))
       Text(
@@ -864,7 +868,7 @@ private fun SaveLookDialog(
             val trimmed = name.trim().ifEmpty { "Look ${state.customLooks.size + 1}" }
             viewModel.saveCustomLook(trimmed)
           }
-          .padding(SsDimens.Space8),
+          .padding(horizontal = SsDimens.Space12, vertical = SsDimens.Space12),
       )
     }
   }

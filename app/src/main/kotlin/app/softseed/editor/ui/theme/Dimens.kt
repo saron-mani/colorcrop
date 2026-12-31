@@ -11,7 +11,7 @@ object SsDimens {
   // Top bar
   val TopBarHeight = 52.dp
   val TopBarPadding = 14.dp
-  val TopIconHit = 34.dp
+  val TopIconHit = 44.dp
   val TopIconSize = 19.dp
   val LayersWidth = 36.dp
   val LayersIconSize = 18.dp

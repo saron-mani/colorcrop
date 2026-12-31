@@ -64,12 +64,16 @@ class CurvesLutCache {
     private var cachedKey: String? = null
     private var cachedBitmap: Bitmap? = null
     private var cachedShader: BitmapShader? = null
+    // Previous LUT bitmap: kept one extra generation because RenderThread may
+    // still be sampling it from the frame that was just submitted.
+    private var retiredBitmap: Bitmap? = null
 
     fun textureFor(params: JsonMap): AuxTexture {
         val key = CurvesLut.key(params)
         if (key != cachedKey || cachedShader == null) {
             val bitmap = CurvesLut.bitmap(params)
-            cachedBitmap?.recycle()
+            retiredBitmap?.let { if (!it.isRecycled) it.recycle() }
+            retiredBitmap = cachedBitmap
             cachedBitmap = bitmap
             cachedShader = CurvesLut.shader(bitmap)
             cachedKey = key
@@ -79,8 +83,10 @@ class CurvesLutCache {
 
     fun clear() {
         cachedShader = null
-        cachedBitmap?.recycle()
+        cachedBitmap?.let { if (!it.isRecycled) it.recycle() }
         cachedBitmap = null
+        retiredBitmap?.let { if (!it.isRecycled) it.recycle() }
+        retiredBitmap = null
         cachedKey = null
     }
 }

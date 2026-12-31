@@ -44,6 +44,18 @@ class StackGeometryTest {
     }
 
     @Test
+    fun cropFullFramePreviewKeepsBaseDimensionsButStillRotates() {
+        val rect = mapOf("left" to 0.1, "top" to 0.2, "right" to 0.8, "bottom" to 0.9)
+        val preview = layer("crop", rect + ("fullFrame" to true))
+        assertEquals(SizeOf(4000, 3000), StackGeometry.computeOutputDimensions(4000, 3000, listOf(preview)))
+        val rotated = layer("crop", rect + ("fullFrame" to true) + ("rotate90" to 1.0))
+        assertEquals(SizeOf(3000, 4000), StackGeometry.computeOutputDimensions(4000, 3000, listOf(rotated)))
+        // Without the flag the same rect crops the output.
+        val applied = layer("crop", rect)
+        assertEquals(SizeOf(2800, 2100), StackGeometry.computeOutputDimensions(4000, 3000, listOf(applied)))
+    }
+
+    @Test
     fun expandGrowsByPercentages() {
         val expand = layer("expand", mapOf("left" to 10.0, "right" to 20.0, "top" to 5.0, "bottom" to 15.0))
         assertEquals(SizeOf(5200, 3600), StackGeometry.computeOutputDimensions(4000, 3000, listOf(expand)))

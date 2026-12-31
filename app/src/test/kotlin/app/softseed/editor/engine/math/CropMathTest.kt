@@ -225,6 +225,90 @@ class CropMathTest {
     }
 
     @Test
+    fun straighten_rectAwareInscribeAndDirection() {
+        val rect = CropRect(0.2, 0.15, 0.8, 0.85)
+        // The centre of the crop output maps to the centre of the crop rect and
+        // is a fixed point of the straighten rotation.
+        val center = Point2D((rect.left + rect.right) / 2.0, (rect.top + rect.bottom) / 2.0)
+        assertEquals(center, CropMath.cropTopDownUv(Point2D(0.5, 0.5), rect, 0, false, false, 0.0, 400, 300))
+        val mapped = CropMath.cropTopDownUv(Point2D(0.5, 0.5), rect, 0, false, false, 17.0, 400, 300)
+        assertEquals(center.x, mapped.x, 1e-9)
+        assertEquals(center.y, mapped.y, 1e-9)
+
+        // Positive angle maps an output point right of the centre to a sample
+        // above it, so source content that was above appears on the right: the
+        // image is rotated clockwise on screen. Negative is the mirror.
+        val right = Point2D(0.6, 0.5)
+        val pos = CropMath.cropTopDownUv(right, rect, 0, false, false, 12.0, 400, 300)
+        val neg = CropMath.cropTopDownUv(right, rect, 0, false, false, -12.0, 400, 300)
+        assertTrue("positive straighten samples above", pos.y < center.y - 1e-4)
+        assertTrue("negative straighten samples below", neg.y > center.y + 1e-4)
+        assertEquals(center.y - (pos.y - center.y), neg.y, 1e-9)
+
+        // Rect-aware auto-inscribe: every corner of the crop output stays inside
+        // the source frame (no black corners) for all rotations, flips and
+        // angles, including non-centred and non-Free rects.
+        val rects = listOf(
+            CropRect.FULL,
+            rect,
+            CropRect(0.0, 0.0, 0.6, 0.5),
+            CropRect(0.4, 0.5, 1.0, 1.0),
+            CropRect(0.0, 0.125, 1.0, 0.875),
+        )
+        val angles = listOf(-45.0, -22.5, -0.5, 0.5, 22.5, 45.0)
+        for (r in rects) for (rot in 0..3) for (fh in listOf(false, true)) for (fv in listOf(false, true)) for (deg in angles) {
+            for (corner in listOf(
+                Point2D(0.0, 0.0), Point2D(1.0, 0.0), Point2D(0.0, 1.0), Point2D(1.0, 1.0),
+                Point2D(0.5, 0.5),
+            )) {
+                val uv = CropMath.cropTopDownUv(corner, r, rot, fh, fv, deg, 400, 300)
+                val msg = "rect=$r rot=$rot fh=$fh fv=$fv deg=$deg corner=$corner -> $uv"
+                assertTrue("$msg finite", uv.x.isFinite() && uv.y.isFinite())
+                assertTrue("$msg in frame", uv.x >= -1e-9 && uv.x <= 1.0 + 1e-9 && uv.y >= -1e-9 && uv.y <= 1.0 + 1e-9)
+            }
+        }
+
+        // A single mirror reverses the visible rotation direction, so the
+        // angle is negated for flipH XOR flipV: on a full-frame crop the
+        // flipped sample map is the horizontal mirror of the unflipped one
+        // with the same positive angle (clockwise in both cases). With both
+        // flips the unflipped map is unchanged.
+        for (uv in listOf(Point2D(0.2, 0.3), Point2D(0.8, 0.7), Point2D(0.65, 0.4))) {
+            val plain = CropMath.cropTopDownUv(uv, CropRect.FULL, 0, false, false, 12.0, 400, 300)
+            val flipH = CropMath.cropTopDownUv(uv, CropRect.FULL, 0, true, false, 12.0, 400, 300)
+            assertEquals("flipH mirror x $uv", 1.0 - plain.x, flipH.x, 1e-9)
+            assertEquals("flipH mirror y $uv", plain.y, flipH.y, 1e-9)
+            val flipV = CropMath.cropTopDownUv(uv, CropRect.FULL, 0, false, true, 12.0, 400, 300)
+            assertEquals("flipV mirror x $uv", plain.x, flipV.x, 1e-9)
+            assertEquals("flipV mirror y $uv", 1.0 - plain.y, flipV.y, 1e-9)
+            // Both flips: the angle sign stays positive and both axes mirror
+            // (an 180° output rotation), so the map is (1 - x, 1 - y).
+            val both = CropMath.cropTopDownUv(uv, CropRect.FULL, 0, true, true, 12.0, 400, 300)
+            assertEquals("both x $uv", 1.0 - plain.x, both.x, 1e-9)
+            assertEquals("both y $uv", 1.0 - plain.y, both.y, 1e-9)
+        }
+        // Positive straighten keeps the same clockwise sense after a single
+        // flip: a flipped output point right of centre still samples above it.
+        val flipRight = CropMath.cropTopDownUv(Point2D(0.75, 0.5), CropRect.FULL, 0, true, false, 10.0, 400, 300)
+        assertTrue("flipped positive straighten samples above", flipRight.y < 0.5 - 1e-4)
+
+        // Full-frame preview uses the stored rect pivot and scale, so the
+        // preview restricted to the crop frame equals the applied output.
+        val applied = CropMath.cropTopDownUv(Point2D(0.3, 0.6), rect, 1, false, false, 9.0, 400, 300)
+        val preview = CropMath.cropTopDownUv(
+            Point2D(rect.left + rect.width * 0.3, rect.top + rect.height * 0.6),
+            rect, 1, false, false, 9.0, 400, 300, fullFrame = true,
+        )
+        assertEquals(applied.x, preview.x, 1e-9)
+        assertEquals(applied.y, preview.y, 1e-9)
+
+        // Output rect aspect helper.
+        assertEquals(4.0 / 3.0, CropMath.cropRectAspect(4000, 3000, 0, CropRect.FULL), 1e-9)
+        assertEquals(1.0, CropMath.cropRectAspect(4000, 3000, 0, CropRect(0.125, 0.0, 0.875, 1.0)), 1e-9)
+        assertEquals(0.75, CropMath.cropRectAspect(4000, 3000, 1, CropRect.FULL), 1e-9)
+    }
+
+    @Test
     fun allAspectPresetsCoverElevenLabels() {
         assertEquals(
             listOf("free", "original", "1:1", "4:3", "3:4", "3:2", "2:3", "16:9", "9:16", "4:5", "5:4"),
@@ -545,10 +629,13 @@ class CropMathTest {
             "flipV" to false,
         )
         val uncropped = CropMath.uncroppedParams(params)
-        assertEquals(0.0, (uncropped["left"] as Number).toDouble(), eps)
-        assertEquals(0.0, (uncropped["top"] as Number).toDouble(), eps)
-        assertEquals(1.0, (uncropped["right"] as Number).toDouble(), eps)
-        assertEquals(1.0, (uncropped["bottom"] as Number).toDouble(), eps)
+        // Preview keeps the stored rect and marks the layer fullFrame so the
+        // straighten transform stays rect-aware and the output stays full-size.
+        assertEquals(0.1, (uncropped["left"] as Number).toDouble(), eps)
+        assertEquals(0.2, (uncropped["top"] as Number).toDouble(), eps)
+        assertEquals(0.8, (uncropped["right"] as Number).toDouble(), eps)
+        assertEquals(0.9, (uncropped["bottom"] as Number).toDouble(), eps)
+        assertEquals(true, uncropped["fullFrame"])
         assertEquals("16:9", uncropped["aspect"])
         assertEquals(3.0, (uncropped["rotate90"] as Number).toDouble(), eps)
         assertEquals(-4.0, (uncropped["straighten"] as Number).toDouble(), eps)

@@ -175,3 +175,12 @@
 - Phase 4 and Phase 5 device audit are complete
 - If continuing: test remaining 28 tools on-device, test 48 MP export, test PNG/WEBP export, then prepare for soft launch
 - `gemini.md` remains untracked per user choice
+## Crop Straighten + Export GPU + UI Touch Target Fixes (2026-12-31)
+
+- **Crop straighten rect-aware rewrite:** `CropMath.cropTopDownUv` now rotates around the crop rect centre, auto-inscribes to the cropped frame's own aspect ratio, and handles flip XOR angle sign. `uncroppedParams` now sets a `fullFrame` flag instead of zeroing the rect, so the preview keeps the stored rect and stays rect-aware. `StackGeometry` and the crop AGSL shader (`ToolShadersBatchC`) gained `uFullFrame` uniform; full-frame preview keeps base dimensions but still rotates. Added `cropRectAspect` helper. CropOverlay gained a live straighten visual: finer 9×9 grid, horizon line, centre ticks, and an angle pill readout while straightening.
+- **Export GPU cleanup:** `GpuStageRenderer` now closes the `Image` and its hardware buffer safely even on wrap failure; added `closeCurrentThread()` to release pooled GPU surfaces; `ExportPipeline` calls it in its finally block.
+- **CurvesLut:** retired-bitmap generation delay to avoid RenderThread use-after-recycle.
+- **LiveRenderEffect:** aux cache now wraps entries in `CachedAux` (signature + inputs) so old bitmaps drop on replacement; added `release()` for teardown; `EditorScreen` calls it via `DisposableEffect`.
+- **UI touch targets:** `SsDimens.TopIconHit` 34→44 dp; category tabs 32→44 dp; export/theme chips get `heightIn(min=40.dp)` and centred content; save-look dialog buttons get 12 dp vertical padding.
+- **App name:** `softSeed`.
+- Verification: 349 tests, 0 failed; release build BUILD SUCCESSFUL. Not viewed on device.

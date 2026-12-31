@@ -53,7 +53,12 @@ class LiveRenderEffect {
 
     private val programCache = AgslProgramCache()
     private val shaderCache = HashMap<String, RuntimeShader>()
-    private val auxCache = HashMap<String, ToolAuxInputs>()
+    // One cached aux entry per tool (signature + inputs): replacing the entry
+    // drops the old bitmaps so they can be collected instead of growing without
+    // bound while a slider is dragged.
+    private data class CachedAux(val signature: String, val inputs: ToolAuxInputs)
+    private val auxCache = HashMap<String, CachedAux>()
+    private var maskCache: Pair<String, Shader>? = null
     private val curvesCache = CurvesLutCache()
     @Volatile
     private var baseBitmap: Bitmap? = null
@@ -89,6 +94,29 @@ class LiveRenderEffect {
 
     fun setAuxProvider(provider: StackRenderer.AuxProvider) {
         auxProvider = provider
+    }
+
+    /**
+     * Drops every cached shader, aux texture and bitmap reference. Called when
+     * the stage leaves composition (photo switch / editor teardown). Bitmaps are
+     * not recycled here because RenderThread may still be drawing the last frame;
+     * releasing the references lets them be collected once that frame is done.
+     */
+    fun release() {
+        auxCache.clear()
+        maskCache = null
+        curvesCache.clear()
+        shaderCache.clear()
+        programCache.clear()
+        fallbackShader = null
+        baseBitmap = null
+        blurPyramidBase = null
+        try {
+            auxProvider.close()
+        } catch (_: Throwable) {
+            // Best-effort provider cleanup.
+        }
+        auxProvider = StackRenderer.DefaultAuxProvider()
     }
 
     /**
@@ -184,9 +212,15 @@ class LiveRenderEffect {
             }
         }
         val sig = auxSignature(layer, width, height)
-        auxCache[sig]?.let { return it }
-        val aux = buildAux(layer, width, height)
-        auxCache[sig] = aux
+        val cached = auxCache[layer.tool]
+        if (cached != null && cached.signature == sig) return cached.inputs
+        val aux = try {
+            buildAux(layer, width, height)
+        } catch (t: Throwable) {
+            Log.e("LiveRenderEffect", "Live aux build failed for ${layer.tool}", t)
+            ToolAuxInputs()
+        }
+        auxCache[layer.tool] = CachedAux(sig, aux)
         return aux
     }
 
@@ -247,8 +281,15 @@ class LiveRenderEffect {
         if (!mask.hasContent) return
         val nodeW = max(1, width)
         val nodeH = max(1, height)
-        val maskBitmap = MaskRaster.renderBrushMaskBitmap(nodeW, nodeH, mask.strokes)
-        writer.input("uMask", shaderForBitmap(maskBitmap))
+        val sig = "$nodeW x $nodeH|${mask.strokes}|${mask.inverted}|${mask.showOverlay}"
+        val cached = maskCache
+        val shader = if (cached != null && cached.first == sig) {
+            cached.second
+        } else {
+            val maskBitmap = MaskRaster.renderBrushMaskBitmap(nodeW, nodeH, mask.strokes)
+            shaderForBitmap(maskBitmap).also { maskCache = sig to it }
+        }
+        writer.input("uMask", shader)
         writer.vec2("uMaskSize", nodeW.toFloat(), nodeH.toFloat())
         writer.float("uMaskEnabled", 1f)
         writer.float("uMaskInverted", if (mask.inverted) 1f else 0f)

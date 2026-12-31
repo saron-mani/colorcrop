@@ -424,13 +424,17 @@ object CropMath {
         )
     }
 
-    /** Draft params adjusted so a live crop preview shows the full rotated frame. */
+    /**
+     * Draft params adjusted so a live crop preview shows the full rotated frame
+     * while keeping the stored crop rect. The `fullFrame` flag makes the crop
+     * shader map the output over [0,1] and [StackGeometry] ignore the rect spans,
+     * but the straighten transform still uses the stored rect's centre and
+     * aspect, so the preview inside the crop frame equals the applied output
+     * pixel for pixel.
+     */
     fun uncroppedParams(params: Map<String, Any?>): LinkedHashMap<String, Any?> =
         LinkedHashMap(params).apply {
-            put("left", 0.0)
-            put("top", 0.0)
-            put("right", 1.0)
-            put("bottom", 1.0)
+            put("fullFrame", true)
         }
 
     /** Flips a normalized top-down point. */
@@ -448,10 +452,22 @@ object CropMath {
         return out
     }
 
+    /** Physical width/height ratio of the cropped output (post-rotate90, rect applied). */
+    fun cropRectAspect(srcWidth: Int, srcHeight: Int, rotate90: Int, rect: CropRect): Double {
+        val a = frameAspect(srcWidth, srcHeight, rotate90)
+        return a * rect.width / max(1e-9, rect.height)
+    }
+
     /**
      * Maps a top-down normalized output coordinate of the crop pass back to the
-     * top-down normalized source coordinate (matches `crop.frag.glsl`, minus the
-     * GL Y-flip which the GPU layer applies at texture sample time).
+     * top-down normalized source coordinate (matches the crop AGSL shader, minus
+     * the GL Y-flip which the GPU layer applies at texture sample time).
+     *
+     * Straighten rotates around the crop rect centre and auto-inscribes the
+     * crop rect's own aspect ratio, so a cropped frame never shows empty
+     * corners. When [fullFrame] is true the coordinate is mapped over [0,1]
+     * instead of [rect] (active crop preview) while the straighten transform
+     * still uses [rect], matching the applied output inside the frame.
      */
     fun cropTopDownUv(
         output: Point2D,
@@ -462,6 +478,7 @@ object CropMath {
         straightenDeg: Double,
         srcWidth: Int,
         srcHeight: Int,
+        fullFrame: Boolean = false,
     ): Point2D {
         val rot = normalizeRotate90(rotate90)
         var x = output.x
@@ -469,28 +486,32 @@ object CropMath {
         if (flipH) x = 1.0 - x
         if (flipV) y = 1.0 - y
 
+        val outRect = if (fullFrame) CropRect.FULL else rect
         var rotUv = Point2D(
-            x = rect.left + (rect.right - rect.left) * x,
-            y = rect.top + (rect.bottom - rect.top) * y,
+            x = outRect.left + (outRect.right - outRect.left) * x,
+            y = outRect.top + (outRect.bottom - outRect.top) * y,
         )
 
-        val straightenRad = straightenDeg * PI / 180.0
-        if (abs(straightenRad) > 1e-4) {
+        // A single mirror (flipH XOR flipV) reverses the visible rotation
+        // direction, so negate the angle to keep positive = clockwise on screen.
+        val effectiveRad = if (flipH != flipV) -straightenDeg * PI / 180.0 else straightenDeg * PI / 180.0
+        if (abs(effectiveRad) > 1e-4) {
             val rotAspect = if (rot == 1 || rot == 3) {
                 srcHeight.toDouble() / max(1, srcWidth).toDouble()
             } else {
                 srcWidth.toDouble() / max(1, srcHeight).toDouble()
             }
-            var cx = (rotUv.x - 0.5) * rotAspect
-            var cy = rotUv.y - 0.5
-            val c = cos(-straightenRad)
-            val s = sin(-straightenRad)
-            val scale = 1.0 / max(abs(c) + abs(s) / rotAspect, abs(c) + abs(s) * rotAspect)
-            val spunX = (cx * c - cy * s) * scale
-            val spunY = (cx * s + cy * c) * scale
-            cx = spunX / rotAspect
-            cy = spunY
-            rotUv = Point2D(cx + 0.5, cy + 0.5)
+            val rectAspect = (rotAspect * rect.width / max(1e-9, rect.height)).coerceAtLeast(1e-6)
+            val centerX = (rect.left + rect.right) / 2.0
+            val centerY = (rect.top + rect.bottom) / 2.0
+            val relX = (rotUv.x - centerX) * rotAspect
+            val relY = rotUv.y - centerY
+            val c = cos(-effectiveRad)
+            val s = sin(-effectiveRad)
+            val scale = 1.0 / max(abs(c) + abs(s) / rectAspect, abs(c) + abs(s) * rectAspect)
+            val spunX = (relX * c - relY * s) * scale
+            val spunY = (relX * s + relY * c) * scale
+            rotUv = Point2D(spunX / rotAspect + centerX, spunY + centerY)
         }
 
         val srcTopDown = when (rot) {

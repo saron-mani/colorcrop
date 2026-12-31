@@ -89,7 +89,16 @@ class ToolShadersBatchCTest {
         assertHasUniforms(source, commonUniforms + listOf(
             "uniform vec2 uSrcSize;", "uniform vec4 uCropRect;", "uniform int uRotate90;",
             "uniform float uStraighten;", "uniform float uFlipH;", "uniform float uFlipV;",
+            "uniform float uFullFrame;",
         ))
+        // Rect-aware straighten: fullFrame output override, XOR flip angle sign,
+        // rect-centre pivot with the cropped aspect inscribe and an opaque
+        // out-of-frame guard.
+        assertTrue(source.contains("vec4 outRect = uFullFrame > 0.5 ? vec4(0.0, 0.0, 1.0, 1.0) : uCropRect;"))
+        assertTrue(source.contains("float theta = abs(uFlipH - uFlipV) > 0.5 ? -uStraighten : uStraighten;"))
+        assertTrue(source.contains("vec2 rectCenter = (uCropRect.xy + uCropRect.zw) * 0.5;"))
+        assertTrue(source.contains("float rectAspect = rotAspect * rectSpan.x / max(1e-5, rectSpan.y);"))
+        assertTrue(source.contains("edited = vec4(0.0, 0.0, 0.0, 1.0);"))
         assertHasHelpers(source, commonHelpers)
         assertTrue(source.contains("float4 sampleBicubicSrc(float2 uv, float2 texSize)"))
         assertTrue(source.contains("float cubicWeight(float f, int idx)"))
@@ -115,6 +124,16 @@ class ToolShadersBatchCTest {
         assertEquals((Math.PI / 4.0).toFloat(), w.sink.floats["uStraighten"]!!, 1e-5f)
         assertEquals(1f, w.sink.floats["uFlipH"]!!, 1e-6f)
         assertEquals(0f, w.sink.floats["uFlipV"]!!, 1e-6f)
+        assertEquals(0f, w.sink.floats["uFullFrame"]!!, 1e-6f)
+
+        val wFull = ToolShadersBatchCTest.recording()
+        spec("crop").bindUniforms(wFull.sink, mapOf(
+            "left" to 0.2, "top" to 0.1, "right" to 0.8, "bottom" to 0.9,
+            "fullFrame" to true,
+        ), ctx(), 0f)
+        assertEquals(1f, wFull.sink.floats["uFullFrame"]!!, 1e-6f)
+        assertEquals(0.2f, wFull.sink.vec4s["uCropRect"]!![0], 1e-6f)
+        assertEquals(0.8f, wFull.sink.vec4s["uCropRect"]!![2], 1e-6f)
 
         val w2 = ToolShadersBatchCTest.recording()
         spec("crop").bindUniforms(w2.sink, mapOf(), ctx(), 0f)

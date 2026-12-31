@@ -2,6 +2,7 @@ package app.softseed.editor.engine.gpu
 
 import app.softseed.editor.engine.model.EditLayer
 import app.softseed.editor.engine.model.JsonSupport
+import app.softseed.editor.engine.model.bool
 import app.softseed.editor.engine.model.mapList
 import app.softseed.editor.engine.model.num
 import app.softseed.editor.engine.model.str
@@ -36,14 +37,16 @@ object StackGeometry {
                         w = h
                         h = tmp
                     }
-                    val left = p.num("left", 0.0)
-                    val top = p.num("top", 0.0)
-                    val right = p.num("right", 1.0)
-                    val bottom = p.num("bottom", 1.0)
-                    val spanX = max(0.05, right - left)
-                    val spanY = max(0.05, bottom - top)
-                    w = max(1, jsRound(w * spanX))
-                    h = max(1, jsRound(h * spanY))
+                    if (!p.bool("fullFrame", false)) {
+                        val left = p.num("left", 0.0)
+                        val top = p.num("top", 0.0)
+                        val right = p.num("right", 1.0)
+                        val bottom = p.num("bottom", 1.0)
+                        val spanX = max(0.05, right - left)
+                        val spanY = max(0.05, bottom - top)
+                        w = max(1, jsRound(w * spanX))
+                        h = max(1, jsRound(h * spanY))
+                    }
                 }
                 "expand" -> {
                     val p = layer.params

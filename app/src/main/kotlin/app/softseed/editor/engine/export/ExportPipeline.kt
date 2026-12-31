@@ -84,6 +84,9 @@ object ExportPipeline {
         } finally {
             renderer.close()
             provider.close()
+            // Release this worker thread's pooled ImageReader/HardwareRenderer so
+            // IO dispatcher threads do not hold GPU surfaces after the export.
+            GpuStageRenderer.closeCurrentThread()
         }
     }
 

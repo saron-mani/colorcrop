@@ -49,6 +49,7 @@ object ToolShadersBatchC {
         uniform float uStraighten;  // radians
         uniform float uFlipH;       // 0 or 1
         uniform float uFlipV;       // 0 or 1
+        uniform float uFullFrame;   // 1 = map output over [0,1] (active crop preview)
         """
 
         const val EXTRA_FUNCTIONS = """
@@ -87,26 +88,33 @@ object ToolShadersBatchC {
         if (uFlipH > 0.5) topDown.x = 1.0 - topDown.x;
         if (uFlipV > 0.5) topDown.y = 1.0 - topDown.y;
 
+        vec4 outRect = uFullFrame > 0.5 ? vec4(0.0, 0.0, 1.0, 1.0) : uCropRect;
         vec2 rotUv = float2(
-            mix(uCropRect.x, uCropRect.z, topDown.x),
-            mix(uCropRect.y, uCropRect.w, topDown.y)
+            mix(outRect.x, outRect.z, topDown.x),
+            mix(outRect.y, outRect.w, topDown.y)
         );
 
         float rotAspect = (uRotate90 == 1 || uRotate90 == 3)
             ? (uSrcSize.y / max(1.0, uSrcSize.x))
             : (uSrcSize.x / max(1.0, uSrcSize.y));
 
+        // Straighten around the crop rect centre, inscribed to the cropped
+        // frame's own aspect so the crop never shows empty corners. A single
+        // mirror (flipH XOR flipV) reverses the visible rotation direction, so
+        // negate the angle to keep positive = clockwise on screen.
         if (abs(uStraighten) > 1e-4) {
-            vec2 centered = rotUv - 0.5;
-            centered.x *= rotAspect;
-            float c = cos(-uStraighten);
-            float s = sin(-uStraighten);
+            float theta = abs(uFlipH - uFlipV) > 0.5 ? -uStraighten : uStraighten;
+            vec2 rectSpan = uCropRect.zw - uCropRect.xy;
+            vec2 rectCenter = (uCropRect.xy + uCropRect.zw) * 0.5;
+            float rectAspect = rotAspect * rectSpan.x / max(1e-5, rectSpan.y);
+            vec2 rel = float2((rotUv.x - rectCenter.x) * rotAspect, rotUv.y - rectCenter.y);
+            float c = cos(-theta);
+            float s = sin(-theta);
             float absC = abs(c);
             float absS = abs(s);
-            float scale = 1.0 / max(absC + absS / rotAspect, absC + absS * rotAspect);
-            vec2 spun = float2(centered.x * c - centered.y * s, centered.x * s + centered.y * c) * scale;
-            spun.x /= rotAspect;
-            rotUv = spun + 0.5;
+            float scale = 1.0 / max(absC + absS / rectAspect, absC + absS * rectAspect);
+            vec2 spun = float2(rel.x * c - rel.y * s, rel.x * s + rel.y * c) * scale;
+            rotUv = float2(spun.x / rotAspect + rectCenter.x, spun.y + rectCenter.y);
         }
 
         vec2 srcTopDown = rotUv;
@@ -118,7 +126,14 @@ object ToolShadersBatchC {
             srcTopDown = float2(1.0 - rotUv.y, rotUv.x);
         }
 
-        edited = sampleBicubicSrc(srcTopDown, uSize);
+        // Outside the source frame (only reachable outside the crop rect when
+        // the full-frame preview is straightened): render an opaque canvas.
+        if (srcTopDown.x < -0.002 || srcTopDown.x > 1.002 ||
+            srcTopDown.y < -0.002 || srcTopDown.y > 1.002) {
+            edited = vec4(0.0, 0.0, 0.0, 1.0);
+        } else {
+            edited = sampleBicubicSrc(srcTopDown, uSize);
+        }
         """
 
         fun bindUniforms(writer: UniformSink, params: JsonMap, ctx: ToolRenderContext) {
@@ -134,6 +149,7 @@ object ToolShadersBatchC {
             writer.float("uStraighten", GpuParamMath.angleRadians(params, "straighten", 0.0))
             writer.float("uFlipH", if (params.bool("flipH", false)) 1f else 0f)
             writer.float("uFlipV", if (params.bool("flipV", false)) 1f else 0f)
+            writer.float("uFullFrame", if (params.bool("fullFrame", false)) 1f else 0f)
         }
     }
 

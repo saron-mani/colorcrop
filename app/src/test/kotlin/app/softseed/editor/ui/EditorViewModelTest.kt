@@ -983,9 +983,10 @@ class EditorViewModelTest {
     assertTrue(vm.openTool("crop"))
     advanceUntilIdle()
 
-    // Opening Crop renders the full uncropped frame (draft override clamped to [0,1]).
+    // Opening Crop renders the full uncropped frame (fullFrame preview flag).
     val openLayer = env.engine.requests.last().layers.last()
     assertEquals("crop", openLayer.tool)
+    assertTrue(openLayer.params.bool("fullFrame"))
     assertEquals(CropRect.FULL, CropMath.rectFromParams(openLayer.params))
     env.engine.requests.clear()
 
@@ -1009,13 +1010,16 @@ class EditorViewModelTest {
     assertTrue(env.engine.requests.isEmpty())
 
     // Straighten / flip re-render, but the draft crop layer stays at full frame
-    // so the stage never shrinks or double-crops while handles move.
+    // (fullFrame flag) while keeping the stored rect so the straighten transform
+    // stays rect-aware and the preview inside the frame matches the result.
     vm.setCropAspect("16:9")
     advanceUntilIdle()
     vm.updateDraftParam("straighten", 7.5)
     advanceUntilIdle()
     val straightened = env.engine.requests.last().layers.last()
-    assertEquals(CropRect.FULL, CropMath.rectFromParams(straightened.params))
+    assertTrue(straightened.params.bool("fullFrame"))
+    assertEquals(CropMath.rectForAspect(sourceW, sourceH, 0, "16:9"), CropMath.rectFromParams(straightened.params))
+    assertEquals(SizeI(sourceW, sourceH), StackGeometry.computeOutputDimensions(sourceW, sourceH, listOf(straightened)))
     assertEquals(7.5, straightened.params.num("straighten"), 0.0)
     assertEquals("16:9", straightened.params.str("aspect"))
   }
@@ -1043,7 +1047,8 @@ class EditorViewModelTest {
     assertEquals(CropMath.rotateRect90Cw(before), rotatedRect)
     assertEquals(CropMath.rectForAspect(4000, 3000, 1, "4:3"), rotatedRect)
     val rotateRequestLayer = env.engine.requests.last().layers.last()
-    assertEquals(CropRect.FULL, CropMath.rectFromParams(rotateRequestLayer.params))
+    assertTrue(rotateRequestLayer.params.bool("fullFrame"))
+    assertEquals(rotatedRect, CropMath.rectFromParams(rotateRequestLayer.params))
     assertEquals(1.0, rotateRequestLayer.params.num("rotate90"), 0.0)
 
     // Full cycle returns to the original rotation, rect and aspect label.
@@ -1065,7 +1070,8 @@ class EditorViewModelTest {
     assertFalse(flipHParams.bool("flipV"))
     assertEquals(before, CropMath.rectFromParams(flipHParams))
     val flipRequestLayer = env.engine.requests.last().layers.last()
-    assertEquals(CropRect.FULL, CropMath.rectFromParams(flipRequestLayer.params))
+    assertTrue(flipRequestLayer.params.bool("fullFrame"))
+    assertEquals(before, CropMath.rectFromParams(flipRequestLayer.params))
     assertTrue(flipRequestLayer.params.bool("flipH"))
     val displayed = CropMath.mirrorRect(CropMath.rectFromParams(flipHParams), true, false)
     assertEquals(1.0 - displayed.right, CropMath.rectFromParams(flipHParams).left, 1e-9)
@@ -1252,9 +1258,12 @@ class EditorViewModelTest {
       assertEquals("crop", reopened.tool)
       assertEquals(editedRect, CropMath.rectFromParams(reopened.params))
       val reopenedPreview = env.engine.requests.last().layers.single()
-      assertEquals(CropRect.FULL, CropMath.rectFromParams(reopenedPreview.params))
+      assertTrue(reopenedPreview.params.bool("fullFrame"))
+      assertEquals(editedRect, CropMath.rectFromParams(reopenedPreview.params))
       assertEquals(1.0, reopenedPreview.params.num("rotate90"), 0.0)
       assertTrue(reopenedPreview.params.bool("flipH"))
+      // The committed layer itself never carries the preview-only flag.
+      assertFalse(committed.params.bool("fullFrame"))
 
       // Cancel discards draft changes and restores the committed crop preview.
       vm.updateCropRect(CropRect(0.0, 0.0, 1.0, 1.0))
@@ -1291,12 +1300,18 @@ class EditorViewModelTest {
     // (w = 1) and trims equal bands from the top and bottom (h = 0.75).
     assertEquals(CropRect(0.0, 0.125, 1.0, 0.875), secondRect)
 
-    // The live preview stack keeps the committed first crop + uncropped draft.
+    // A transform change re-renders the live preview stack: committed first
+    // crop + full-frame draft (fullFrame flag) that keeps the second crop rect.
+    vm.updateDraftParam("straighten", 2.0)
+    advanceUntilIdle()
     val request = env.engine.requests.last()
     assertEquals(2, request.layers.size)
     assertEquals("crop", request.layers[0].tool)
     assertEquals(CropMath.rectForAspect(4000, 3000, 0, "3:4"), CropMath.rectFromParams(request.layers[0].params))
-    assertEquals(CropRect.FULL, CropMath.rectFromParams(request.layers[1].params))
+    assertTrue(request.layers[1].params.bool("fullFrame"))
+    assertEquals(secondRect, CropMath.rectFromParams(request.layers[1].params))
+    assertEquals(2.0, request.layers[1].params.num("straighten"), 0.0)
+    assertFalse(request.layers[0].params.bool("fullFrame"))
   }
 
   // ------------------------------------------------------------------

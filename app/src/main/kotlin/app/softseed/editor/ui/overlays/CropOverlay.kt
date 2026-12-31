@@ -13,19 +13,27 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
+import android.graphics.Paint
+import android.graphics.Typeface
 import androidx.compose.ui.input.pointer.pointerInput
 import app.softseed.editor.engine.math.CropHandle
 import app.softseed.editor.engine.math.CropMath
 import app.softseed.editor.engine.math.CropRect
 import app.softseed.editor.engine.model.JsonMap
 import app.softseed.editor.engine.model.bool
+import app.softseed.editor.engine.model.num
 import app.softseed.editor.engine.model.str
+import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.round
 
 /**
  * Interactive crop overlay drawn over the live (uncropped) preview.
@@ -52,6 +60,8 @@ fun CropOverlay(
   density: Float,
   onRectChange: (CropRect) -> Unit,
   modifier: Modifier = Modifier,
+  straightenDeg: Double = params.num("straighten", 0.0),
+  straightenActive: Boolean = false,
 ) {
   val paramsRect = CropMath.rectFromParams(params)
   val latestParams = rememberUpdatedState(params)
@@ -73,6 +83,13 @@ fun CropOverlay(
   val halfHitPx = CropMath.HANDLE_HIT_DP * 0.5f * d
 
   val ssAccent = SsTheme.accent
+  val anglePaint = remember(d) {
+    Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      textAlign = Paint.Align.CENTER
+      textSize = 13f * d
+      typeface = Typeface.DEFAULT_BOLD
+    }
+  }
   Canvas(
     modifier = modifier.pointerInput(widthPx, heightPx, d, inputWidth, inputHeight) {
       if (widthPx <= 0f || heightPx <= 0f) return@pointerInput
@@ -162,13 +179,41 @@ fun CropOverlay(
     if (r < size.width) drawRect(scrim, Offset(r, t), Size(size.width - r, h))
 
     // Rule-of-thirds grid (always visible).
-    val gridColor = Color.White.copy(alpha = 0.35f)
+    val straightening = abs(straightenDeg) >= 0.05
+    val fineGrid = straightening || straightenActive
+    val gridColor = Color.White.copy(alpha = if (straightenActive) 0.6f else 0.35f)
     val gridStroke = GRID_DP * d
     for (i in 1..2) {
       val fx = l + w * i / 3f
       drawLine(gridColor, Offset(fx, t), Offset(fx, b), strokeWidth = gridStroke)
       val fy = t + h * i / 3f
       drawLine(gridColor, Offset(l, fy), Offset(r, fy), strokeWidth = gridStroke)
+    }
+
+    // While straightening: a finer 9x9 alignment grid plus a horizon line
+    // through the frame centre so a tilted horizon is easy to line up.
+    if (fineGrid) {
+      val fineColor = Color.White.copy(alpha = if (straightenActive) 0.4f else 0.22f)
+      for (i in 1..8) {
+        if (i % 3 == 0) continue
+        val fx = l + w * i / 9f
+        drawLine(fineColor, Offset(fx, t), Offset(fx, b), strokeWidth = 0.75f * d)
+        val fy = t + h * i / 9f
+        drawLine(fineColor, Offset(l, fy), Offset(r, fy), strokeWidth = 0.75f * d)
+      }
+      val horizonColor = (if (straightenActive) ssAccent else Color.White)
+        .copy(alpha = if (straightenActive) 0.95f else 0.7f)
+      val horizonY = t + h / 2f
+      drawLine(
+        horizonColor,
+        Offset(l, horizonY),
+        Offset(r, horizonY),
+        strokeWidth = (if (straightenActive) 1.6f else 1.2f) * d,
+      )
+      // Small centre tick marks on the horizon line.
+      val tick = 7f * d
+      val cx = l + w / 2f
+      drawLine(horizonColor, Offset(cx, horizonY - tick), Offset(cx, horizonY + tick), strokeWidth = 1.4f * d)
     }
 
     // 2 dp white frame border.
@@ -204,6 +249,32 @@ fun CropOverlay(
     bracket(if (active == CropHandle.BOTTOM_LEFT) ssAccent else white, l, b, 1f, -1f)
     bracket(if (active == CropHandle.BOTTOM_RIGHT) ssAccent else white, r, b, -1f, -1f)
 
+    // Live straighten angle pill (e.g. +3.5°) while straighten is non-zero or
+    // being dragged, positioned just inside the top of the frame.
+    if (fineGrid) {
+      val label = formatStraightenAngle(straightenDeg)
+      anglePaint.textSize = 13f * d
+      val textWidth = anglePaint.measureText(label)
+      val pillPad = 10f * d
+      val pillHeight = 26f * d
+      val pillWidth = textWidth + pillPad * 2f
+      val pillLeft = (l + w / 2f - pillWidth / 2f).coerceIn(4f * d, (size.width - pillWidth - 4f * d).coerceAtLeast(4f * d))
+      val pillTop = (t + 10f * d).coerceAtMost((b - pillHeight - 4f * d).coerceAtLeast(4f * d))
+      drawRoundRect(
+        color = Color(0xCC000000),
+        topLeft = Offset(pillLeft, pillTop),
+        size = Size(pillWidth, pillHeight),
+        cornerRadius = CornerRadius(pillHeight / 2f),
+      )
+      anglePaint.color = ssAccent.toArgb()
+      drawContext.canvas.nativeCanvas.drawText(
+        label,
+        pillLeft + pillWidth / 2f,
+        pillTop + pillHeight / 2f + anglePaint.textSize * 0.36f,
+        anglePaint,
+      )
+    }
+
     // Edge handle highlight (midpoint of each side) while dragging near it.
     val edgeHalf = EDGE_HANDLE_DP * 0.5f * d
     when (active) {
@@ -226,6 +297,14 @@ fun CropOverlay(
       else -> Unit
     }
   }
+}
+
+/** Formats a straighten angle as a signed, one-decimal readout: "+3.5°", "0°". */
+internal fun formatStraightenAngle(deg: Double): String {
+  val rounded = round(deg * 10.0) / 10.0
+  if (abs(rounded) < 0.05) return "0°"
+  val sign = if (rounded > 0) "+" else "−"
+  return sign + String.format(Locale.US, "%.1f°", abs(rounded))
 }
 
 private fun rectsNear(a: CropRect, b: CropRect): Boolean =

@@ -124,15 +124,20 @@ object GpuStageRenderer {
 
         val image = pool.reader.acquireNextImage()
             ?: throw IOException("GPU export produced no image")
-        val buffer = image.hardwareBuffer
-            ?: throw IOException("GPU export image has no hardware buffer")
-        val wrapped: Bitmap? = try {
-            Bitmap.wrapHardwareBuffer(buffer, ColorSpace.get(ColorSpace.Named.SRGB))
+        // Always close the Image (and its hardware buffer) even when wrapping fails
+        // or throws, otherwise the reader runs out of pending images and stalls.
+        val wrapped: Bitmap = try {
+            val buffer = image.hardwareBuffer
+                ?: throw IOException("GPU export image has no hardware buffer")
+            try {
+                Bitmap.wrapHardwareBuffer(buffer, ColorSpace.get(ColorSpace.Named.SRGB))
+                    ?: throw IOException("Unable to wrap GPU export buffer as a bitmap")
+            } finally {
+                buffer.close()
+            }
         } finally {
-            buffer.close()
+            image.close()
         }
-        image.close()
-        if (wrapped == null) throw IOException("Unable to wrap GPU export buffer as a bitmap")
         return wrapped
     }
 
@@ -159,6 +164,19 @@ object GpuStageRenderer {
         poolThreadLocal.set(pool)
         poolRegistry[Thread.currentThread()] = pool
         return pool
+    }
+
+    /**
+     * Disposes the calling thread's pooled reader/renderer/node and removes it
+     * from the registry. Call at the end of a short-lived job (export) so worker
+     * threads do not keep GPU surfaces alive after they finish.
+     */
+    fun closeCurrentThread() {
+        val thread = Thread.currentThread()
+        val pool = poolThreadLocal.get() ?: poolRegistry.remove(thread)
+        poolThreadLocal.remove()
+        poolRegistry.remove(thread)
+        pool?.dispose()
     }
 
     /** Releases every pooled reader/renderer/node. Safe to call more than once. */
