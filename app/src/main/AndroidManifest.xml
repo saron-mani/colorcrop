@@ -9,7 +9,7 @@
         android:supportsRtl="true"
         android:resizeableActivity="true"
         android:windowSoftInputMode="adjustResize"
-        android:theme="@style/Theme.Softseed">
+        android:theme="@style/Theme.ColorCrop">
         <activity
             android:name=".MainActivity"
             android:exported="true"

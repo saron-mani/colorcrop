@@ -4,10 +4,10 @@ plugins {
 }
 
 android {
-  namespace = "app.softseed.editor"
+  namespace = "app.colorcrop.editor"
   compileSdk = 36
   defaultConfig {
-    applicationId = "app.softseed.editor"
+    applicationId = "app.colorcrop.editor"
     minSdk = 33
     targetSdk = 36
     versionCode = 1

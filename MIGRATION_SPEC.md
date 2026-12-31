@@ -1,6 +1,6 @@
-# MIGRATION_SPEC — Softseed (Expo/React Native) → native Kotlin + Compose
+# MIGRATION_SPEC — colorCrop (native Kotlin + Compose)
 
-Audit of the **existing** app, taken 2026-12-18. Source read end-to-end:
+Audit of the **reference** app, taken 2026-12-18. Source read end-to-end:
 
 | Source | What it contributes |
 |---|---|
@@ -20,18 +20,18 @@ Nothing in `softseed/` is modified by this migration. This document lives in the
 
 | Item | Value |
 |---|---|
-| Display name | **Softseed** |
-| Proposed package / applicationId / namespace | `app.softseed.editor` (matches `legacy-rn/app.json` `android.package` and `ios.bundleIdentifier`) |
-| New project folder | `..\SoftseedKotlin` (sibling of `softseed`, i.e. `C:\Users\saron\Documents\Code\antigravity\SoftseedKotlin`) |
+| Display name | **colorCrop** |
+| Package / applicationId / namespace | `app.colorcrop.editor` |
+| New project folder | `C:\Users\saron\Documents\Code\android\colorCrop` |
 | compileSdk / targetSdk | 36 / 36 |
 | minSdk | 33 (AGSL `RuntimeShader` + `HardwareRenderer` offscreen export) |
 | Language / UI | Kotlin only, Jetpack Compose + Material 3 |
 | Orientation | portrait (as `app.json`) |
 | Theme | dark only (`userInterfaceStyle: "dark"`, `backgroundColor: "#000000"`); status bar light-on-dark |
-| Icon | procedural "soft seed" glyph, amber `#F5B800` on black (must not reuse any third-party asset) |
+| Icon | original geometric crop-frame brackets + prism accent, amber `#F5B800` on `#0D0D0D` (no third-party asset) |
 | Privacy | fully on-device; no analytics, no network, no INTERNET permission |
 
-If the OPPO test device still has the Expo build installed, the same applicationId will replace it — that is intended. Fallback id if both must coexist: `app.softseed.native`.
+The new `app.colorcrop.editor` applicationId is clean and independent of any earlier install.
 
 ---
 
@@ -226,7 +226,7 @@ Normalisation used by the renderer: almost every uniform is `value / 100`; excep
 | `hdrScape` | HDR Scape | strength 0…100/1/45 · brightness −100…100/1/0 · saturation −100…100/1/20 | style 0 (0=Nature,1=People,2=Fine,3=Strong) |
 | `doubleExposure` | Double Exposure | opacity 0…100/1/55 · scale 25…300/1/100 · rotation −180…180/1/0 | secondImageDataUrl null, blendMode `"screen"` (normal/lighten/darken/add/subtract/overlay/screen), tx 0, ty 0 |
 | `frames` | Frames | width 0…100/1/35 · roundness 0…100/1/0 | style 0 (0=Clean,1=DoubleLine,2=Rounded,3=Polaroid,4=Film,5=Rough), color `#f5f4f0` |
-| `text` | Text | opacity 0…100/1/95 · scale 20…300/1/100 · rotation −180…180/1/0 | text `"Softseed"`, font `"Inter"`, style 0, color `#ffffff`, x 0.5, y 0.5 |
+| `text` | Text | opacity 0…100/1/95 · scale 20…300/1/100 · rotation −180…180/1/0 | text `"colorCrop"`, font `"Inter"`, style 0, color `#ffffff`, x 0.5, y 0.5 |
 | `retrolux` | Retrolux | brightness −100…100/1/0 · saturation −100…100/1/−10 · contrast −100…100/1/15 · lightLeaks 0…100/1/45 · scratches 0…100/1/30 · grain 0…100/1/25 | style 0 (0…7) |
 | `drama` | Drama | strength 0…100/1/60 · saturation −100…100/1/−20 | style 0 (0…5) |
 | `noir` | Noir | brightness −100…100/1/0 · wash 0…100/1/25 · grain 0…100/1/30 · strength 0…100/1/75 | style 0 (0…5) |
@@ -531,14 +531,14 @@ EditLayer  = { id: string, tool: ToolId, params: Record<string, unknown>, mask?:
 LayerMask  = { type: 'brush'|'none', strokes?: BrushStroke[], inverted?: boolean, showOverlay?: boolean }
 BrushStroke= { points: {x,y}[], size, flow, hardness, eraser }
 HistoryState = { past: EditLayer[][], present: EditLayer[], future: EditLayer[][] }
-SerializedStack = { app: 'softseed', version: 1, layers: EditLayer[] }
+SerializedStack = { app: 'colorcrop', version: 1, layers: EditLayer[] }   // legacy 'softseed' accepted on paste
 ```
 - `pushLayers`: `past = [...past.slice(-49), clone(present)]`, `present = clone(next)`, `future = []` → **history cap 50**.
 - `undo`/`redo` swap clones; both clear `activeTool`.
 - `addOrUpdateLayer(layers, layer, replaceIndex)` — replace in place when re-editing an existing layer (keeps the layer's position and id), else append.
 - `toggleLayer`/`deleteLayer` push a new history entry.
 - `serializeStack` **drops** `secondImageDataUrl`, `faceMaskDataUrl`, `facePose`, `patchDataUrl`, `smartFillDataUrl` (photo-specific rasters never travel with a copied stack).
-- `deserializeStack` validates `app === 'softseed' && version === 1 && Array.isArray(layers)`, regenerates ids, defaults `enabled` to true.
+- `deserializeStack` validates `app === 'colorcrop'` (legacy `'softseed'` also accepted) `&& version === 1 && Array.isArray(layers)`, regenerates ids, defaults `enabled` to true.
 - Compare: press-and-hold eye → render with an empty layer list (original). Split compare → `splitCompareX = 0.5`, the dither pass shows the original left of the split (the Expo UI has **no draggable divider**).
 - Draft preview: while a tool is open, the draft layer is appended (or replaces the edited index) in a memoised `effectiveLayers`; the store is only mutated on Apply (except that live scrubbing writes the value on release).
 - `snapWithMagnet(raw, min, max, step, default, 0.035)`: clamp → if `default` is strictly interior and `|raw-default| <= max(step*1.2, span*0.035)` → return default; else round to step, clamp, `toFixed(3)`.
@@ -558,11 +558,11 @@ SerializedStack = { app: 'softseed', version: 1, layers: EditLayer[] }
 
 Expo behaviour (`handleExport`):
 1. Re-render current stack (no split), `GLView.takeSnapshotAsync(gl, {format, compress})` → **snapshot of the on-screen canvas** (i.e. preview resolution, at most the fitted view size), not full resolution.
-2. `mode = share` → `Share.share({url, message: "Edited with Softseed (<name>)"})`.
+2. `mode = share` → `Share.share({url, message: "Edited with colorCrop (<name>)"})`.
 3. Otherwise request media-library permission → `saveToLibraryAsync` (Save) or `createAssetAsync` (Save a copy); alerts "Photo saved to your library." / "Saved a copy to your library.".
 4. Formats: `JPEG` (default), `PNG`, `WEBP`. Quality chips `80 / 92 / 100` (hidden for PNG, which is always lossless). Default 92.
 
-Kotlin plan (deliberate improvement, no feature loss): full-resolution offscreen render from the source URI (`HardwareRenderer` + `RenderNode` + `ImageReader`), EXIF orientation preserved where sensible, write via `MediaStore` into `Pictures/Softseed`, plus a share intent. Keep the same three actions, formats, quality chips and defaults.
+Kotlin plan (deliberate improvement, no feature loss): full-resolution offscreen render from the source URI (`HardwareRenderer` + `RenderNode` + `ImageReader`), EXIF orientation preserved where sensible, write via `MediaStore` into `Pictures/colorCrop`, plus a share intent. Keep the same three actions, formats, quality chips and defaults.
 
 ---
 
@@ -613,7 +613,7 @@ These are real, verified by reading `NativePipeline.applyLayer` and the UI. They
 | 6 | No per-layer brush mask UI (`layerMask: true` in spec but no mask editor) | no mask code in `legacy-rn` | Provide the brush tool's own mask (as web does); per-layer masks are optional follow-up |
 | 7 | Export is preview-resolution (`takeSnapshotAsync` of the on-screen GLView) | `handleExport` | Full-resolution offscreen export (documented improvement) |
 | 8 | Split compare cannot be dragged | `splitCompareX` is only set to 0.5/`null` | Keep the toggle, add a draggable divider (superset) |
-| 9 | No EXIF write-back, no album selection | `MediaLibrary.saveToLibraryAsync` | Preserve EXIF orientation on export; save to `Pictures/Softseed` |
+| 9 | No EXIF write-back, no album selection | `MediaLibrary.saveToLibraryAsync` | Preserve EXIF orientation on export; save to `Pictures/colorCrop` |
 | 10 | No haptics | — | Add light haptic ticks on snap-to-default (optional, off by default if unsupported) |
 
 Everything else in §2–§11 is parity and must be reproduced exactly.
@@ -624,8 +624,8 @@ Everything else in §2–§11 is parity and must be reproduced exactly.
 
 1. All 33 tools render with the maths in §6 (no passthrough tools), all dial parameters from §4 present with the same ranges/defaults/units, all hidden params reachable.
 2. Same palette, type scale, spacing and layout as §3; the same single-screen state machine as §2; same sheets.
-3. Same undo/redo semantics (cap 50, layer-level snapshots), press-and-hold compare, split compare, copy/paste stack JSON (`app:"softseed", version:1`), custom looks.
-4. Photo Picker import with no storage permission; full-res export to `Pictures/Softseed` in JPEG/PNG/WebP at 80/92/100.
+3. Same undo/redo semantics (cap 50, layer-level snapshots), press-and-hold compare, split compare, copy/paste stack JSON (`app:"colorcrop", version:1`, legacy `"softseed"` accepted on paste), custom looks.
+4. Photo Picker import with no storage permission; full-res export to `Pictures/colorCrop` in JPEG/PNG/WebP at 80/92/100.
 5. 60 fps scrubbing on the OPPO A74 5G: proxy-resolution preview, cached prefix, uniform-only updates, zero per-frame allocations.
 6. No crash for images above the GPU max texture size (cap + tile), no OOM on 48 MP sources.
 7. Debug + release build, unit tests for `EditState`/history/clamping, on-device smoke test.

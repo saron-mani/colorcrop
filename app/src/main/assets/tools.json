@@ -1,7 +1,7 @@
 {
-  "$schema": "softseed-tools-v1",
+  "$schema": "colorcrop-tools-v1",
   "version": 1,
-  "app": "softseed",
+  "app": "colorcrop",
   "notes": "Generated from web/src/tools/registry.ts by scripts/gen-spec.ts. Shared by /web and /android. Edit there, regenerate here; never hand-edit this file except via the generator.",
   "tools": [
     {
@@ -1814,7 +1814,7 @@
         }
       ],
       "defaultParams": {
-        "text": "Softseed",
+        "text": "colorCrop",
         "font": "Inter",
         "style": 0,
         "color": "#ffffff",

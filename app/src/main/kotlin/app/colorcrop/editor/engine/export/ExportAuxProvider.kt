@@ -1,0 +1,127 @@
+package app.colorcrop.editor.engine.export
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.BitmapShader
+import android.graphics.Shader
+import android.net.Uri
+import android.util.Base64
+import app.colorcrop.editor.engine.gpu.AuxTexture
+import app.colorcrop.editor.engine.gpu.StackRenderer
+import app.colorcrop.editor.engine.model.JsonMap
+import app.colorcrop.editor.engine.model.str
+import java.io.InputStream
+
+/**
+ * Runtime [StackRenderer.AuxProvider] for export.
+ *
+ * Decodes the Double Exposure second image from its stack param
+ * (`secondImageDataUrl`): a base64 `data:` URL written by the photo picker,
+ * a bundled asset reference (`/samples/sky.jpg`), or a `content://` URI.
+ * Decoded bitmaps are cached across tiles and released in [close].
+ */
+class ExportAuxProvider(context: Context) : StackRenderer.AuxProvider {
+
+    private val appContext = context.applicationContext
+    private val cache = LinkedHashMap<String, Cached>()
+
+    private class Cached(
+        val bitmap: Bitmap,
+        val shader: BitmapShader,
+        val texture: AuxTexture,
+    )
+
+    override fun secondImage(params: JsonMap): AuxTexture? {
+        val url = params.str("secondImageDataUrl", "").trim()
+        if (url.isEmpty()) return null
+        cache[url]?.let { return it.texture }
+        val bitmap = decodeSecondImage(url) ?: return null
+        val shader = BitmapShader(bitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+        val texture = AuxTexture(shader, bitmap.width, bitmap.height)
+        cache[url] = Cached(bitmap, shader, texture)
+        return texture
+    }
+
+    private fun decodeSecondImage(url: String): Bitmap? {
+        return try {
+            when {
+                url.startsWith("data:", ignoreCase = true) -> decodeDataUrl(url)
+                url.startsWith("content://", ignoreCase = true) -> {
+                    appContext.contentResolver.openInputStream(Uri.parse(url))?.use { decodeStream(it) }
+                }
+                url.startsWith("file:///android_asset/", ignoreCase = true) -> {
+                    decodeAsset(url.substringAfter("file:///android_asset/"))
+                }
+                url.startsWith("/") || url.startsWith("samples/") -> {
+                    decodeAsset(url.removePrefix("/"))
+                }
+                else -> decodeDataUrl(url)
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun decodeDataUrl(url: String): Bitmap? {
+        val comma = url.indexOf(',')
+        if (comma < 0) return null
+        val header = url.substring(0, comma)
+        val payload = url.substring(comma + 1)
+        val bytes = if (header.contains(";base64", ignoreCase = true)) {
+            Base64.decode(payload, Base64.DEFAULT)
+        } else {
+            percentDecode(payload)
+        }
+        if (bytes.isEmpty()) return null
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            ?.let { makeSoftware(it) }
+    }
+
+    /** Decodes percent-encoded data-URL bytes (binary-safe; `+` stays literal). */
+    private fun percentDecode(payload: String): ByteArray {
+        val out = java.io.ByteArrayOutputStream(payload.length)
+        var i = 0
+        while (i < payload.length) {
+            val c = payload[i]
+            if (c == '%' && i + 2 < payload.length) {
+                val hi = Character.digit(payload[i + 1], 16)
+                val lo = Character.digit(payload[i + 2], 16)
+                if (hi >= 0 && lo >= 0) {
+                    out.write((hi shl 4) or lo)
+                    i += 3
+                    continue
+                }
+            }
+            out.write(c.toString().toByteArray(Charsets.UTF_8))
+            i++
+        }
+        return out.toByteArray()
+    }
+
+    private fun decodeAsset(path: String): Bitmap? {
+        if (path.isEmpty()) return null
+        return appContext.assets.open(path).use { decodeStream(it) }
+    }
+
+    private fun decodeStream(input: InputStream): Bitmap? {
+        val bytes = input.readBytes()
+        if (bytes.isEmpty()) return null
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            ?.let { makeSoftware(it) }
+    }
+
+    private fun makeSoftware(bitmap: Bitmap): Bitmap {
+        if (bitmap.config != Bitmap.Config.HARDWARE) return bitmap
+        val copy = bitmap.copy(Bitmap.Config.ARGB_8888, false) ?: return bitmap
+        bitmap.recycle()
+        return copy
+    }
+
+    override fun close() {
+        for (cached in cache.values) {
+            if (!cached.bitmap.isRecycled) cached.bitmap.recycle()
+        }
+        cache.clear()
+    }
+}

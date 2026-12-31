@@ -1,8 +1,8 @@
-# AGENTS.md — SoftseedKotlin
+# AGENTS.md — colorCrop
 
-Native Kotlin port of the Softseed photo editor (source of truth: `../softseed/MIGRATION_SPEC.md`,
-canonical maths: `../softseed/shared/shaders/*.glsl`, canonical params: `app/src/main/assets/tools.json`
-vendored from `../softseed/shared/spec/tools.json`).
+Native Kotlin port of the colorCrop photo editor (source of truth: `../../antigravity/softseed/MIGRATION_SPEC.md`,
+canonical maths: `../../antigravity/softseed/shared/shaders/*.glsl`, canonical params: `app/src/main/assets/tools.json`
+vendored from `../../antigravity/softseed/shared/spec/tools.json`).
 
 Read `MIGRATION_SPEC.md` first, then `PROGRESS.md` (last handoff state + 33-tool matrix).
 
@@ -14,15 +14,15 @@ Read `MIGRATION_SPEC.md` first, then `PROGRESS.md` (last handoff state + 33-tool
 - Keep the Gradle heap at **`-Xmx2048m`** (8 GB machine). Never raise it above 2 GB.
   Global limits live in `%USERPROFILE%\.gradle\gradle.properties`; do not override them above that.
 - If the scaffold uses **AGP 9.x**, Kotlin is built in — do **not** apply `org.jetbrains.kotlin.android`.
-- The Expo app in `../softseed` is **read-only reference**. Never edit, move or delete anything there.
-  Verify `git -C ../softseed status` stays clean.
-- Never reuse the names "Snapseed"/"Google" or their assets. The app is **Softseed**.
+- The Expo app in `../../antigravity/softseed` is **read-only reference**. Never edit, move or delete anything there.
+  Verify `git -C ../../antigravity/softseed status` stays clean.
+- Never reuse the names "Snapseed"/"Google" or their assets. The app is **colorCrop** (`app.colorcrop.editor`).
 - Zero dead sliders / zero silent passthroughs: every control must visibly change preview and export pixels.
 - Zero storage or `INTERNET` permissions: import via `PickVisualMedia`, export via `MediaStore`.
 
 ## Build / test / run
 
-Run from `C:\Users\saron\Documents\Code\antigravity\SoftseedKotlin`. **Never pipe build output**
+Run from `C:\Users\saron\Documents\Code\android\colorCrop`. **Never pipe build output**
 (e.g. no `| Select-Object -Last`): Gradle inherits the pipe handle and the shell hangs forever.
 Run commands unpiped in the foreground.
 
@@ -32,7 +32,7 @@ Run commands unpiped in the foreground.
 .\gradlew.bat :app:assembleRelease --console=plain      # or: android build :app@release
 ```
 
-`:\app` targets are required because the root project `Softseed` has no application plugin
+`:\app` targets are required because the root project `colorCrop` has no application plugin
 (a bare `android build` fails looking for `:assembleDebug` on root).
 
 ## Device (OPPO A74 5G, Android 13 / API 33, wireless ADB)
@@ -41,9 +41,9 @@ Serial is usually `adb-ba010f09-tqBr2c._adb-tls-connect._tcp` — confirm with `
 `android run :app` has returned silently on the mDNS device before; use adb directly:
 
 ```powershell
-adb -s <serial> uninstall app.softseed.editor          # only if signature conflict with old Expo build
+adb -s <serial> uninstall app.colorcrop.editor          # only if signature conflict with an old install
 adb -s <serial> install -r app\build\outputs\apk\release\app-release.apk
-adb -s <serial> shell monkey -p app.softseed.editor -c android.intent.category.LAUNCHER 1
+adb -s <serial> shell monkey -p app.colorcrop.editor -c android.intent.category.LAUNCHER 1
 adb -s <serial> logcat -d -s AndroidRuntime:E
 android layout --pretty
 android screen capture --annotate --output=ui_check.png   # delete the PNG afterwards

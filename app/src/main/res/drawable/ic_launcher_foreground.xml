@@ -3,23 +3,43 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Softseed mark: amber seed/leaf on black (procedural, no third-party asset). -->
+    <!-- colorCrop mark: interlocking crop-frame brackets + prism accent (original geometric art). -->
+    <path
+        android:strokeColor="#F5B800"
+        android:strokeWidth="6.5"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:fillColor="#00000000"
+        android:pathData="M27,43 V27 H43" />
+    <path
+        android:strokeColor="#F5B800"
+        android:strokeWidth="6.5"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:fillColor="#00000000"
+        android:pathData="M65,27 H81 V43" />
+    <path
+        android:strokeColor="#F5B800"
+        android:strokeWidth="6.5"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:fillColor="#00000000"
+        android:pathData="M27,65 V81 H43" />
+    <path
+        android:strokeColor="#F5B800"
+        android:strokeWidth="6.5"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:fillColor="#00000000"
+        android:pathData="M65,81 H81 V65" />
+    <!-- Subtle three-facet prism: teal / amber / violet. -->
+    <path
+        android:fillColor="#45D6C6"
+        android:pathData="M54,42 L41,62 H49 Z" />
     <path
         android:fillColor="#F5B800"
-        android:pathData="M54,29 C68,39 71,58 54,77 C37,58 40,39 54,29 Z" />
+        android:pathData="M54,42 L49,62 H59 Z" />
     <path
-        android:strokeColor="#000000"
-        android:strokeWidth="2.6"
-        android:strokeLineCap="round"
-        android:pathData="M54,37 C53,49 53,61 54,71" />
-    <path
-        android:strokeColor="#000000"
-        android:strokeWidth="2.2"
-        android:strokeLineCap="round"
-        android:pathData="M53.5,50 C50,48 48,46 47.5,43.5" />
-    <path
-        android:strokeColor="#000000"
-        android:strokeWidth="2.2"
-        android:strokeLineCap="round"
-        android:pathData="M54.5,57 C58,55 60.5,52.5 61,50" />
+        android:fillColor="#8F7CFF"
+        android:pathData="M54,42 L59,62 H67 Z" />
 </vector>
