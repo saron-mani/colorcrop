@@ -427,7 +427,10 @@ class EditorViewModel(
   // ------------------------------------------------------------------
 
   /** Opens a picked video URI; loads metadata via [VideoMediaLoader]. */
-  fun openVideo(uri: Uri) {
+  fun openVideo(uri: Uri) = openVideoString(uri.toString())
+
+  /** String-URI entry point for [openVideo] (also JVM-test friendly). */
+  internal fun openVideoString(uri: String) {
     val loader = videoMediaLoader
     if (loader == null) {
       showVideoError("Video import is unavailable")
@@ -437,7 +440,7 @@ class EditorViewModel(
     val generation = ++loadGeneration
     viewModelScope.launch {
       val info = try {
-        withContext(ioDispatcher) { loader.load(uri.toString()) }
+        withContext(ioDispatcher) { loader.load(uri) }
       } catch (c: CancellationException) {
         throw c
       } catch (t: Throwable) {

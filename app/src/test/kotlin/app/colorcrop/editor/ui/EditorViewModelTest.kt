@@ -30,6 +30,9 @@ import app.colorcrop.editor.engine.model.intOr
 import app.colorcrop.editor.engine.model.num
 import app.colorcrop.editor.engine.model.selectivePoints
 import app.colorcrop.editor.engine.model.str
+import app.colorcrop.editor.engine.video.VideoMediaInfo
+import app.colorcrop.editor.engine.video.VideoMediaLoader
+import app.colorcrop.editor.engine.video.VideoSnapshotHolder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -142,11 +145,25 @@ class EditorViewModelTest {
     }
   }
 
+  private class FakeVideoLoader : VideoMediaLoader {
+    override suspend fun load(uri: String): VideoMediaInfo =
+      VideoMediaInfo(
+        uri = uri,
+        displayName = "clip.mp4",
+        durationMs = 5000L,
+        width = 1080,
+        height = 1920,
+        frameRate = 30f,
+        rotationDegrees = 0,
+      )
+  }
+
   private class Env(
     val vm: EditorViewModel,
     val loader: FakeLoader,
     val engine: RecordingPreviewEngine,
     val exportRunner: FakeExportRunner?,
+    val snapshots: VideoSnapshotHolder,
   )
 
   /** Commits a default-params layer through the normal tool open/apply flow. */
@@ -163,6 +180,7 @@ class EditorViewModelTest {
   private fun runEditorTest(
     failLoaderWith: Throwable? = null,
     withExportRunner: Boolean = false,
+    videoMediaLoader: VideoMediaLoader? = null,
     block: suspend TestScope.(Env) -> Unit,
   ) {
     runTest {
@@ -171,6 +189,7 @@ class EditorViewModelTest {
       val loader = FakeLoader(failLoaderWith)
       val engine = RecordingPreviewEngine()
       val runner = if (withExportRunner) FakeExportRunner() else null
+      val snapshots = VideoSnapshotHolder()
       val vm = EditorViewModel(
         photoLoader = loader,
         catalog = catalog,
@@ -178,9 +197,11 @@ class EditorViewModelTest {
         ioDispatcher = StandardTestDispatcher(testScheduler),
         renderDispatcher = StandardTestDispatcher(testScheduler),
         exportRunner = runner,
+        videoMediaLoader = videoMediaLoader,
+        videoSnapshotHolder = snapshots,
       )
       try {
-        block(Env(vm, loader, engine, runner))
+        block(Env(vm, loader, engine, runner, snapshots))
       } finally {
         vm.onCleared()
         advanceUntilIdle()
@@ -2345,4 +2366,52 @@ class EditorViewModelTest {
     vm.cancelActiveTool()
     assertFalse(vm.uiState.value.showParamMenu)
   }
+
+  @Test
+  fun videoToolCancel_restoresLayerAndKeyframes_closeVideoClearsSession() =
+    runEditorTest(videoMediaLoader = FakeVideoLoader()) { env ->
+      val vm = env.vm
+      vm.openVideoString("content://v/1")
+      advanceUntilIdle()
+      var state = vm.uiState.value
+      assertNotNull(state.video)
+      assertEquals("clip.mp4", state.video!!.video!!.displayName)
+      assertNull(state.photo)
+      assertEquals(1920, state.video!!.video!!.displayHeight)
+
+      // First open creates the reusable video layer; Apply closes the draft
+      // while keeping the layer and its keyframe track.
+      assertTrue(vm.openTool("vignette"))
+      val layerId = vm.uiState.value.video!!.layers.single().id
+      vm.addVideoKeyframe(layerId, "outerBrightness", 0L, -20.0)
+      vm.updateDraftParams(linkedMapOf("outerBrightness" to -10.0))
+      assertTrue(vm.applyActiveTool())
+      vm.addVideoKeyframe(layerId, "outerBrightness", 1000L, 0.0)
+      state = vm.uiState.value
+      assertEquals(2, state.video!!.keyframeTracks.single().keyframes.size)
+      assertEquals(-10.0, (state.video!!.layers.single().params["outerBrightness"] as Number).toDouble(), 1e-9)
+      assertTrue(env.snapshots.get().layers.isNotEmpty())
+
+      // Reopening and editing adds a keyframe; Cancel restores both the base
+      // params and the keyframe tracks captured at open.
+      assertTrue(vm.openTool("vignette"))
+      vm.updateDraftParams(linkedMapOf("outerBrightness" to -50.0))
+      vm.addVideoKeyframe(layerId, "outerBrightness", 500L, -50.0)
+      assertEquals(3, vm.uiState.value.video!!.keyframeTracks.single().keyframes.size)
+      vm.cancelActiveTool()
+      state = vm.uiState.value
+      assertNull(state.edit.activeTool)
+      assertEquals(2, state.video!!.keyframeTracks.single().keyframes.size)
+      assertEquals(-10.0, (state.video!!.layers.single().params["outerBrightness"] as Number).toDouble(), 1e-9)
+      assertEquals(listOf(0L, 1000L), state.video!!.keyframeTracks.single().keyframes.map { it.timeMs })
+
+      // Closing the video clears the session, draft and published snapshot.
+      vm.closeVideo()
+      state = vm.uiState.value
+      assertNull(state.video)
+      assertNull(state.videoError)
+      assertNull(state.edit.activeTool)
+      assertTrue(env.snapshots.get().layers.isEmpty())
+      assertTrue(env.snapshots.get().keyframeTracks.isEmpty())
+    }
 }
