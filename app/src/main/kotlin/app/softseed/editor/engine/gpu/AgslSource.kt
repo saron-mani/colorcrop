@@ -281,6 +281,21 @@ float3 brightBlurDisc8(float2 uv, float radiusPx, float threshold) {
   return sum / 9.0;
 }
 
+// Golden-angle disc average of source RGB (stands in for a Gaussian blur pass).
+float3 blurRgbDisc8(float2 uv, float radiusPx) {
+  float2 center = clamp(uv, float2(0.0), float2(1.0)) * uSize;
+  float r = max(0.5, radiusPx);
+  float3 sum = sampleSrcPx(center);
+  for (int i = 0; i < 8; i++) {
+    float fi = float(i);
+    float rr = sqrt((fi + 0.5) / 8.0) * r;
+    float theta = fi * 2.39996323;
+    float2 off = float2(cos(theta), sin(theta)) * rr;
+    sum += sampleSrcPx(center + off);
+  }
+  return sum / 9.0;
+}
+
 // Golden-angle disc average of the per-pixel dark channel (min RGB). Stands in
 // for the web 3x3 dark-channel pass followed by a Gaussian blur.
 float darkBlurDisc8(float2 uv, float radiusPx) {

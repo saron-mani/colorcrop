@@ -285,8 +285,10 @@ object ToolShadersBatchB {
         const val BODY = """
         if (abs(uAmount) >= 1e-4) {
             vec3 c = base.rgb;
-            float dark = clamp(darkBlurDisc8(uv, max(10.0, min(uSize.x, uSize.y) * 0.035)), 0.0, 0.95);
-            vec3 airlight = mix(vec3(0.86, 0.90, 0.96), clamp(base.rgb, 0.65, 1.0), 0.35);
+            float r = max(10.0, min(uSize.x, uSize.y) * 0.035);
+            float dark = clamp(darkBlurDisc8(uv, r), 0.0, 0.95);
+            vec3 localRgb = blurRgbDisc8(uv, r);
+            vec3 airlight = mix(vec3(0.86, 0.90, 0.96), clamp(localRgb, 0.65, 1.0), 0.35);
 
             if (uAmount > 0.0) {
                 float omega = uAmount * 0.85;
