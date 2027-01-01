@@ -335,6 +335,7 @@ class AgslVideoExporter(private val context: Context) {
 
         val videoExtractor = MediaExtractor()
         var audioExtractor: MediaExtractor? = null
+        var preparedAudio: VideoAudioMixer.PreparedAudio? = null
         var decoder: MediaCodec? = null
         var encoder: MediaCodec? = null
         var muxer: MediaMuxer? = null
@@ -409,6 +410,24 @@ class AgslVideoExporter(private val context: Context) {
             muxer = MediaMuxer(tempFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
             muxer.setOrientationHint(0)
 
+            val desiredAudio = config.audioTrack
+            if (desiredAudio != null) {
+                preparedAudio = try {
+                    VideoAudioMixer.prepareAudioForExport(
+                        context = appContext,
+                        videoUri = uri,
+                        videoDurationUs = probe.durationUs,
+                        track = desiredAudio,
+                        isAlive = isAlive,
+                    )
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (t: Throwable) {
+                    Log.w(TAG, "Custom audio preparation failed; falling back to source audio", t)
+                    null
+                }
+            }
+
             stackRenderer = StackRenderer()
             auxProvider = ExportAuxProvider(appContext)
             val stagePaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
@@ -450,7 +469,12 @@ class AgslVideoExporter(private val context: Context) {
                                 throw IOException("Encoder output format changed twice")
                             }
                             muxerVideoTrack = mx.addTrack(enc.outputFormat)
-                            if (probe.audioFormat != null && probe.audioTrackIndex >= 0) {
+                            val customAudio = preparedAudio
+                            if (customAudio != null) {
+                                muxerAudioTrack = runCatching { mx.addTrack(customAudio.format) }
+                                    .onFailure { Log.w(TAG, "Skipping custom audio track during mux", it) }
+                                    .getOrDefault(-1)
+                            } else if (probe.audioFormat != null && probe.audioTrackIndex >= 0) {
                                 muxerAudioTrack = runCatching { mx.addTrack(probe.audioFormat) }
                                     .onFailure { Log.w(TAG, "Skipping audio track during mux", it) }
                                     .getOrDefault(-1)
@@ -635,8 +659,24 @@ class AgslVideoExporter(private val context: Context) {
                 throw IOException("Export produced no video frames")
             }
 
-            // Copy original audio packets directly without re-encoding.
-            if (muxerAudioTrack >= 0 && probe.audioTrackIndex >= 0) {
+            // Mux trimmed/mixed custom audio (or copy original audio directly when none attached).
+            val customAudio = preparedAudio
+            if (muxerAudioTrack >= 0 && customAudio != null) {
+                checkAlive()
+                audioExtractor = MediaExtractor().also { ax ->
+                    ax.setDataSource(customAudio.file.absolutePath)
+                    ax.selectTrack(customAudio.trackIndex)
+                }
+                copyAudioTrack(
+                    extractor = audioExtractor,
+                    muxer = muxer,
+                    audioTrack = muxerAudioTrack,
+                    maxSizeBytes = customAudio.maxInputSize,
+                    isAlive = isAlive,
+                    startOffsetUs = customAudio.startOffsetUs,
+                    maxDurationUs = minOf(customAudio.maxDurationUs, estimatedDurationUs),
+                )
+            } else if (muxerAudioTrack >= 0 && probe.audioTrackIndex >= 0) {
                 checkAlive()
                 audioExtractor = MediaExtractor().also { ax ->
                     bindExtractor(appContext, ax, uri)
@@ -654,6 +694,9 @@ class AgslVideoExporter(private val context: Context) {
         } finally {
             runCatching { videoExtractor.release() }
             runCatching { audioExtractor?.release() }
+            preparedAudio?.let { pa ->
+                if (pa.ownsTempFile) runCatching { pa.file.delete() }
+            }
             runCatching { decoder?.stop() }
             runCatching { decoder?.release() }
             runCatching { encoder?.stop() }
@@ -954,7 +997,12 @@ class AgslVideoExporter(private val context: Context) {
         audioTrack: Int,
         maxSizeBytes: Int,
         isAlive: () -> Boolean,
+        startOffsetUs: Long = 0L,
+        maxDurationUs: Long = Long.MAX_VALUE,
     ) {
+        if (startOffsetUs > 0L) {
+            runCatching { extractor.seekTo(startOffsetUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC) }
+        }
         val buf = ByteBuffer.allocateDirect(max(256 * 1024, maxSizeBytes))
         val info = MediaCodec.BufferInfo()
         var lastPtsUs = Long.MIN_VALUE
@@ -965,10 +1013,16 @@ class AgslVideoExporter(private val context: Context) {
             if (sampleSize < 0) break
             val rawPts = extractor.sampleTime
             if (rawPts >= 0L) {
+                if (rawPts < startOffsetUs) {
+                    extractor.advance()
+                    continue
+                }
+                val rebasedPts = VideoAudioMath.rebasePtsUs(rawPts, startOffsetUs)
+                if (maxDurationUs < Long.MAX_VALUE && rebasedPts > maxDurationUs) break
                 val flags = extractor.sampleFlags
                 val isConfig = (flags and MediaExtractor.SAMPLE_FLAG_PARTIAL_FRAME) != 0 && sampleSize == 0
                 if (!isConfig) {
-                    val monoPts = if (lastPtsUs == Long.MIN_VALUE || rawPts >= lastPtsUs) rawPts else lastPtsUs
+                    val monoPts = if (lastPtsUs == Long.MIN_VALUE || rebasedPts >= lastPtsUs) rebasedPts else lastPtsUs
                     lastPtsUs = monoPts
                     info.offset = 0
                     info.size = sampleSize

@@ -174,6 +174,8 @@ fun EditorScreen(
   onPickSecondImage: (() -> Unit)? = null,
   onImportLut: (() -> Unit)? = null,
   onPickOverlayImage: (() -> Unit)? = null,
+  onImportAudio: () -> Unit = {},
+  onExtractAudioFromVideo: () -> Unit = {},
   onOpenSample: (SamplePhoto) -> Unit,
   viewModel: EditorViewModel,
   themeMode: ThemeMode = ThemeMode.SYSTEM,
@@ -317,6 +319,8 @@ fun EditorScreen(
         compact = compact,
         themeMode = themeMode,
         onThemeModeChange = onThemeModeChange,
+        onImportAudio = onImportAudio,
+        onExtractAudioFromVideo = onExtractAudioFromVideo,
       )
     }
   }

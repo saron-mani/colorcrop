@@ -28,6 +28,7 @@ import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Movie
+import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.Opacity
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.RemoveRedEye
@@ -201,6 +202,26 @@ fun EditorTopBar(
                 onClick = {
                   overflowExpanded = false
                   viewModel.openVideoFramePicker()
+                },
+              )
+              val hasAudio = state.videoSession.audioTrack != null
+              DropdownMenuItem(
+                text = {
+                  Text(
+                    if (hasAudio) "Music / Audio •" else "Music / Audio",
+                    color = if (hasAudio) SsTheme.accent else SsTheme.textPrimary,
+                  )
+                },
+                leadingIcon = {
+                  Icon(
+                    Icons.Outlined.MusicNote,
+                    contentDescription = null,
+                    tint = if (hasAudio) SsTheme.accent else SsTheme.iconInactive,
+                  )
+                },
+                onClick = {
+                  overflowExpanded = false
+                  viewModel.openVideoAudioSheet()
                 },
               )
             }

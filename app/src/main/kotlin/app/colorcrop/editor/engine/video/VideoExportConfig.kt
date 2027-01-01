@@ -224,6 +224,8 @@ data class VideoExportConfig(
     val keyframes: List<KeyframeTrack> = emptyList(),
     /** Keyframed per-layer mask snapshots evaluated per frame against source presentationTimeUs. */
     val maskKeyframes: Map<String, List<MaskStrokeKeyframe>> = emptyMap(),
+    /** Optional attached/extracted music track trimmed & mixed on export. */
+    val audioTrack: VideoAudioTrack? = null,
 ) {
     /** Trim start clamped into the clip range. */
     val effectiveTrimStartMs: Long

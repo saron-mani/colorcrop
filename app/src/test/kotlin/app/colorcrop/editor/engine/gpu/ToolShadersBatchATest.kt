@@ -582,7 +582,7 @@ class ToolShadersBatchATest {
             val spec = ToolShaders.BATCH_A_BY_ID[id]
             assertNotNull("Missing spec for $id", spec)
             assertEquals(id, spec!!.toolId)
-            val source = spec!!.assemble()
+            val source = spec.assemble()
             assertTrue("$id shader is empty", source.length > 1000)
         }
     }

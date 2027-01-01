@@ -101,6 +101,16 @@ class MainActivity : ComponentActivity() {
         ) { uri ->
           if (uri != null) viewModel.importOverlayImage(uri)
         }
+        val audioPicker = rememberLauncherForActivityResult(
+          contract = ActivityResultContracts.OpenDocument(),
+        ) { uri ->
+          if (uri != null) viewModel.importVideoAudioUri(uri)
+        }
+        val extractAudioVideoPicker = rememberLauncherForActivityResult(
+          contract = ActivityResultContracts.PickVisualMedia(),
+        ) { uri ->
+          if (uri != null) viewModel.extractAudioFromVideoUri(uri)
+        }
         // Copy a shared image into app cache, then open it straight in the editor.
         // Shared videos open directly (no cache copy).
         val pendingShare by incomingShareUri
@@ -148,6 +158,14 @@ class MainActivity : ComponentActivity() {
             },
             onPickOverlayImage = {
               overlayImagePicker.launch(arrayOf("image/*"))
+            },
+            onImportAudio = {
+              audioPicker.launch(arrayOf("audio/*"))
+            },
+            onExtractAudioFromVideo = {
+              extractAudioVideoPicker.launch(
+                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly),
+              )
             },
             onOpenSample = viewModel::loadSample,
             viewModel = viewModel,

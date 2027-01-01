@@ -73,6 +73,7 @@ import app.colorcrop.editor.engine.model.EditLayer
 import app.colorcrop.editor.engine.model.ToolCatalog
 import app.colorcrop.editor.engine.model.ToolSpec
 import app.colorcrop.editor.ui.components.UiRefColors
+import app.colorcrop.editor.ui.video.VideoAudioSheet
 import app.colorcrop.editor.ui.video.VideoExportSheet
 import app.colorcrop.editor.ui.theme.SsDimens
 import app.colorcrop.editor.ui.theme.SsTheme
@@ -88,16 +89,27 @@ fun SheetOverlay(
   compact: Boolean = false,
   themeMode: ThemeMode = ThemeMode.SYSTEM,
   onThemeModeChange: (ThemeMode) -> Unit = {},
+  onImportAudio: () -> Unit = {},
+  onExtractAudioFromVideo: () -> Unit = {},
 ) {
   val sheet = state.sheet ?: return
-  // Video export owns its own scrim + busy-aware close handling; render it
-  // directly so it never gets a second scrim layered on top.
+  // Video export / audio sheets own their own scrim + player/busy lifecycle.
   if (state.videoSession != null && sheet == EditorSheet.Export) {
     VideoExportSheet(state = state, viewModel = viewModel, compact = compact)
     return
   }
+  if (state.videoSession != null && sheet == EditorSheet.VideoAudio) {
+    VideoAudioSheet(
+      state = state,
+      viewModel = viewModel,
+      onImportAudio = onImportAudio,
+      onExtractAudioFromVideo = onExtractAudioFromVideo,
+      compact = compact,
+    )
+    return
+  }
   val scrim = when (sheet) {
-    EditorSheet.Tools, EditorSheet.Stack -> SsTheme.scrimTools
+    EditorSheet.Tools, EditorSheet.Stack, EditorSheet.VideoAudio -> SsTheme.scrimTools
     EditorSheet.Export -> SsTheme.scrimExport
     EditorSheet.SaveLook, EditorSheet.Appearance -> SsTheme.scrimDialog
   }
@@ -125,6 +137,7 @@ fun SheetOverlay(
         onClose = viewModel::closeSheet,
         compact = compact,
       )
+      EditorSheet.VideoAudio -> Unit
     }
   }
 }

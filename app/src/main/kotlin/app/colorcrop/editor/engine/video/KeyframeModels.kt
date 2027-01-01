@@ -85,6 +85,8 @@ data class VideoSessionMeta(
     val keyframes: List<KeyframeTrack> = emptyList(),
     /** Per-layer animated mask stroke/offset snapshots keyed by `layerId`. */
     val maskKeyframes: Map<String, List<MaskStrokeKeyframe>> = emptyMap(),
+    /** Optional attached/extracted music track mixed or losslessly muxed on export. */
+    val audioTrack: VideoAudioTrack? = null,
     val displayName: String = "video.mp4",
 ) {
     /** Width of the upright (display) frame after applying rotation metadata. */

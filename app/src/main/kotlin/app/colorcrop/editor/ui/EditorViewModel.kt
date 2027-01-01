@@ -64,6 +64,9 @@ import app.colorcrop.editor.engine.video.KeyframeTrack
 import app.colorcrop.editor.engine.video.KeyframeEvaluator
 import app.colorcrop.editor.engine.video.MaskKeyframeEvaluator
 import app.colorcrop.editor.engine.video.MaskStrokeKeyframe
+import app.colorcrop.editor.engine.video.VideoAudioImporter
+import app.colorcrop.editor.engine.video.VideoAudioMath
+import app.colorcrop.editor.engine.video.VideoAudioTrack
 import app.colorcrop.editor.engine.video.VideoExportConfig
 import app.colorcrop.editor.engine.video.VideoFrameScrubber
 import app.colorcrop.editor.engine.video.VideoMemoryTrim
@@ -128,6 +131,7 @@ class EditorViewModel(
   private val lutLibrary: LutLibrary? = null,
   private val lutStore: LutCatalogStore? = null,
   private val overlayImageStore: OverlayImageStore? = null,
+  private val audioImporter: VideoAudioImporter? = null,
 ) : ViewModel() {
 
   // -- R2: Contextual keyframe timeline state (Selective / Vignette) --
@@ -740,6 +744,7 @@ class EditorViewModel(
     exportJob = null
     runCatching { videoExporter?.cancel() }
     val clearingSession = _uiState.value.videoSession != null
+    val oldAudioPath = _uiState.value.videoSession?.audioTrack?.cachedFilePath
     val currentRef = videoReferenceBitmap
     releaseVideoScrubberSession(restoreReference = false)
     if (clearingSession) {
@@ -751,6 +756,10 @@ class EditorViewModel(
       if (currentRef != null && currentRef !== previous) retiredSources.add(currentRef)
       liveMode = false
     }
+    if (oldAudioPath != null) {
+      val importer = audioImporter
+      viewModelScope.launch(ioDispatcher) { importer?.deleteFileSafely(oldAudioPath) }
+    }
     updateState { s ->
       s.copy(
         photo = if (clearingSession) null else s.photo,
@@ -761,6 +770,9 @@ class EditorViewModel(
         videoPlayheadMs = 0L,
         videoIsPlaying = false,
         videoAutoKeyframeEnabled = true,
+        videoAudioBusy = false,
+        videoAudioError = null,
+        videoAudioStopToken = s.videoAudioStopToken + 1,
         pendingVideoPicker = null,
         pendingVideoPickerInitialMs = 0L,
         // Reset export preset when closing the video session.
@@ -1099,6 +1111,104 @@ class EditorViewModel(
     stopVideoScrubWorker()
     videoFrameScrubber?.close()
     videoFrameScrubber = null
+    updateState { it.copy(videoAudioStopToken = it.videoAudioStopToken + 1) }
+  }
+
+  // -- F2: Video Music / Audio import, extract, trim, preview lifecycle --
+
+  fun openVideoAudioSheet() {
+    if (_uiState.value.videoSession == null) return
+    updateState { it.copy(sheet = EditorSheet.VideoAudio, videoAudioError = null) }
+  }
+
+  fun showVideoAudioError(message: String) {
+    updateState { it.copy(videoAudioError = message, videoAudioBusy = false) }
+  }
+
+  fun importVideoAudioUri(uri: Uri) {
+    val session = _uiState.value.videoSession ?: return
+    val importer = audioImporter ?: run {
+      showVideoAudioError("Audio import is unavailable")
+      return
+    }
+    val oldPath = session.audioTrack?.cachedFilePath
+    updateState { it.copy(videoAudioBusy = true, videoAudioError = null) }
+    viewModelScope.launch {
+      try {
+        val track = withContext(ioDispatcher) { importer.importAudioFile(uri, session.durationMs) }
+        updateState { s ->
+          val vs = s.videoSession ?: return@updateState s.copy(videoAudioBusy = false)
+          s.copy(
+            videoSession = vs.copy(audioTrack = VideoAudioMath.clampToVideoDuration(track, vs.durationMs)),
+            videoAudioBusy = false,
+            videoAudioError = null,
+          )
+        }
+        if (oldPath != null && oldPath != track.cachedFilePath) {
+          withContext(ioDispatcher) { importer.deleteFileSafely(oldPath) }
+        }
+      } catch (c: CancellationException) {
+        throw c
+      } catch (t: Throwable) {
+        showVideoAudioError(t.message ?: "Could not import audio file")
+      }
+    }
+  }
+
+  fun extractAudioFromVideoUri(uri: Uri) {
+    val session = _uiState.value.videoSession ?: return
+    val importer = audioImporter ?: run {
+      showVideoAudioError("Audio extraction is unavailable")
+      return
+    }
+    val oldPath = session.audioTrack?.cachedFilePath
+    updateState { it.copy(videoAudioBusy = true, videoAudioError = null) }
+    viewModelScope.launch {
+      try {
+        val track = withContext(ioDispatcher) { importer.extractAudioFromVideo(uri, session.durationMs) }
+        updateState { s ->
+          val vs = s.videoSession ?: return@updateState s.copy(videoAudioBusy = false)
+          s.copy(
+            videoSession = vs.copy(audioTrack = VideoAudioMath.clampToVideoDuration(track, vs.durationMs)),
+            videoAudioBusy = false,
+            videoAudioError = null,
+          )
+        }
+        if (oldPath != null && oldPath != track.cachedFilePath) {
+          withContext(ioDispatcher) { importer.deleteFileSafely(oldPath) }
+        }
+      } catch (c: CancellationException) {
+        throw c
+      } catch (t: Throwable) {
+        showVideoAudioError(t.message ?: "Could not extract audio from video")
+      }
+    }
+  }
+
+  fun updateVideoAudioTrack(transform: (VideoAudioTrack) -> VideoAudioTrack) {
+    updateState { s ->
+      val vs = s.videoSession ?: return@updateState s
+      val cur = vs.audioTrack ?: return@updateState s
+      val next = VideoAudioMath.clampToVideoDuration(transform(cur), vs.durationMs)
+      s.copy(videoSession = vs.copy(audioTrack = next))
+    }
+  }
+
+  fun removeVideoAudio() {
+    val oldPath = _uiState.value.videoSession?.audioTrack?.cachedFilePath
+    val exportBusy = _uiState.value.videoExport is VideoExportUiState.Progress
+    updateState { s ->
+      val vs = s.videoSession ?: return@updateState s
+      s.copy(
+        videoSession = vs.copy(audioTrack = null),
+        videoAudioError = null,
+        videoAudioStopToken = s.videoAudioStopToken + 1,
+      )
+    }
+    if (oldPath != null && !exportBusy) {
+      val importer = audioImporter
+      viewModelScope.launch(ioDispatcher) { importer?.deleteFileSafely(oldPath) }
+    }
   }
 
   /** Active layer id whose keyframes are shown in [app.colorcrop.editor.ui.video.KeyframeTimelineBar]. */
@@ -1182,6 +1292,7 @@ class EditorViewModel(
       layers = state.edit.layers,
       keyframes = session.keyframes,
       maskKeyframes = session.maskKeyframes,
+      audioTrack = session.audioTrack,
     )
     exportJob?.cancel()
     updateState { it.copy(videoExport = VideoExportUiState.Progress("Exporting video…")) }
@@ -3693,6 +3804,10 @@ class EditorViewModel(
     loadGeneration++
     exportJob?.cancel()
     runCatching { videoExporter?.cancel() }
+    val clearedAudioPath = _uiState.value.videoSession?.audioTrack?.cachedFilePath
+    if (clearedAudioPath != null) {
+      audioImporter?.deleteFileSafely(clearedAudioPath)
+    }
     releaseVideoScrubberSession(restoreReference = false)
     lutLibrary?.trimCache()
     hudJob?.cancel()
@@ -3716,6 +3831,7 @@ class EditorViewModel(
       val sharedAuxProvider = ExportAuxProvider(application)
       val lutLib = LutLibrary.get(application)
       val overlayStore = OverlayImageStore(application)
+      val videoAudioImporter = VideoAudioImporter(application)
       val vm = EditorViewModel(
         photoLoader = AndroidPhotoLoader(application),
         catalog = catalog,
@@ -3733,6 +3849,7 @@ class EditorViewModel(
         previewAuxProvider = sharedAuxProvider,
         lutLibrary = lutLib,
         overlayImageStore = overlayStore,
+        audioImporter = videoAudioImporter,
       )
       return vm as T
     }

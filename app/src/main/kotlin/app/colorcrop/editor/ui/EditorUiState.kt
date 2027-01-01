@@ -69,6 +69,7 @@ sealed interface EditorSheet {
   data object Export : EditorSheet
   data object SaveLook : EditorSheet
   data object Appearance : EditorSheet
+  data object VideoAudio : EditorSheet
 }
 
 /** Export sheet lifecycle (wired to `ExportService` in P4.5). */
@@ -175,6 +176,12 @@ data class EditorUiState(
   val videoExport: VideoExportUiState = VideoExportUiState.Idle,
   /** Selected video export resolution preset. */
   val videoResolution: VideoResolutionPreset = VideoResolutionPreset.ORIGINAL,
+  /** True while importing or extracting a video audio track on IO dispatcher. */
+  val videoAudioBusy: Boolean = false,
+  /** Error displayed inside VideoAudioSheet when import/extraction/preview fails. */
+  val videoAudioError: String? = null,
+  /** Monotonic bump fired on `ON_STOP` / `closeVideo` so `MediaPlayer` releases immediately. */
+  val videoAudioStopToken: Long = 0L,
   // -- P4.4 Tool-specific option state --
   /** `color` tool: the selected hue band (0..7). */
   val activeColorBand: Int = 0,
