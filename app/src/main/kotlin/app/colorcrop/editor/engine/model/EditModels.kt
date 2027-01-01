@@ -82,9 +82,53 @@ data class LayerMask(
     val strokes: List<BrushStroke> = emptyList(),
     val inverted: Boolean = false,
     val showOverlay: Boolean = false,
+    /** Normalized frame offset applied to [strokes] (used for video mask tracking). */
+    val offsetX: Double = 0.0,
+    val offsetY: Double = 0.0,
 ) {
+    /** True when the mask changes rendered pixels (strokes present or inverted). */
+    val isActive: Boolean
+        get() = type == "brush" && (strokes.isNotEmpty() || inverted)
+
     val hasContent: Boolean
         get() = type == "brush" && (strokes.isNotEmpty() || inverted || showOverlay)
+}
+
+/** Pure helpers for Layer Mask tool gating, stroke conversion, and offsets. */
+object LayerMaskSupport {
+    /** Pure geometry/warp tools that cannot take a per-layer brush mask. */
+    val NON_MASKABLE_TOOLS: Set<String> = setOf("crop", "perspective", "expand", "rotate", "headPose")
+
+    fun isMaskableTool(tool: String): Boolean = tool !in NON_MASKABLE_TOOLS
+
+    fun hasActiveMask(mask: LayerMask?): Boolean = mask != null && mask.isActive
+
+    /** Translates every stroke point by normalized ([offsetX], [offsetY]). */
+    fun offsetStrokes(
+        strokes: List<BrushStroke>,
+        offsetX: Double,
+        offsetY: Double,
+    ): List<BrushStroke> {
+        if (offsetX == 0.0 && offsetY == 0.0) return strokes
+        return strokes.map { stroke ->
+            stroke.copy(
+                points = stroke.points.map { p -> Point2D(p.x + offsetX, p.y + offsetY) },
+            )
+        }
+    }
+
+    /**
+     * Converts UI brush/eraser mode to raw mask-alpha eraser flag so painting
+     * with Brush always reveals the layer effect even when `inverted == true`.
+     */
+    fun effectiveEraser(eraserMode: Boolean, inverted: Boolean): Boolean =
+        eraserMode xor inverted
+
+    /** Maps UI Brush Strength (0..100) to normalized stroke flow (0.0..1.0). */
+    fun strengthToFlow(strength: Int): Double = strength.coerceIn(0, 100) / 100.0
+
+    /** Maps UI Brush Size (5..100) to normalized stroke size (fraction of min dim). */
+    fun sizeToNormalized(size: Int): Double = size.coerceIn(5, 100) / 200.0
 }
 
 /**

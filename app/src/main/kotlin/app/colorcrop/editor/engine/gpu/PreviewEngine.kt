@@ -26,6 +26,8 @@ data class PreviewRequest(
     val scrubbing: Boolean = false,
     /** Split-compare divider in output UV (0..1), or null when split is off. */
     val splitCompareX: Double? = null,
+    /** Layer id forced to evaluate its mask even when empty (active Layer Mask editor). */
+    val forceMaskLayerId: String? = null,
 )
 
 /** One rendered preview frame. The bitmap is owned by the caller. */
@@ -121,6 +123,7 @@ class HardwarePreviewEngine(
                 initial = cachedPrefix,
                 ownsInitial = false,
                 dither = ditherFor(lastStages, splitX, base),
+                forceMaskLayerId = request.forceMaskLayerId,
             )
         } else {
             val stages = StackPlan.planStages(enabled, base.width, base.height)
@@ -129,6 +132,7 @@ class HardwarePreviewEngine(
                 initial = base,
                 ownsInitial = false,
                 dither = ditherFor(stages, splitX, base),
+                forceMaskLayerId = request.forceMaskLayerId,
             )
         }
 
@@ -226,6 +230,7 @@ class HardwarePreviewEngine(
         initial: Bitmap,
         ownsInitial: Boolean,
         dither: StackRenderer.DitherContext?,
+        forceMaskLayerId: String? = null,
     ): Bitmap {
         if (stages.isEmpty()) return copyOf(initial)
         var current = initial
@@ -251,6 +256,7 @@ class HardwarePreviewEngine(
                         provider = provider,
                         dither = if (isLast) dither else null,
                         stageInput = if (stage.requiresStageInput) current else null,
+                        forceMaskLayerId = forceMaskLayerId,
                     )
                 } catch (t: Throwable) {
                     if (recycleSoftwareInput) softwareInput?.let { if (!it.isRecycled) it.recycle() }

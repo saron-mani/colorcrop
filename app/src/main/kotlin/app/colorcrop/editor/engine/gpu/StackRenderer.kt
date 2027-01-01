@@ -72,6 +72,7 @@ class StackRenderer(
         dither: DitherContext? = null,
         stageInput: Bitmap? = null,
         stageSrcRect: Rect? = null,
+        forceMaskLayerId: String? = null,
     ): BuiltStage {
         val fallback = fallback()
         val boundPasses = ArrayList<BoundPass>(stage.passes.size)
@@ -117,16 +118,14 @@ class StackRenderer(
                 ToolShaderRegistry.bind(toolId, writer, pass.layer.params, ctx, ctx.frameSeed, aux)
 
                 val mask = pass.layer.mask
-                if (mask != null && mask.hasContent && !pass.isGeometry) {
-                    val strokes = auxFrame.transformStrokes(mask.strokes)
-                    val maskBitmap = MaskRaster.renderBrushMaskBitmap(
-                        max(1, ctx.width),
-                        max(1, ctx.height),
-                        strokes,
-                    )
+                val forced = forceMaskLayerId != null && pass.layer.id == forceMaskLayerId
+                if (mask != null && !pass.isGeometry && (mask.hasContent || forced)) {
+                    val maskW = max(1, ctx.width)
+                    val maskH = max(1, ctx.height)
+                    val maskBitmap = MaskRaster.renderLayerMaskBitmap(maskW, maskH, mask, auxFrame)
                     ownedBitmaps.add(maskBitmap)
                     writer.input("uMask", shaderFor(maskBitmap))
-                    writer.vec2("uMaskSize", max(1, ctx.width).toFloat(), max(1, ctx.height).toFloat())
+                    writer.vec2("uMaskSize", maskW.toFloat(), maskH.toFloat())
                     writer.float("uMaskEnabled", 1f)
                     writer.float("uMaskInverted", if (mask.inverted) 1f else 0f)
                     writer.float("uMaskShowOverlay", if (mask.showOverlay) 1f else 0f)

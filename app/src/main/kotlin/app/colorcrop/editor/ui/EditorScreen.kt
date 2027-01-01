@@ -124,10 +124,12 @@ import app.colorcrop.editor.engine.math.Homography
 import app.colorcrop.editor.ui.components.ActiveToolDock
 import app.colorcrop.editor.ui.components.EditorBottomChrome
 import app.colorcrop.editor.ui.components.EditorTopBar
+import app.colorcrop.editor.ui.components.LayerMaskDock
 import app.colorcrop.editor.ui.components.ParamMenuOverlay
 import app.colorcrop.editor.ui.components.ParamMenuRowHeight
 import app.colorcrop.editor.ui.components.UiRefColors
 import app.colorcrop.editor.ui.overlays.CropOverlay
+import app.colorcrop.editor.ui.overlays.LayerMaskOverlay
 import app.colorcrop.editor.ui.overlays.SelectiveOverlay
 import app.colorcrop.editor.ui.theme.SsDimens
 import app.colorcrop.editor.ui.theme.SsTheme
@@ -253,7 +255,20 @@ fun EditorScreen(
         }
       }
 
-      when (state.mode) {
+      val maskEditor = state.maskEditor
+      if (maskEditor != null) {
+        LayerMaskDock(
+          editor = maskEditor,
+          showMoveMode = false,
+          onStrengthChange = viewModel::setMaskBrushStrength,
+          onSizeChange = viewModel::setMaskBrushSize,
+          onModeChange = viewModel::setMaskBrushMode,
+          onInvert = viewModel::toggleMaskInvert,
+          onCancel = viewModel::cancelLayerMask,
+          onApply = { viewModel.applyLayerMask() },
+          compact = compact,
+        )
+      } else when (state.mode) {
         EditorMode.EMPTY -> EditorBottomChrome(
           state = state,
           viewModel = viewModel,
@@ -487,11 +502,18 @@ private fun ZoomableCanvas(
   val density = LocalDensity.current
   val widthPx = with(density) { width.toPx() }
   val splitEnabled = state.splitX != null
-  val zoomEnabled = state.mode == EditorMode.IDLE
+  val zoomEnabled = state.mode == EditorMode.IDLE && !state.isEditingMask
 
   var scale by remember { mutableStateOf(1f) }
   var tx by remember { mutableStateOf(0f) }
   var ty by remember { mutableStateOf(0f) }
+  LaunchedEffect(state.isEditingMask) {
+    if (!state.isEditingMask && (scale != 1f || tx != 0f || ty != 0f)) {
+      scale = 1f
+      tx = 0f
+      ty = 0f
+    }
+  }
   val animationJob = remember { arrayOfNulls<Job>(1) }
   val animationScope = rememberCoroutineScope()
   val latestSplitX = rememberUpdatedState(state.splitCompareX)
@@ -519,7 +541,7 @@ private fun ZoomableCanvas(
   // The base (prefix) frame bitmap is the live effect's input (uTex); needed
   // by tools whose aux (portrait mask, lensBlur pyramid) reads input pixels.
   val baseFrame = state.preview
-  val activeToolId = state.activeTool?.tool
+  val activeToolId = state.maskEditor?.toolId ?: state.activeTool?.tool
   LaunchedEffect(baseFrame?.bitmap, activeToolId) {
     val bmp = baseFrame?.bitmap
     liveHost.retainOnlyTool(activeToolId)
@@ -661,7 +683,7 @@ private fun ZoomableCanvas(
   // Tool overlays (selective points, lens-blur handles, crop) consume their
   // own touches first.
   val haptic = LocalHapticFeedback.current
-  val activeToolGestureModifier = if (state.mode == EditorMode.ACTIVE_TOOL) {
+  val activeToolGestureModifier = if (state.mode == EditorMode.ACTIVE_TOOL && !state.isEditingMask) {
     Modifier.pointerInput(density) {
       val slopPx = StageInteractions.TOUCH_SLOP_DP * density.density
       val rowHeightPx = with(density) { ParamMenuRowHeight.toPx() }
@@ -766,7 +788,7 @@ private fun ZoomableCanvas(
   // shows the original until the finger lifts, moves into a scrub/pan, or a
   // second finger starts a pinch. Never consumes events, so zoom/pan/scrub
   // gestures keep working unchanged.
-  val holdAllowed = StageInteractions.allowCanvasHold(
+  val holdAllowed = !state.isEditingMask && StageInteractions.allowCanvasHold(
     toolId = state.activeTool?.tool,
     eyedropperActive = state.eyedropperActive,
     splitEnabled = splitEnabled,
@@ -844,27 +866,32 @@ private fun ZoomableCanvas(
               // offscreen-rendered bitmap displays unchanged.
               val liveState = latestUiState.value
               val liveActive = LiveToolSupport.isLiveActive(liveState)
+              val maskEd = liveState.maskEditor
               val liveDraft = liveState.edit.activeTool
-              if (liveActive && liveDraft != null && liveState.preview != null &&
+              val liveLayer = when {
+                maskEd != null -> liveState.layers.getOrNull(maskEd.layerIndex)?.copy(
+                  mask = maskEd.effectiveMask,
+                  enabled = true,
+                )
+                liveDraft != null -> EditLayer(
+                  id = EditState.DRAFT_LAYER_ID,
+                  tool = liveDraft.tool,
+                  params = liveDraft.params,
+                  enabled = true,
+                )
+                else -> null
+              }
+              if (liveActive && liveLayer != null && liveState.preview != null &&
                 size.width > 0f && size.height > 0f) {
                 val w = size.width.toInt()
                 val h = size.height.toInt()
                 // Read the changing params + blurPyramidVersion so the layer observes them.
                 @Suppress("UNUSED_EXPRESSION")
                 blurPyramidVersion
-                val params = liveDraft.params
-                // The active draft is applied as a single EditLayer on top of
-                // the base prefix frame via the live zero-copy RenderEffect.
-                val liveLayer = EditLayer(
-                    id = EditState.DRAFT_LAYER_ID,
-                    tool = liveDraft.tool,
-                    params = params,
-                    enabled = true,
-                )
-                liveHost.bind(liveLayer, w, h)
+                liveHost.bind(liveLayer, w, h, forceMask = maskEd != null)
                 // Fresh RenderEffect wrapper on every update forces RenderNode
                 // invalidation (cached RuntimeShader holds the mutated uniforms).
-                val effect = liveHost.effectFor(liveDraft.tool)
+                val effect = liveHost.effectFor(liveLayer.tool)
                 renderEffect = effect?.asComposeRenderEffect()
               } else {
                 renderEffect = null
@@ -926,16 +953,40 @@ private fun ZoomableCanvas(
         }
       }
 
-      // Tool-specific stage overlays (rendered on top of the preview image).
-      state.activeTool?.let { activeTool ->
-        ActiveToolOverlay(
-          tool = activeTool,
-          state = state,
-          viewModel = viewModel,
-          canvasWidth = width,
-          canvasHeight = height,
-          density = LocalDensity.current,
+      // Layer Mask painting overlay or tool-specific stage overlays.
+      val maskEditor = state.maskEditor
+      if (maskEditor != null) {
+        LayerMaskOverlay(
+          editor = maskEditor,
+          scale = scale,
+          onTransformChange = { zoomChange, panChange ->
+            val newScale = (scale * zoomChange).coerceIn(1f, 5f)
+            scale = newScale
+            if (newScale > 1.02f) {
+              tx += panChange.x
+              ty += panChange.y
+            } else {
+              tx = 0f
+              ty = 0f
+            }
+          },
+          onStrokeStart = viewModel::beginMaskStroke,
+          onStrokeMove = viewModel::appendMaskStrokePoint,
+          onStrokeEnd = viewModel::finishMaskStroke,
+          onStrokeCancel = viewModel::cancelActiveMaskStroke,
+          modifier = Modifier.fillMaxSize(),
         )
+      } else {
+        state.activeTool?.let { activeTool ->
+          ActiveToolOverlay(
+            tool = activeTool,
+            state = state,
+            viewModel = viewModel,
+            canvasWidth = width,
+            canvasHeight = height,
+            density = LocalDensity.current,
+          )
+        }
       }
 
       if (state.eyedropperActive && state.activeTool?.tool == "whiteBalance") {

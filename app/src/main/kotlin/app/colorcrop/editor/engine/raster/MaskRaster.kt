@@ -7,7 +7,10 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RadialGradient
 import android.graphics.Shader
+import app.colorcrop.editor.engine.gpu.AuxFrame
 import app.colorcrop.editor.engine.model.BrushStroke
+import app.colorcrop.editor.engine.model.LayerMask
+import app.colorcrop.editor.engine.model.LayerMaskSupport
 import kotlin.math.ceil
 import kotlin.math.hypot
 import kotlin.math.max
@@ -20,6 +23,21 @@ import kotlin.math.min
  * eraser strokes.
  */
 object MaskRaster {
+    /**
+     * Rasterizes a [LayerMask] with its normalized offset and optional tile
+     * [auxFrame] mapping applied in full-frame UV space.
+     */
+    fun renderLayerMaskBitmap(
+        width: Int,
+        height: Int,
+        mask: LayerMask,
+        auxFrame: AuxFrame? = null,
+    ): Bitmap {
+        val shifted = LayerMaskSupport.offsetStrokes(mask.strokes, mask.offsetX, mask.offsetY)
+        val mapped = if (auxFrame != null) auxFrame.transformStrokes(shifted) else shifted
+        return renderBrushMaskBitmap(width, height, mapped)
+    }
+
     fun renderBrushMaskBitmap(width: Int, height: Int, strokes: List<BrushStroke>): Bitmap {
         val w = max(1, width)
         val h = max(1, height)
@@ -27,13 +45,13 @@ object MaskRaster {
         if (strokes.isEmpty()) return bitmap
         val canvas = Canvas(bitmap)
         val minDim = max(1, min(w, h)).toFloat()
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
 
         for (stroke in strokes) {
-            if (stroke.points.isEmpty()) continue
+            if (stroke.points.isEmpty() || stroke.flow <= 0.0) continue
             val radiusPx = max(2f, (stroke.size * minDim * 0.5).toFloat())
             val hardness = stroke.hardness.toFloat().coerceIn(0f, 1f)
-            val flow = stroke.flow.toFloat().coerceIn(0.05f, 1f)
-            val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+            val flow = stroke.flow.toFloat().coerceIn(0.01f, 1f)
             paint.blendMode = if (stroke.eraser) BlendMode.CLEAR else BlendMode.SRC_OVER
             val stepDist = max(1.5f, radiusPx * 0.25f)
 

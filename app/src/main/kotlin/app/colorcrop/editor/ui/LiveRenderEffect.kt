@@ -185,7 +185,13 @@ class LiveRenderEffect {
      * failures leave the cached shader untouched and the caller falls back
      * to the offscreen base.
      */
-    fun bind(layer: EditLayer, width: Int, height: Int, frameSeed: Float = 0f) {
+    fun bind(
+        layer: EditLayer,
+        width: Int,
+        height: Int,
+        frameSeed: Float = 0f,
+        forceMask: Boolean = false,
+    ) {
         val shader = shaderFor(layer.tool) ?: return
         try {
             val writer = UniformWriter(shader)
@@ -212,8 +218,8 @@ class LiveRenderEffect {
             val aux = auxFor(layer, width, height)
             ToolShaderRegistry.bind(layer.tool, writer, layer.params, ctx, frameSeed, aux)
 
-            // Layer mask (brush mask on the layer itself), if it has content.
-            applyLayerMask(writer, layer, width, height)
+            // Layer mask (brush mask on the layer itself), if active or forced during mask editing.
+            applyLayerMask(writer, layer, width, height, forceMask)
         } catch (t: Throwable) {
             // Live pass unavailable for this layer: leave the cached shader
             // untouched and let the caller fall back to the offscreen base.
@@ -251,10 +257,9 @@ class LiveRenderEffect {
     }
 
     private fun auxSignature(layer: EditLayer, width: Int, height: Int): String {
-        val maskSig = layer.mask?.let { m -> m.strokes.toString() } ?: ""
         // Key each aux cache strictly on the inputs that actually change the
-        // auxiliary texture so slider drags stay uniform-only (no full-res CPU
-        // mask or LUT rebuilds on every tick).
+        // auxiliary texture so slider drags and layer-mask painting stay
+        // uniform-only (no unnecessary CPU mask or LUT rebuilds).
         val specific = when (layer.tool) {
             "portrait" -> "base=${System.identityHashCode(baseBitmap)}|face=${layer.params["facePose"]}"
             "curves" -> CurvesLut.key(layer.params)
@@ -262,7 +267,7 @@ class LiveRenderEffect {
             "doubleExposure" -> "second=${layer.params["secondImageDataUrl"]}|mask=${layer.params["maskStrokes"]}"
             else -> layer.params.toString()
         }
-        return "${layer.tool}|$specific|$width x $height|$maskSig"
+        return "${layer.tool}|$specific|$width x $height"
     }
 
     private fun buildAux(layer: EditLayer, width: Int, height: Int): ToolAuxInputs {
@@ -312,24 +317,36 @@ class LiveRenderEffect {
      * Binds a layer's own brush mask (when [EditLayer.mask] has content) to
      * the `uMask` input, mirroring the offscreen pass setup.
      */
-    private fun applyLayerMask(writer: UniformWriter, layer: EditLayer, width: Int, height: Int) {
+    private fun applyLayerMask(
+        writer: UniformWriter,
+        layer: EditLayer,
+        width: Int,
+        height: Int,
+        forceMask: Boolean,
+    ) {
         val mask = layer.mask ?: return
-        if (!mask.hasContent) return
-        val nodeW = max(1, width)
-        val nodeH = max(1, height)
-        val sig = "$nodeW x $nodeH|${mask.strokes}|${mask.inverted}|${mask.showOverlay}"
+        if (!mask.hasContent && !forceMask) return
+        val maxEdge = max(1, max(width, height))
+        val scale = if (maxEdge > LIVE_MASK_MAX_EDGE) LIVE_MASK_MAX_EDGE.toFloat() / maxEdge.toFloat() else 1f
+        val maskW = max(1, (width * scale).toInt())
+        val maskH = max(1, (height * scale).toInt())
+        val sig = "$maskW x $maskH|${mask.strokes}|${mask.inverted}|${mask.offsetX}|${mask.offsetY}"
         val cached = maskCache
         val shader = if (cached != null && cached.first == sig) {
             cached.second
         } else {
-            val maskBitmap = MaskRaster.renderBrushMaskBitmap(nodeW, nodeH, mask.strokes)
+            val maskBitmap = MaskRaster.renderLayerMaskBitmap(maskW, maskH, mask)
             shaderForBitmap(maskBitmap).also { maskCache = sig to it }
         }
         writer.input("uMask", shader)
-        writer.vec2("uMaskSize", nodeW.toFloat(), nodeH.toFloat())
+        writer.vec2("uMaskSize", maskW.toFloat(), maskH.toFloat())
         writer.float("uMaskEnabled", 1f)
         writer.float("uMaskInverted", if (mask.inverted) 1f else 0f)
         writer.float("uMaskShowOverlay", if (mask.showOverlay) 1f else 0f)
+    }
+
+    companion object {
+        private const val LIVE_MASK_MAX_EDGE = 768
     }
 
     /** 1×1 transparent shader bound to unused shader uniforms (never released mid-bind). */

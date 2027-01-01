@@ -138,6 +138,8 @@ object PrefixKeys {
                         },
                         "inverted" to mask.inverted,
                         "showOverlay" to mask.showOverlay,
+                        "offsetX" to mask.offsetX,
+                        "offsetY" to mask.offsetY,
                     )
                 },
                 "enabled" to layer.enabled,

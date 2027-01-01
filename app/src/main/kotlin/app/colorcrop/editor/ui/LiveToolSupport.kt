@@ -39,6 +39,10 @@ object LiveToolSupport {
     fun isLiveActive(state: EditorUiState): Boolean {
         if (state.edit.compareOriginal) return false
         if (state.splitCompareEnabled) return false
+        val maskEditor = state.maskEditor
+        if (maskEditor != null) {
+            return isLiveTool(maskEditor.toolId)
+        }
         val draft = state.edit.activeTool ?: return false
         if (!isLiveTool(draft.tool)) return false
         val committed = state.edit.layers
@@ -48,9 +52,13 @@ object LiveToolSupport {
 
     /**
      * The committed layers that form the live base (output of all layers
-     * before the active draft), enabled only.
+     * before the active draft or masked layer), enabled only.
      */
     fun prefixLayers(state: EditorUiState): List<EditLayer> {
+        val maskEditor = state.maskEditor
+        if (maskEditor != null) {
+            return state.edit.layers.take(maskEditor.layerIndex).filter { it.enabled }
+        }
         val draft = state.edit.activeTool ?: return state.edit.layers.filter { it.enabled }
         val idx = draft.editingIndex
         val base = if (idx != null) state.edit.layers.take(idx) else state.edit.layers

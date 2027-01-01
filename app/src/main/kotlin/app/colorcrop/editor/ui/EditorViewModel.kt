@@ -33,6 +33,8 @@ import app.colorcrop.editor.engine.model.EditState
 import app.colorcrop.editor.engine.model.JsonSupport
 import app.colorcrop.editor.engine.model.FacePose
 import app.colorcrop.editor.engine.model.JsonMap
+import app.colorcrop.editor.engine.model.LayerMask
+import app.colorcrop.editor.engine.model.LayerMaskSupport
 import app.colorcrop.editor.engine.model.LookStack
 import app.colorcrop.editor.engine.model.ParamSpec
 import app.colorcrop.editor.engine.model.Point2D
@@ -253,6 +255,14 @@ class EditorViewModel(
   private fun previewLayersFor(state: EditorUiState): List<EditLayer> {
     val edit = state.edit
     if (edit.compareOriginal) return emptyList()
+    val maskEditor = state.maskEditor
+    if (maskEditor != null) {
+      val target = edit.layers.getOrNull(maskEditor.layerIndex)
+      if (target != null) {
+        return edit.layers.take(maskEditor.layerIndex) +
+          target.copy(mask = maskEditor.effectiveMask, enabled = true)
+      }
+    }
     val draft = edit.activeTool
     if (draft != null && draft.tool == "crop") {
       val params = CropMath.uncroppedParams(draft.params)
@@ -332,6 +342,7 @@ class EditorViewModel(
       layers = layers,
       scrubbing = state.isScrubbing || videoScrubActive,
       splitCompareX = state.splitX,
+      forceMaskLayerId = if (!nowLive) state.maskEditor?.layerId else null,
     )
     renderChannel.trySend(RenderJob(seq, request, sourceBitmap))
   }
@@ -415,6 +426,7 @@ class EditorViewModel(
         videoIsPlaying = false,
         videoAutoKeyframeEnabled = true,
         videoError = null,
+        maskEditor = null,
       )
     }
   }
@@ -574,6 +586,7 @@ class EditorViewModel(
           loupePosition = null,
           showSelectiveMask = false,
           showSelectivePoints = true,
+          maskEditor = null,
         )
       } else {
         s.copy(
@@ -611,6 +624,7 @@ class EditorViewModel(
           videoResolution = VideoCodecCapabilities.defaultPresetFor(displayW, displayH, info.frameRate),
           videoError = null,
           videoExport = VideoExportUiState.Idle,
+          maskEditor = null,
         )
       }
     }
@@ -670,6 +684,7 @@ class EditorViewModel(
         eyedropperActive = false,
         loupePosition = null,
         showSelectiveMask = false,
+        maskEditor = null,
       )
     }
   }
@@ -1258,6 +1273,7 @@ class EditorViewModel(
         videoAutoKeyframeEnabled = if (isSessionKeyframeTool) true else s.videoAutoKeyframeEnabled,
         edit = s.edit.setCompareOriginal(false)
           .openTool(spec.id, defaults, editingIndex = null),
+        maskEditor = null,
       )
     }
     return true
@@ -1327,6 +1343,7 @@ class EditorViewModel(
         videoIsPlaying = false,
         videoAutoKeyframeEnabled = if (isSessionKeyframeTool) true else s.videoAutoKeyframeEnabled,
         edit = if (seededDraft !== reopened.activeTool) reopened.copy(activeTool = seededDraft) else reopened,
+        maskEditor = null,
       )
     }
     return true
@@ -1834,7 +1851,7 @@ class EditorViewModel(
     val state = _uiState.value
     if (state.photo == null || !state.canUndo) return
     updateState(render = true) { s ->
-      s.copy(isScrubbing = false, edit = s.edit.setCompareOriginal(false).undo()).reconcileLook()
+      s.copy(isScrubbing = false, maskEditor = null, edit = s.edit.setCompareOriginal(false).undo()).reconcileLook()
     }
   }
 
@@ -1842,7 +1859,7 @@ class EditorViewModel(
     val state = _uiState.value
     if (state.photo == null || !state.canRedo) return
     updateState(render = true) { s ->
-      s.copy(isScrubbing = false, edit = s.edit.setCompareOriginal(false).redo()).reconcileLook()
+      s.copy(isScrubbing = false, maskEditor = null, edit = s.edit.setCompareOriginal(false).redo()).reconcileLook()
     }
   }
 
@@ -1864,8 +1881,245 @@ class EditorViewModel(
       s.copy(
         edit = s.edit.deleteLayer(index),
         videoSession = nextSession,
+        maskEditor = null,
       ).reconcileLook()
     }
+  }
+
+  // ------------------------------------------------------------------
+  // Layer Mask (Stack Brush) editor
+  // ------------------------------------------------------------------
+
+  /** Opens the Layer Mask editor for [index]. Rejects non-maskable geometry layers. */
+  fun openLayerMask(index: Int): Boolean {
+    val state = _uiState.value
+    if (state.photo == null || index !in state.layers.indices) return false
+    val layer = state.layers[index]
+    if (!LayerMaskSupport.isMaskableTool(layer.tool)) return false
+    val initialMask = layer.mask?.copy(showOverlay = false) ?: LayerMask(showOverlay = false)
+    val maskState = LayerMaskEditorState(
+      layerIndex = index,
+      layerId = layer.id,
+      toolId = layer.tool,
+      originalMask = layer.mask,
+      draftMask = initialMask,
+      brushStrength = 100,
+      brushSize = 28,
+      mode = MaskBrushMode.BRUSH,
+      showOverlay = true,
+    )
+    updateState(render = true, forceRender = true) { s ->
+      s.copy(
+        sheet = null,
+        isScrubbing = false,
+        showParamMenu = false,
+        splitCompareEnabled = false,
+        eyedropperActive = false,
+        loupePosition = null,
+        edit = s.edit.setCompareOriginal(false).cancelActiveTool(),
+        maskEditor = maskState,
+      )
+    }
+    return true
+  }
+
+  private fun buildMaskStroke(
+    points: List<Point2D>,
+    editor: LayerMaskEditorState,
+  ): BrushStroke {
+    val treatAsEraser = editor.mode == MaskBrushMode.ERASER || editor.brushStrength == 0
+    val flow = if (editor.brushStrength == 0) 1.0 else LayerMaskSupport.strengthToFlow(editor.brushStrength)
+    return BrushStroke(
+      points = points,
+      size = LayerMaskSupport.sizeToNormalized(editor.brushSize),
+      flow = flow,
+      hardness = 0.25,
+      eraser = LayerMaskSupport.effectiveEraser(
+        eraserMode = treatAsEraser,
+        inverted = editor.draftMask.inverted,
+      ),
+    )
+  }
+
+  /** Starts an interactive brush/eraser stroke at normalized canvas UV ([x], [y]). */
+  fun beginMaskStroke(x: Double, y: Double) {
+    val state = _uiState.value
+    val editor = state.maskEditor ?: return
+    if (editor.mode == MaskBrushMode.MOVE) return
+    val pt = Point2D(x.coerceIn(0.0, 1.0), y.coerceIn(0.0, 1.0))
+    val stroke = buildMaskStroke(listOf(pt), editor)
+    updateState(render = true) { s ->
+      val cur = s.maskEditor ?: return@updateState s
+      s.copy(maskEditor = cur.copy(activeStroke = stroke))
+    }
+  }
+
+  /** Appends a normalized canvas UV point to the active brush/eraser stroke. */
+  fun appendMaskStrokePoint(x: Double, y: Double) {
+    val state = _uiState.value
+    val editor = state.maskEditor ?: return
+    val active = editor.activeStroke ?: return
+    val pt = Point2D(x.coerceIn(0.0, 1.0), y.coerceIn(0.0, 1.0))
+    val last = active.points.lastOrNull()
+    if (last != null && kotlin.math.hypot(pt.x - last.x, pt.y - last.y) < 0.0025) return
+    val updated = active.copy(points = active.points + pt)
+    updateState(render = true) { s ->
+      val cur = s.maskEditor ?: return@updateState s
+      s.copy(maskEditor = cur.copy(activeStroke = updated))
+    }
+  }
+
+  /** Commits the in-progress stroke as one undoable entry on the mask undo stack. */
+  fun finishMaskStroke() {
+    val state = _uiState.value
+    val editor = state.maskEditor ?: return
+    val active = editor.activeStroke ?: return
+    addMaskStroke(active)
+  }
+
+  /** Discards an in-progress stroke (e.g. when a second finger initiates zoom/pan). */
+  fun cancelActiveMaskStroke() {
+    if (_uiState.value.maskEditor?.activeStroke == null) return
+    updateState(render = true) { s ->
+      val cur = s.maskEditor ?: return@updateState s
+      s.copy(maskEditor = cur.copy(activeStroke = null))
+    }
+  }
+
+  /** Appends [stroke] to the draft mask as a single undoable edit. */
+  fun addMaskStroke(stroke: BrushStroke) {
+    val state = _uiState.value
+    if (state.maskEditor == null) return
+    updateState(render = true) { s ->
+      val cur = s.maskEditor ?: return@updateState s
+      val nextMask = cur.draftMask.copy(strokes = cur.draftMask.strokes + stroke)
+      s.copy(maskEditor = cur.pushUndo(nextMask))
+    }
+  }
+
+  fun undoMaskStroke() {
+    val state = _uiState.value
+    val editor = state.maskEditor ?: return
+    if (!editor.canUndo) return
+    updateState(render = true) { s ->
+      val cur = s.maskEditor ?: return@updateState s
+      if (cur.undoStack.isEmpty()) return@updateState s
+      val prev = cur.undoStack.last()
+      s.copy(
+        maskEditor = cur.copy(
+          draftMask = prev,
+          activeStroke = null,
+          undoStack = cur.undoStack.dropLast(1),
+          redoStack = (cur.redoStack.takeLast(CanonicalSpecs.HISTORY_LIMIT - 1) + cur.draftMask),
+        ),
+      )
+    }
+  }
+
+  fun redoMaskStroke() {
+    val state = _uiState.value
+    val editor = state.maskEditor ?: return
+    if (!editor.canRedo) return
+    updateState(render = true) { s ->
+      val cur = s.maskEditor ?: return@updateState s
+      if (cur.redoStack.isEmpty()) return@updateState s
+      val next = cur.redoStack.last()
+      s.copy(
+        maskEditor = cur.copy(
+          draftMask = next,
+          activeStroke = null,
+          undoStack = (cur.undoStack.takeLast(CanonicalSpecs.HISTORY_LIMIT - 1) + cur.draftMask),
+          redoStack = cur.redoStack.dropLast(1),
+        ),
+      )
+    }
+  }
+
+  fun toggleMaskOverlay() {
+    if (_uiState.value.maskEditor == null) return
+    updateState(render = true) { s ->
+      val cur = s.maskEditor ?: return@updateState s
+      s.copy(maskEditor = cur.copy(showOverlay = !cur.showOverlay))
+    }
+  }
+
+  fun toggleMaskInvert() {
+    if (_uiState.value.maskEditor == null) return
+    updateState(render = true) { s ->
+      val cur = s.maskEditor ?: return@updateState s
+      val nextMask = cur.draftMask.copy(inverted = !cur.draftMask.inverted)
+      s.copy(maskEditor = cur.pushUndo(nextMask))
+    }
+  }
+
+  fun setMaskBrushMode(mode: MaskBrushMode) {
+    if (_uiState.value.maskEditor == null) return
+    updateState { s ->
+      val cur = s.maskEditor ?: return@updateState s
+      s.copy(maskEditor = cur.copy(mode = mode, activeStroke = null))
+    }
+  }
+
+  fun setMaskBrushStrength(strength: Int) {
+    if (_uiState.value.maskEditor == null) return
+    val clamped = strength.coerceIn(0, 100)
+    updateState { s ->
+      val cur = s.maskEditor ?: return@updateState s
+      s.copy(maskEditor = cur.copy(brushStrength = clamped))
+    }
+  }
+
+  fun setMaskBrushSize(size: Int) {
+    if (_uiState.value.maskEditor == null) return
+    val clamped = size.coerceIn(5, 100)
+    updateState { s ->
+      val cur = s.maskEditor ?: return@updateState s
+      s.copy(maskEditor = cur.copy(brushSize = clamped))
+    }
+  }
+
+  /** Discards all draft mask edits and re-renders the full committed stack. */
+  fun cancelLayerMask() {
+    if (_uiState.value.maskEditor == null) return
+    updateState(render = true, forceRender = true) { s ->
+      s.copy(
+        maskEditor = null,
+        edit = s.edit.setCompareOriginal(false),
+      )
+    }
+  }
+
+  /** Commits the draft mask onto its layer and re-renders downstream layers. */
+  fun applyLayerMask(): Boolean {
+    val state = _uiState.value
+    val editor = state.maskEditor ?: return false
+    val idx = editor.layerIndex
+    val layer = state.layers.getOrNull(idx)
+    if (layer == null || layer.id != editor.layerId) {
+      cancelLayerMask()
+      return false
+    }
+    val finalMask = if (editor.draftMask.isActive) {
+      editor.draftMask.copy(showOverlay = false)
+    } else {
+      null
+    }
+    updateState(render = true, forceRender = true) { s ->
+      val target = s.layers.getOrNull(idx)
+      val nextEdit = if (target != null && target.mask != finalMask) {
+        val nextLayers = s.layers.mapIndexed { i, item ->
+          if (i == idx) item.copy(mask = finalMask) else item
+        }
+        s.edit.setCompareOriginal(false).replaceLayers(nextLayers)
+      } else {
+        s.edit.setCompareOriginal(false)
+      }
+      s.copy(
+        maskEditor = null,
+        edit = nextEdit,
+      )
+    }
+    return true
   }
 
   // ------------------------------------------------------------------
@@ -2953,6 +3207,10 @@ class EditorViewModel(
     }
     if (state.sheet != null) {
       closeSheet()
+      return true
+    }
+    if (state.maskEditor != null) {
+      cancelLayerMask()
       return true
     }
     if (state.edit.activeTool != null) {

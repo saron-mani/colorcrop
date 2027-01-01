@@ -34,6 +34,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Redo
 import androidx.compose.material.icons.automirrored.outlined.Undo
+import androidx.compose.material.icons.outlined.Brush
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ContentPaste
@@ -340,6 +341,7 @@ private fun StackSheet(
   val session = state.videoSession
   val isVideo = session != null
   val layers = state.layers
+  var expandedLayerId by remember { mutableStateOf<String?>(null) }
   var pasteFeedback by remember { mutableStateOf<String?>(null) }
   val context = LocalContext.current
   val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -398,14 +400,26 @@ private fun StackSheet(
           } else {
             "Layer $layerNumber"
           }
+          val maskable = app.colorcrop.editor.engine.model.LayerMaskSupport.isMaskableTool(layer.tool)
+          val hasMask = app.colorcrop.editor.engine.model.LayerMaskSupport.hasActiveMask(layer.mask)
           StackLayerRow(
             layer = layer,
             name = state.toolName(layer.tool),
             layerNumber = layerNumber,
             layerLabel = layerLabel,
+            expanded = expandedLayerId == layer.id,
+            hasMask = hasMask,
+            maskable = maskable,
+            onRowClick = {
+              expandedLayerId = if (expandedLayerId == layer.id) null else layer.id
+            },
             onToggle = { viewModel.toggleLayer(originalIndex) },
             onEdit = { viewModel.reopenLayer(originalIndex) },
-            onDelete = { viewModel.deleteLayer(originalIndex) },
+            onMask = { viewModel.openLayerMask(originalIndex) },
+            onDelete = {
+              if (expandedLayerId == layer.id) expandedLayerId = null
+              viewModel.deleteLayer(originalIndex)
+            },
           )
         }
       }
@@ -504,59 +518,151 @@ private fun StackLayerRow(
   onDelete: () -> Unit,
   layerLabel: String = "Layer $layerNumber",
   showActions: Boolean = true,
+  expanded: Boolean = false,
+  hasMask: Boolean = false,
+  maskable: Boolean = true,
+  onRowClick: () -> Unit = {},
+  onMask: () -> Unit = {},
 ) {
   val shape = RoundedCornerShape(SsDimens.Radius10)
-  Row(
+  Column(
     modifier = Modifier
       .fillMaxWidth()
       .clip(shape)
-      .background(SsTheme.surfaceIcon)
-      .border(1.dp, SsTheme.borderSoft, shape)
-      .padding(horizontal = SsDimens.Space12, vertical = SsDimens.Space10),
-    verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.spacedBy(SsDimens.Space4),
+      .background(if (expanded && showActions) SsTheme.rowSelected else SsTheme.surfaceIcon)
+      .border(1.dp, if (expanded && showActions) SsTheme.accent.copy(alpha = 0.5f) else SsTheme.borderSoft, shape),
   ) {
-    ToolIcon(
-      toolId = layer.tool,
-      size = SsDimens.LayersIconSize,
-      tint = if (layer.enabled) SsTheme.textPrimary else SsTheme.textMuted,
-    )
-    Column(modifier = Modifier.weight(1f).padding(start = SsDimens.Space4)) {
-      Text(
-        text = name,
-        style = SsType.BodyStrong,
-        color = if (layer.enabled) SsTheme.textPrimary else SsTheme.textMuted,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-      )
-      Text(
-        text = layerLabel,
-        style = SsType.QuickLabel,
-        color = SsTheme.textSub,
-      )
-    }
-    if (showActions) {
-      StackIconButton(
-        icon = Icons.Outlined.RemoveRedEye,
-        contentDescription = if (layer.enabled) "Disable layer" else "Enable layer",
-        enabled = true,
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .then(if (showActions) Modifier.clickable(role = Role.Button, onClick = onRowClick) else Modifier)
+        .padding(horizontal = SsDimens.Space12, vertical = SsDimens.Space10),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(SsDimens.Space4),
+    ) {
+      ToolIcon(
+        toolId = layer.tool,
+        size = SsDimens.LayersIconSize,
         tint = if (layer.enabled) SsTheme.textPrimary else SsTheme.textMuted,
-        onClick = onToggle,
       )
-      StackIconButton(
-        icon = Icons.Outlined.Edit,
-        contentDescription = "Edit layer",
-        enabled = true,
-        onClick = onEdit,
-      )
-      StackIconButton(
-        icon = Icons.Outlined.Delete,
-        contentDescription = "Delete layer",
-        enabled = true,
-        tint = SsTheme.danger,
-        onClick = onDelete,
-      )
+      Column(modifier = Modifier.weight(1f).padding(start = SsDimens.Space4)) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(SsDimens.Space6),
+        ) {
+          Text(
+            text = name,
+            style = SsType.BodyStrong,
+            color = if (layer.enabled) SsTheme.textPrimary else SsTheme.textMuted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
+          )
+          if (hasMask) {
+            Row(
+              modifier = Modifier
+                .clip(RoundedCornerShape(SsDimens.RadiusPill))
+                .background(SsTheme.accentDim)
+                .border(0.5.dp, SsTheme.accent.copy(alpha = 0.7f), RoundedCornerShape(SsDimens.RadiusPill))
+                .padding(horizontal = 6.dp, vertical = 1.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+              Icon(
+                imageVector = Icons.Outlined.Brush,
+                contentDescription = "Masked layer",
+                tint = SsTheme.accent,
+                modifier = Modifier.size(10.dp),
+              )
+              Text(
+                text = "Mask",
+                style = TextStyle(fontSize = 9.sp, fontWeight = FontWeight.SemiBold),
+                color = SsTheme.accent,
+              )
+            }
+          }
+        }
+        Text(
+          text = layerLabel,
+          style = SsType.QuickLabel,
+          color = SsTheme.textSub,
+        )
+      }
+      if (showActions) {
+        StackIconButton(
+          icon = Icons.Outlined.RemoveRedEye,
+          contentDescription = if (layer.enabled) "Disable layer" else "Enable layer",
+          enabled = true,
+          tint = if (layer.enabled) SsTheme.textPrimary else SsTheme.textMuted,
+          onClick = onToggle,
+        )
+      }
     }
+    if (showActions && expanded) {
+      Box(
+        modifier = Modifier
+          .fillMaxWidth()
+          .height(0.5.dp)
+          .background(SsTheme.divider),
+      )
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .padding(horizontal = SsDimens.Space8, vertical = SsDimens.Space4),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceEvenly,
+      ) {
+        StackInlineAction(
+          icon = Icons.Outlined.Edit,
+          label = "Edit",
+          tint = SsTheme.textPrimary,
+          onClick = onEdit,
+        )
+        if (maskable) {
+          StackInlineAction(
+            icon = Icons.Outlined.Brush,
+            label = "Mask",
+            tint = if (hasMask) SsTheme.accent else SsTheme.textPrimary,
+            onClick = onMask,
+          )
+        }
+        StackInlineAction(
+          icon = Icons.Outlined.Delete,
+          label = "Delete",
+          tint = SsTheme.danger,
+          onClick = onDelete,
+        )
+      }
+    }
+  }
+}
+
+@Composable
+private fun StackInlineAction(
+  icon: ImageVector,
+  label: String,
+  tint: Color,
+  onClick: () -> Unit,
+) {
+  Row(
+    modifier = Modifier
+      .clip(RoundedCornerShape(SsDimens.Radius8))
+      .clickable(role = Role.Button, onClick = onClick)
+      .padding(horizontal = SsDimens.Space12, vertical = SsDimens.Space6),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(SsDimens.Space6),
+  ) {
+    Icon(
+      imageVector = icon,
+      contentDescription = label,
+      tint = tint,
+      modifier = Modifier.size(16.dp),
+    )
+    Text(
+      text = label,
+      style = SsType.QuickLabel,
+      color = tint,
+    )
   }
 }
 

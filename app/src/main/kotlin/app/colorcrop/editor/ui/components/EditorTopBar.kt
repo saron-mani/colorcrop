@@ -27,6 +27,7 @@ import androidx.compose.material.icons.outlined.Compare
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.Movie
+import androidx.compose.material.icons.outlined.Opacity
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.RemoveRedEye
 import androidx.compose.material3.Icon
@@ -72,6 +73,7 @@ fun EditorTopBar(
   onOpenPhoto: () -> Unit,
   compact: Boolean = false,
 ) {
+  val maskEditor = state.maskEditor
   val activeTool = state.activeTool
   val hasPhoto = state.photo != null
   val hasVideoSession = state.videoSession != null
@@ -88,7 +90,48 @@ fun EditorTopBar(
       .padding(horizontal = 4.dp),
     verticalAlignment = Alignment.CenterVertically,
   ) {
-    if (activeTool == null) {
+    if (maskEditor != null) {
+      Text(
+        text = "Layer Mask",
+        style = TextStyle(fontSize = if (compact) 16.sp else 18.sp, fontWeight = FontWeight.Medium),
+        color = UiRefColors.TextPrimary,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.weight(1f).padding(start = 12.dp, end = 4.dp),
+      )
+      TopBarAction(
+        icon = Icons.Outlined.Opacity,
+        contentDescription = if (maskEditor.showOverlay) "Hide red mask overlay" else "Show red mask overlay",
+        enabled = true,
+        active = maskEditor.showOverlay,
+        activeTint = Color(0xFFF2332E),
+        onClick = viewModel::toggleMaskOverlay,
+        compact = tight,
+      )
+      TopBarAction(
+        icon = Icons.AutoMirrored.Outlined.Undo,
+        contentDescription = "Undo mask stroke",
+        enabled = maskEditor.canUndo,
+        onClick = viewModel::undoMaskStroke,
+        compact = tight,
+      )
+      TopBarAction(
+        icon = Icons.AutoMirrored.Outlined.Redo,
+        contentDescription = "Redo mask stroke",
+        enabled = maskEditor.canRedo,
+        onClick = viewModel::redoMaskStroke,
+        compact = tight,
+      )
+      HoldIconButton(
+        icon = Icons.Outlined.RemoveRedEye,
+        contentDescription = "Hold to compare original",
+        enabled = hasPhoto,
+        active = state.isComparingOriginal,
+        onStart = { viewModel.setCompareOriginal(true) },
+        onEnd = { viewModel.setCompareOriginal(false) },
+        compact = tight,
+      )
+    } else if (activeTool == null) {
       Box(
         modifier = Modifier
           .size(if (tight) 44.dp else 48.dp)
@@ -215,11 +258,12 @@ private fun TopBarAction(
   enabled: Boolean,
   onClick: () -> Unit,
   active: Boolean = false,
+  activeTint: Color = UiRefColors.Accent,
   compact: Boolean = false,
 ) {
   val tint = when {
     !enabled -> UiRefColors.Disabled
-    active -> UiRefColors.Accent
+    active -> activeTint
     else -> UiRefColors.IconInactive
   }
   Box(

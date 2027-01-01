@@ -98,12 +98,15 @@ object StackSerializer {
         return out
     }
 
-    fun maskToMap(mask: LayerMask): JsonMap = linkedMapOf(
+    fun maskToMap(mask: LayerMask): JsonMap = linkedMapOf<String, Any?>(
         "type" to mask.type,
         "strokes" to mask.strokes.map { strokeToMap(it) },
         "inverted" to mask.inverted,
         "showOverlay" to mask.showOverlay,
-    )
+    ).apply {
+        if (mask.offsetX != 0.0) put("offsetX", mask.offsetX)
+        if (mask.offsetY != 0.0) put("offsetY", mask.offsetY)
+    }
 
     fun strokeToMap(stroke: BrushStroke): JsonMap = linkedMapOf(
         "points" to stroke.points.map { linkedMapOf<String, Any?>("x" to it.x, "y" to it.y) },
@@ -124,6 +127,8 @@ object StackSerializer {
         } ?: emptyList(),
         inverted = map.bool("inverted", false),
         showOverlay = map.bool("showOverlay", false),
+        offsetX = map.num("offsetX", 0.0),
+        offsetY = map.num("offsetY", 0.0),
     )
 
     fun strokeFromMap(map: JsonMap): BrushStroke? {

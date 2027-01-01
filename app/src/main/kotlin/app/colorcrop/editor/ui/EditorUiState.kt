@@ -5,14 +5,54 @@ import app.colorcrop.editor.engine.gpu.PreviewFrame
 import app.colorcrop.editor.engine.io.DecodedImage
 import app.colorcrop.editor.engine.io.ImageSource
 import app.colorcrop.editor.engine.model.ActiveToolDraft
+import app.colorcrop.editor.engine.model.BrushStroke
+import app.colorcrop.editor.engine.model.CanonicalSpecs
 import app.colorcrop.editor.engine.model.EditLayer
 import app.colorcrop.editor.engine.model.EditState
+import app.colorcrop.editor.engine.model.LayerMask
 import app.colorcrop.editor.engine.model.SavedLook
 import app.colorcrop.editor.engine.video.KeyframeTrack
 import app.colorcrop.editor.engine.video.VideoMediaInfo
 import app.colorcrop.editor.engine.video.VideoModeSupport
 import app.colorcrop.editor.engine.video.VideoResolutionPreset
 import app.colorcrop.editor.engine.video.VideoSessionMeta
+
+/** Active interaction mode inside the Layer Mask editor. */
+enum class MaskBrushMode { BRUSH, ERASER, MOVE }
+
+/** Draft state for editing a single layer's brush mask inside the unified editor. */
+data class LayerMaskEditorState(
+  val layerIndex: Int,
+  val layerId: String,
+  val toolId: String,
+  val originalMask: LayerMask?,
+  val draftMask: LayerMask,
+  val activeStroke: BrushStroke? = null,
+  val undoStack: List<LayerMask> = emptyList(),
+  val redoStack: List<LayerMask> = emptyList(),
+  val brushStrength: Int = 100,
+  val brushSize: Int = 28,
+  val mode: MaskBrushMode = MaskBrushMode.BRUSH,
+  val showOverlay: Boolean = true,
+) {
+  val canUndo: Boolean get() = undoStack.isNotEmpty()
+  val canRedo: Boolean get() = redoStack.isNotEmpty()
+
+  /** Mask rendered in live preview (draft strokes + in-progress stroke + overlay flag). */
+  val effectiveMask: LayerMask
+    get() = if (activeStroke != null) {
+      draftMask.copy(strokes = draftMask.strokes + activeStroke, showOverlay = showOverlay)
+    } else {
+      draftMask.copy(showOverlay = showOverlay)
+    }
+
+  fun pushUndo(next: LayerMask): LayerMaskEditorState = copy(
+    draftMask = next,
+    activeStroke = null,
+    undoStack = (undoStack.takeLast(CanonicalSpecs.HISTORY_LIMIT - 1) + draftMask),
+    redoStack = emptyList(),
+  )
+}
 
 /** The three single-screen modes from `MIGRATION_SPEC.md` §2. */
 enum class EditorMode { EMPTY, IDLE, ACTIVE_TOOL }
@@ -160,13 +200,16 @@ data class EditorUiState(
   val activeLookId: String? = null,
   /** Layer ids owned by the active look, removed together when switching/toggling. */
   val activeLookLayerIds: Set<String> = emptySet(),
+  /** Active Layer Mask brush editor session, or null outside mask mode. */
+  val maskEditor: LayerMaskEditorState? = null,
 ) {
   val hasPhoto: Boolean get() = photo != null
   val hasVideo: Boolean get() = videoSession != null
   val isVideoMode: Boolean get() = videoSession != null
+  val isEditingMask: Boolean get() = maskEditor != null
   /** Contextual keyframe timeline is visible ONLY for Selective and Vignette in video mode. */
   val showKeyframeTimeline: Boolean
-    get() = videoSession != null && VideoModeSupport.isKeyframeTimelineTool(edit.activeTool?.tool)
+    get() = videoSession != null && maskEditor == null && VideoModeSupport.isKeyframeTimelineTool(edit.activeTool?.tool)
   val activeVideoDurationMs: Long get() = videoSession?.durationMs ?: 0L
   val activeVideoKeyframes: List<KeyframeTrack> get() = videoSession?.keyframes ?: emptyList()
   val isComparingOriginal: Boolean get() = edit.compareOriginal
@@ -187,9 +230,9 @@ data class EditorUiState(
   val splitX: Double?
     get() = if (splitCompareEnabled && photo != null) splitCompareX.toDouble() else null
 
-  /** Back gesture has something to dismiss (frame picker, sheet, active tool, video session). */
+  /** Back gesture has something to dismiss (frame picker, sheet, mask editor, active tool, video session). */
   val canHandleBack: Boolean
-    get() = sheet != null || edit.activeTool != null || pendingVideoPicker != null || videoSession != null
+    get() = sheet != null || maskEditor != null || edit.activeTool != null || pendingVideoPicker != null || videoSession != null
 
   fun toolName(toolId: String): String = toolNames[toolId] ?: toolId
 
