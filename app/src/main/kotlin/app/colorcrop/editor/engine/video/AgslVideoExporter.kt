@@ -71,6 +71,14 @@ import kotlinx.coroutines.withContext
  *    stamps exact source PTS via `EGLExt.eglPresentationTimeANDROID`, and muxes
  *    to MP4 with lossless direct audio copy into `Movies/colorCrop` (`IS_PENDING` 1→0).
  */
+/** Progress snapshot reported during video export. */
+data class VideoExportProgress(
+    val fraction: Float,
+    val frameIndex: Long,
+    val estimatedTotalFrames: Long,
+    val softwareEncode: Boolean = false,
+)
+
 class AgslVideoExporter(private val context: Context) {
 
     @Volatile
@@ -85,6 +93,7 @@ class AgslVideoExporter(private val context: Context) {
     suspend fun export(
         config: VideoExportConfig,
         onProgress: (Float) -> Unit = {},
+        onDetailedProgress: ((VideoExportProgress) -> Unit)? = null,
     ): Uri {
         cancelled = false
         val appContext = context.applicationContext
@@ -100,7 +109,14 @@ class AgslVideoExporter(private val context: Context) {
         try {
             val activeCoroutine = coroutineContext
             withContext(exportDispatcher) {
-                runExport(appContext, config, tempFile, { activeCoroutine.isActive && !cancelled }, onProgress)
+                runExport(
+                    appContext = appContext,
+                    config = config,
+                    tempFile = tempFile,
+                    isAlive = { activeCoroutine.isActive && !cancelled },
+                    onProgress = onProgress,
+                    onDetailedProgress = onDetailedProgress,
+                )
             }
             if (cancelled || !coroutineContext.isActive) {
                 throw CancellationException("Export cancelled")
@@ -122,11 +138,12 @@ class AgslVideoExporter(private val context: Context) {
         tempFile: File,
         isAlive: () -> Boolean,
         onProgress: (Float) -> Unit,
+        onDetailedProgress: ((VideoExportProgress) -> Unit)?,
     ) {
         val uri = Uri.parse(config.inputUri)
         val probe = probeSource(appContext, uri, config)
         val enabledLayers = config.layers.filter { it.enabled }
-        val resolved = VideoCodecCapabilities.resolveExportSize(
+        val plan = VideoCodecCapabilities.planExport(
             srcDisplayWidth = probe.displayWidth,
             srcDisplayHeight = probe.displayHeight,
             layers = enabledLayers,
@@ -134,8 +151,8 @@ class AgslVideoExporter(private val context: Context) {
             fps = probe.fps,
             mime = MediaFormat.MIMETYPE_VIDEO_AVC,
         )
-        val outW = resolved.width
-        val outH = resolved.height
+        val outW = plan.width
+        val outH = plan.height
         val (decodeW, decodeH) = VideoExportMath.decodeTargetSizeForOutput(
             srcDisplayWidth = probe.displayWidth,
             srcDisplayHeight = probe.displayHeight,
@@ -146,13 +163,11 @@ class AgslVideoExporter(private val context: Context) {
         if (outW <= 0 || outH <= 0 || decodeW <= 0 || decodeH <= 0) {
             throw IOException("Invalid video export dimensions (${outW}x$outH)")
         }
-        if (resolved.cappedFrom4kTo1080p) {
-            Log.i(
-                TAG,
-                "Device lacks 4K H.264 encode for ${probe.displayWidth}x${probe.displayHeight}; " +
-                    "exporting at ${outW}x$outH (${resolved.fallbackNote})",
-            )
-        }
+        Log.i(
+            TAG,
+            "Export plan: ${plan.encodePath} ${plan.encoderMime} (${plan.encoderName ?: "default"}) " +
+                "${probe.displayWidth}x${probe.displayHeight} -> ${outW}x$outH @ ${probe.fps} fps",
+        )
         val videoMime = probe.videoFormat.getString(MediaFormat.KEY_MIME)
             ?: throw IOException("Video track missing MIME type")
         val decoderChoices = VideoCodecCapabilities.decoderCandidates(
@@ -173,6 +188,7 @@ class AgslVideoExporter(private val context: Context) {
                     probe = probe,
                     videoMime = videoMime,
                     decoderName = choice.name.takeIf { it.isNotEmpty() },
+                    plan = plan,
                     config = config,
                     enabledLayers = enabledLayers,
                     outW = outW,
@@ -182,6 +198,7 @@ class AgslVideoExporter(private val context: Context) {
                     tempFile = tempFile,
                     isAlive = isAlive,
                     onProgress = onProgress,
+                    onDetailedProgress = onDetailedProgress,
                 )
                 return
             } catch (c: CancellationException) {
@@ -203,12 +220,94 @@ class AgslVideoExporter(private val context: Context) {
         throw lastError ?: IOException("Video export failed")
     }
 
+    private class ConfiguredEncoder(
+        val codec: MediaCodec,
+        val inputSurface: Surface?,
+        val useByteBuffer: Boolean,
+        val colorFormat: Int,
+    )
+
+    private fun createAndConfigureEncoder(
+        plan: ExportResolutionPlan,
+        outW: Int,
+        outH: Int,
+        fpsInt: Int,
+        bitrate: Int,
+    ): ConfiguredEncoder {
+        fun buildFormat(colorFormat: Int): MediaFormat =
+            MediaFormat.createVideoFormat(plan.encoderMime, outW, outH).apply {
+                setInteger(MediaFormat.KEY_COLOR_FORMAT, colorFormat)
+                setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
+                setInteger(MediaFormat.KEY_FRAME_RATE, fpsInt)
+                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+            }
+
+        fun openCodec(): MediaCodec =
+            if (plan.encoderName != null) {
+                MediaCodec.createByCodecName(plan.encoderName)
+            } else {
+                MediaCodec.createEncoderByType(plan.encoderMime)
+            }
+
+        // Try Surface input first (zero CPU YUV conversion).
+        var surfaceCodec: MediaCodec? = null
+        val surfaceErr = try {
+            val codec = openCodec()
+            surfaceCodec = codec
+            codec.configure(
+                buildFormat(MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface),
+                null,
+                null,
+                MediaCodec.CONFIGURE_FLAG_ENCODE,
+            )
+            val surface = codec.createInputSurface()
+            codec.start()
+            return ConfiguredEncoder(
+                codec = codec,
+                inputSurface = surface,
+                useByteBuffer = false,
+                colorFormat = MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface,
+            )
+        } catch (t: Throwable) {
+            runCatching { surfaceCodec?.release() }
+            t
+        }
+
+        // Software encoders at 4K may reject Surface input; fall back to YUV420Flexible ByteBuffers.
+        if (plan.encodePath != EncodePath.SOFTWARE) throw surfaceErr
+        Log.w(
+            TAG,
+            "Surface input rejected by software encoder ${plan.encoderName ?: plan.encoderMime} at ${outW}x$outH; " +
+                "falling back to COLOR_FormatYUV420Flexible",
+            surfaceErr,
+        )
+        val yuvFormat = MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible
+        val codec = openCodec()
+        return try {
+            codec.configure(buildFormat(yuvFormat), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            codec.start()
+            val actualFmt = runCatching {
+                codec.inputFormat.getInteger(MediaFormat.KEY_COLOR_FORMAT)
+            }.getOrDefault(yuvFormat)
+            ConfiguredEncoder(
+                codec = codec,
+                inputSurface = null,
+                useByteBuffer = true,
+                colorFormat = actualFmt,
+            )
+        } catch (t: Throwable) {
+            runCatching { codec.release() }
+            throw t
+        }
+    }
+
     private fun runExportAttempt(
         appContext: Context,
         uri: Uri,
         probe: SourceProbe,
         videoMime: String,
         decoderName: String?,
+        plan: ExportResolutionPlan,
         config: VideoExportConfig,
         enabledLayers: List<EditLayer>,
         outW: Int,
@@ -218,9 +317,20 @@ class AgslVideoExporter(private val context: Context) {
         tempFile: File,
         isAlive: () -> Boolean,
         onProgress: (Float) -> Unit,
+        onDetailedProgress: ((VideoExportProgress) -> Unit)?,
     ) {
-        val bitrate = VideoExportMath.bitrateBps(outW, outH, probe.fps)
+        val rawBitrate = VideoExportMath.bitrateBps(outW, outH, probe.fps)
+        val bitrate = if (plan.encoderMime == MediaFormat.MIMETYPE_VIDEO_HEVC) {
+            (rawBitrate * 0.8f).roundToInt().coerceAtLeast(2_000_000)
+        } else {
+            rawBitrate
+        }
         val fpsInt = probe.fps.roundToInt().coerceIn(15, 120)
+        val estimatedTotalFrames = if (probe.durationUs > 0L) {
+            max(1L, ((probe.durationUs.toDouble() / 1_000_000.0) * probe.fps).roundToInt().toLong())
+        } else {
+            0L
+        }
 
         val videoExtractor = MediaExtractor()
         var audioExtractor: MediaExtractor? = null
@@ -245,30 +355,22 @@ class AgslVideoExporter(private val context: Context) {
             bindExtractor(appContext, videoExtractor, uri)
             videoExtractor.selectTrack(probe.videoTrackIndex)
 
-            val encFormat = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, outW, outH).apply {
-                setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-                setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
-                setInteger(MediaFormat.KEY_FRAME_RATE, fpsInt)
-                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
-            }
-            val preferredEnc = VideoCodecCapabilities.preferredEncoderName(
-                mime = MediaFormat.MIMETYPE_VIDEO_AVC,
-                width = outW,
-                height = outH,
-                fps = probe.fps,
-            )
-            encoder = (if (preferredEnc != null) {
-                MediaCodec.createByCodecName(preferredEnc)
+            val configuredEnc = createAndConfigureEncoder(plan, outW, outH, fpsInt, bitrate)
+            encoder = configuredEnc.codec
+            encoderSurface = configuredEnc.inputSurface
+            val useByteBuffer = configuredEnc.useByteBuffer
+            val encColorFormat = configuredEnc.colorFormat
+
+            // Pre-allocate reused YUV420 buffers ONLY for software ByteBuffer fallback (zero per-frame heap churn).
+            val reusedArgb: IntArray? = if (useByteBuffer) IntArray(outW * outH) else null
+            val reusedYuvBuf: ByteBuffer? = if (useByteBuffer) {
+                ByteBuffer.allocateDirect(outW * outH + ((outW * outH) ushr 1))
             } else {
-                MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-            }).apply {
-                configure(encFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-                encoderSurface = createInputSurface()
-                start()
+                null
             }
 
             egl = EglPipeline(
-                encoderSurface = encoderSurface!!,
+                encoderSurface = encoderSurface,
                 decodeW = decodeW,
                 decodeH = decodeH,
                 outW = outW,
@@ -442,17 +544,6 @@ class AgslVideoExporter(private val context: Context) {
                             } else {
                                 KeyframeEvaluator.evaluateLayers(enabledLayers, config.keyframes, timeMs)
                             }
-                            renderAndUploadFrame(
-                                egl = egl,
-                                input = decodeBitmap,
-                                frameLayers = frameLayers,
-                                outW = outW,
-                                outH = outH,
-                                stackRenderer = stackRenderer,
-                                auxProvider = auxProvider,
-                                stagePaint = stagePaint,
-                            )
-
                             val monoPtsUs = if (lastVideoPtsUs == Long.MIN_VALUE || rawPtsUs > lastVideoPtsUs) {
                                 rawPtsUs
                             } else {
@@ -460,8 +551,37 @@ class AgslVideoExporter(private val context: Context) {
                             }
                             lastVideoPtsUs = monoPtsUs
 
-                            egl.makeEncodeCurrent()
-                            egl.drawTextureToEncoder(monoPtsUs * 1000L)
+                            if (useByteBuffer) {
+                                renderAndQueueYuvFrame(
+                                    encoder = encoder,
+                                    input = decodeBitmap,
+                                    frameLayers = frameLayers,
+                                    outW = outW,
+                                    outH = outH,
+                                    ptsUs = monoPtsUs,
+                                    colorFormat = encColorFormat,
+                                    reusedArgb = reusedArgb!!,
+                                    reusedYuvBuf = reusedYuvBuf!!,
+                                    stackRenderer = stackRenderer,
+                                    auxProvider = auxProvider,
+                                    stagePaint = stagePaint,
+                                    drain = { drainEncoder(endOfStream = false) },
+                                    isAlive = isAlive,
+                                )
+                            } else {
+                                renderAndUploadFrame(
+                                    egl = egl,
+                                    input = decodeBitmap,
+                                    frameLayers = frameLayers,
+                                    outW = outW,
+                                    outH = outH,
+                                    stackRenderer = stackRenderer,
+                                    auxProvider = auxProvider,
+                                    stagePaint = stagePaint,
+                                )
+                                egl.makeEncodeCurrent()
+                                egl.drawTextureToEncoder(monoPtsUs * 1000L)
+                            }
                             drainEncoder(endOfStream = false)
 
                             framesProcessed++
@@ -471,12 +591,24 @@ class AgslVideoExporter(private val context: Context) {
                                 ((framesProcessed.toFloat() / (framesProcessed + 10f)) * 0.94f)
                             }
                             onProgress(frac)
+                            onDetailedProgress?.invoke(
+                                VideoExportProgress(
+                                    fraction = frac,
+                                    frameIndex = framesProcessed,
+                                    estimatedTotalFrames = estimatedTotalFrames,
+                                    softwareEncode = plan.encodePath == EncodePath.SOFTWARE,
+                                ),
+                            )
                         }
 
                         if (isEos) {
                             outputDone = true
                             if (!encoderSentEos) {
-                                encoder.signalEndOfInputStream()
+                                if (useByteBuffer) {
+                                    queueYuvEos(encoder, (lastVideoPtsUs + 1L).coerceAtLeast(0L), { drainEncoder(false) }, isAlive)
+                                } else {
+                                    encoder.signalEndOfInputStream()
+                                }
                                 encoderSentEos = true
                             }
                             drainEncoder(endOfStream = true)
@@ -527,6 +659,119 @@ class AgslVideoExporter(private val context: Context) {
             runCatching { GpuStageRenderer.closeCurrentThread() }
             decodeBitmap?.let { if (!it.isRecycled) runCatching { it.recycle() } }
         }
+    }
+
+    private fun renderAndQueueYuvFrame(
+        encoder: MediaCodec,
+        input: Bitmap,
+        frameLayers: List<EditLayer>,
+        outW: Int,
+        outH: Int,
+        ptsUs: Long,
+        colorFormat: Int,
+        reusedArgb: IntArray,
+        reusedYuvBuf: ByteBuffer,
+        stackRenderer: StackRenderer,
+        auxProvider: ExportAuxProvider,
+        stagePaint: Paint,
+        drain: () -> Unit,
+        isAlive: () -> Boolean,
+    ) {
+        var finalHw: Bitmap? = null
+        var softwareOut: Bitmap? = null
+        var fitted: Bitmap? = null
+        try {
+            val ready = if (frameLayers.isEmpty()) {
+                finalHw = null
+                if (input.width == outW && input.height == outH) {
+                    input
+                } else {
+                    Bitmap.createScaledBitmap(input, outW, outH, true).also { fitted = it }
+                }
+            } else {
+                val stages = StackPlan.planStages(frameLayers, input.width, input.height)
+                val rendered = executeStages(stages, input, outW, outH, stackRenderer, auxProvider, stagePaint)
+                finalHw = rendered
+                val sw = if (rendered.config == Bitmap.Config.HARDWARE) {
+                    rendered.copy(Bitmap.Config.ARGB_8888, false)
+                        ?: throw IOException("Unable to read rendered video frame into ARGB_8888")
+                } else {
+                    rendered
+                }
+                softwareOut = sw
+                if (sw.width == outW && sw.height == outH) sw
+                else Bitmap.createScaledBitmap(sw, outW, outH, true).also { fitted = it }
+            }
+            ready.getPixels(reusedArgb, 0, outW, 0, 0, outW, outH)
+        } finally {
+            fitted?.let { if (it !== input && !it.isRecycled) it.recycle() }
+            softwareOut?.let { if (it !== input && !it.isRecycled) it.recycle() }
+            finalHw?.let { if (it !== softwareOut && it !== input && !it.isRecycled) it.recycle() }
+        }
+        val inIdx = dequeueEncoderInputWithDrain(encoder, drain, isAlive)
+        val inputImage = runCatching { encoder.getInputImage(inIdx) }.getOrNull()
+        if (inputImage != null) {
+            try {
+                val planes = inputImage.planes
+                Yuv420Converter.argbToYuv420Planes(
+                    argb = reusedArgb,
+                    width = outW,
+                    height = outH,
+                    yBuf = planes[0].buffer,
+                    yRowStride = planes[0].rowStride,
+                    yPixelStride = planes[0].pixelStride,
+                    uBuf = planes[1].buffer,
+                    uRowStride = planes[1].rowStride,
+                    uPixelStride = planes[1].pixelStride,
+                    vBuf = planes[2].buffer,
+                    vRowStride = planes[2].rowStride,
+                    vPixelStride = planes[2].pixelStride,
+                )
+            } finally {
+                runCatching { inputImage.close() }
+            }
+            val sizeBytes = outW * outH + ((outW * outH) ushr 1)
+            encoder.queueInputBuffer(inIdx, 0, sizeBytes, ptsUs, 0)
+        } else {
+            val inBuf = encoder.getInputBuffer(inIdx)
+                ?: throw IOException("Encoder input buffer $inIdx was null")
+            if (colorFormat == COLOR_FORMAT_YUV420_PLANAR) {
+                Yuv420Converter.argbToI420(reusedArgb, outW, outH, reusedYuvBuf)
+            } else {
+                Yuv420Converter.argbToNv12(reusedArgb, outW, outH, reusedYuvBuf)
+            }
+            inBuf.clear()
+            inBuf.put(reusedYuvBuf)
+            encoder.queueInputBuffer(inIdx, 0, reusedYuvBuf.limit(), ptsUs, 0)
+        }
+    }
+
+    private fun dequeueEncoderInputWithDrain(
+        encoder: MediaCodec,
+        drain: () -> Unit,
+        isAlive: () -> Boolean,
+    ): Int {
+        var polls = 0
+        while (true) {
+            if (!isAlive()) throw CancellationException("Export cancelled")
+            val idx = encoder.dequeueInputBuffer(10_000L)
+            if (idx >= 0) return idx
+            drain()
+            polls++
+            if (polls >= MAX_EOS_EMPTY_POLLS) {
+                throw IOException("Timed out waiting for software encoder input buffer")
+            }
+        }
+    }
+
+    private fun queueYuvEos(
+        encoder: MediaCodec,
+        ptsUs: Long,
+        drain: () -> Unit,
+        isAlive: () -> Boolean,
+    ) {
+        val inIdx = dequeueEncoderInputWithDrain(encoder, drain, isAlive)
+        encoder.queueInputBuffer(inIdx, 0, 0, ptsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
     }
 
     private fun renderAndUploadFrame(
@@ -916,7 +1161,7 @@ class AgslVideoExporter(private val context: Context) {
      * 2D upload texture, and MediaCodec encoder input `EGLSurface`.
      */
     private class EglPipeline(
-        encoderSurface: Surface,
+        encoderSurface: Surface?,
         private val decodeW: Int,
         private val decodeH: Int,
         private val outW: Int,
@@ -986,19 +1231,22 @@ class AgslVideoExporter(private val context: Context) {
             decodeEglSurface = EGL14.eglCreatePbufferSurface(display, config, pbufferAttribs, 0)
             if (decodeEglSurface == EGL14.EGL_NO_SURFACE) throw IOException("EGL pbuffer surface failed")
 
-            val winAttribs = intArrayOf(EGL14.EGL_NONE)
-            encodeEglSurface = EGL14.eglCreateWindowSurface(display, config, encoderSurface, winAttribs, 0)
-            if (encodeEglSurface == EGL14.EGL_NO_SURFACE) throw IOException("EGL window surface failed")
+            if (encoderSurface != null) {
+                val winAttribs = intArrayOf(EGL14.EGL_NONE)
+                encodeEglSurface = EGL14.eglCreateWindowSurface(display, config, encoderSurface, winAttribs, 0)
+                if (encodeEglSurface == EGL14.EGL_NO_SURFACE) throw IOException("EGL window surface failed")
+            }
 
             makeDecodeCurrent()
             GLES20.glPixelStorei(GLES20.GL_PACK_ALIGNMENT, 4)
             GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 4)
 
-            val texIds = IntArray(3)
-            GLES20.glGenTextures(3, texIds, 0)
+            val texCount = if (encoderSurface != null) 3 else 2
+            val texIds = IntArray(texCount)
+            GLES20.glGenTextures(texCount, texIds, 0)
             oesTexId = texIds[0]
             readbackTexId = texIds[1]
-            uploadTexId = texIds[2]
+            uploadTexId = if (encoderSurface != null) texIds[2] else 0
 
             GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTexId)
             GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
@@ -1030,16 +1278,18 @@ class AgslVideoExporter(private val context: Context) {
             }
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
 
-            // Pre-allocate the single reused upload texture sized exactly to (outW, outH).
-            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, uploadTexId)
-            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
-            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
-            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
-            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
-            GLES20.glTexImage2D(
-                GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, outW, outH, 0,
-                GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null,
-            )
+            // Pre-allocate the single reused upload texture sized exactly to (outW, outH) for Surface mode.
+            if (encoderSurface != null) {
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, uploadTexId)
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+                GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+                GLES20.glTexImage2D(
+                    GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, outW, outH, 0,
+                    GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null,
+                )
+            }
 
             oesProgram = buildProgram(OES_VERTEX_SHADER, OES_FRAGMENT_SHADER)
             oesPosLoc = GLES20.glGetAttribLocation(oesProgram, "aPos")
@@ -1048,10 +1298,12 @@ class AgslVideoExporter(private val context: Context) {
             oesRotationLoc = GLES20.glGetUniformLocation(oesProgram, "uRotation")
             oesSamplerLoc = GLES20.glGetUniformLocation(oesProgram, "uOesTex")
 
-            blitProgram = buildProgram(BLIT_VERTEX_SHADER, BLIT_FRAGMENT_SHADER)
-            blitPosLoc = GLES20.glGetAttribLocation(blitProgram, "aPos")
-            blitUvLoc = GLES20.glGetAttribLocation(blitProgram, "aUv")
-            blitSamplerLoc = GLES20.glGetUniformLocation(blitProgram, "uTex")
+            if (encoderSurface != null) {
+                blitProgram = buildProgram(BLIT_VERTEX_SHADER, BLIT_FRAGMENT_SHADER)
+                blitPosLoc = GLES20.glGetAttribLocation(blitProgram, "aPos")
+                blitUvLoc = GLES20.glGetAttribLocation(blitProgram, "aUv")
+                blitSamplerLoc = GLES20.glGetUniformLocation(blitProgram, "uTex")
+            }
         }
 
         fun makeDecodeCurrent() {
@@ -1242,5 +1494,6 @@ class AgslVideoExporter(private val context: Context) {
         const val TAG = "ColorCropVideo"
         const val FRAME_WAIT_TIMEOUT_NS = 10_000_000_000L
         const val MAX_EOS_EMPTY_POLLS = 1_000
+        const val COLOR_FORMAT_YUV420_PLANAR = 19
     }
 }

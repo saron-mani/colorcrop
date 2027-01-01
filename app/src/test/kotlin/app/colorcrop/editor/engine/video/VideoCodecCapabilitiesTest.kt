@@ -1,6 +1,7 @@
 package app.colorcrop.editor.engine.video
 
 import app.colorcrop.editor.engine.model.EditLayer
+import java.nio.ByteBuffer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -20,6 +21,8 @@ class VideoCodecCapabilitiesTest {
         private val allowPortrait1080: Boolean = true,
         private val hwDecoder: String? = null,
         private val swDecoder: String? = "c2.android.hevc.decoder",
+        private val swHevcEncoder: String? = null,
+        private val swAvcEncoder: String? = null,
     ) : CodecSupportQuery {
         override fun supportsHardwareEncoder(mime: String, width: Int, height: Int, fps: Float): Boolean {
             if (!allowPortrait1080 && height > width && height > 1080) return false
@@ -30,6 +33,12 @@ class VideoCodecCapabilitiesTest {
 
         override fun findEncoderName(mime: String, width: Int, height: Int, fps: Float): String? =
             if (supportsHardwareEncoder(mime, width, height, fps)) "c2.hw.avc.encoder" else null
+
+        override fun findSoftwareEncoderName(mime: String, width: Int, height: Int): String? = when (mime) {
+            "video/hevc" -> swHevcEncoder
+            "video/avc" -> swAvcEncoder
+            else -> null
+        }
 
         override fun findHardwareDecoderName(mime: String, width: Int, height: Int, fps: Float): String? =
             hwDecoder
@@ -200,5 +209,115 @@ class VideoCodecCapabilitiesTest {
         assertEquals(720, hd.height)
         assertFalse(hd.cappedFrom4kTo1080p)
         assertNull(hd.fallbackNote)
+    }
+
+    @Test
+    fun planExport_returnsHardwareSoftwareHevcAvcAndCapped1080p() {
+        // 1. Hardware 4K -> HARDWARE.
+        val hw4k = VideoCodecCapabilities.planExport(
+            3840, 2160, emptyList(), VideoResolutionPreset.ORIGINAL, 30f,
+            query = FakeQuery(4096, 2160, swHevcEncoder = "c2.android.hevc.encoder"),
+        )
+        assertEquals(EncodePath.HARDWARE, hw4k.encodePath)
+        assertEquals(3840, hw4k.width)
+        assertEquals(2160, hw4k.height)
+        assertNull(hw4k.fallbackNote)
+        assertEquals(
+            VideoResolutionPreset.ORIGINAL,
+            VideoCodecCapabilities.defaultPresetFor(3840, 2160, 30f, FakeQuery(4096, 2160)),
+        )
+
+        // 2. No HW 4K + SW HEVC 4K -> SOFTWARE (prefers HEVC over AVC) & default chip P1080.
+        val swHevcQuery = FakeQuery(
+            1920, 1080,
+            swHevcEncoder = "c2.android.hevc.encoder",
+            swAvcEncoder = "c2.android.avc.encoder",
+        )
+        val swHevc = VideoCodecCapabilities.planExport(
+            3840, 2160, emptyList(), VideoResolutionPreset.ORIGINAL, 30f,
+            query = swHevcQuery,
+        )
+        assertEquals(EncodePath.SOFTWARE, swHevc.encodePath)
+        assertEquals("video/hevc", swHevc.encoderMime)
+        assertEquals("c2.android.hevc.encoder", swHevc.encoderName)
+        assertEquals(3840, swHevc.width)
+        assertEquals(2160, swHevc.height)
+        assertFalse(swHevc.cappedFrom4kTo1080p)
+        assertEquals(VideoCodecCapabilities.NOTE_SOFTWARE_4K, swHevc.fallbackNote)
+        assertEquals(
+            VideoResolutionPreset.P1080,
+            VideoCodecCapabilities.defaultPresetFor(3840, 2160, 30f, swHevcQuery),
+        )
+
+        // 3. No HW 4K + SW AVC only -> SOFTWARE (video/avc).
+        val swAvc = VideoCodecCapabilities.planExport(
+            2160, 3840, emptyList(), VideoResolutionPreset.ORIGINAL, 30f,
+            query = FakeQuery(1920, 1080, swHevcEncoder = null, swAvcEncoder = "c2.android.avc.encoder"),
+        )
+        assertEquals(EncodePath.SOFTWARE, swAvc.encodePath)
+        assertEquals("video/avc", swAvc.encoderMime)
+        assertEquals("c2.android.avc.encoder", swAvc.encoderName)
+        assertEquals(2160, swAvc.width)
+        assertEquals(3840, swAvc.height)
+
+        // 4. Neither HW nor SW 4K -> CAPPED_1080P.
+        val capped = VideoCodecCapabilities.planExport(
+            3840, 2160, emptyList(), VideoResolutionPreset.ORIGINAL, 30f,
+            query = FakeQuery(1920, 1080, swHevcEncoder = null, swAvcEncoder = null),
+        )
+        assertEquals(EncodePath.CAPPED_1080P, capped.encodePath)
+        assertEquals(1920, capped.width)
+        assertEquals(1080, capped.height)
+        assertTrue(capped.cappedFrom4kTo1080p)
+        assertEquals(VideoCodecCapabilities.FALLBACK_NOTE_4K_TO_1080P, capped.fallbackNote)
+    }
+
+    @Test
+    fun yuv420Converter_nv12I420AndStridedPlanesMatchBt601StudioRange() {
+        // 4x2 test frame: left 2x2 pure red, right 2x2 neutral gray (128,128,128).
+        val red = (0xFF shl 24) or (255 shl 16)
+        val gray = (0xFF shl 24) or (128 shl 16) or (128 shl 8) or 128
+        val argb = intArrayOf(
+            red, red, gray, gray,
+            red, red, gray, gray,
+        )
+        val nv12 = ByteBuffer.allocateDirect(4 * 2 * 3 / 2)
+        Yuv420Converter.argbToNv12(argb, 4, 2, nv12)
+        assertEquals(12, nv12.limit())
+        // BT.601 studio range: red -> Y=82, U=90, V=240; mid-gray -> Y=126, U=128, V=128.
+        assertEquals(82, nv12.get(0).toInt() and 0xFF)
+        assertEquals(126, nv12.get(2).toInt() and 0xFF)
+        assertEquals(90, nv12.get(8).toInt() and 0xFF)
+        assertEquals(240, nv12.get(9).toInt() and 0xFF)
+        assertEquals(128, nv12.get(10).toInt() and 0xFF)
+        assertEquals(128, nv12.get(11).toInt() and 0xFF)
+
+        val i420 = ByteBuffer.allocateDirect(4 * 2 * 3 / 2)
+        Yuv420Converter.argbToI420(argb, 4, 2, i420)
+        assertEquals(12, i420.limit())
+        assertEquals(82, i420.get(0).toInt() and 0xFF)
+        assertEquals(126, i420.get(2).toInt() and 0xFF)
+        // U plane starts at offset 8 (2 bytes), V plane starts at offset 10 (2 bytes).
+        assertEquals(90, i420.get(8).toInt() and 0xFF)
+        assertEquals(128, i420.get(9).toInt() and 0xFF)
+        assertEquals(240, i420.get(10).toInt() and 0xFF)
+        assertEquals(128, i420.get(11).toInt() and 0xFF)
+
+        // Strided semi-planar Image.Plane style (yRowStride=6, interleaved UV pixelStride=2).
+        val yPlane = ByteBuffer.allocate(12)
+        val uvShared = ByteBuffer.allocate(8)
+        val vView = uvShared.duplicate().apply { position(1) }.slice()
+        Yuv420Converter.argbToYuv420Planes(
+            argb = argb, width = 4, height = 2,
+            yBuf = yPlane, yRowStride = 6, yPixelStride = 1,
+            uBuf = uvShared, uRowStride = 6, uPixelStride = 2,
+            vBuf = vView, vRowStride = 6, vPixelStride = 2,
+        )
+        assertEquals(82, yPlane.get(0).toInt() and 0xFF)
+        assertEquals(126, yPlane.get(6 + 2).toInt() and 0xFF)
+        assertEquals(90, uvShared.get(0).toInt() and 0xFF)
+        assertEquals(240, uvShared.get(1).toInt() and 0xFF)
+        assertEquals(128, uvShared.get(2).toInt() and 0xFF)
+        assertEquals(128, uvShared.get(3).toInt() and 0xFF)
     }
 }

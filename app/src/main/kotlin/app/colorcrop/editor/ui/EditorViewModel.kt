@@ -46,6 +46,7 @@ import app.colorcrop.editor.engine.model.newEntityId
 import app.colorcrop.editor.engine.model.selectivePoints
 import app.colorcrop.editor.engine.model.str
 import app.colorcrop.editor.engine.video.AgslVideoExporter
+import app.colorcrop.editor.engine.video.VideoCodecCapabilities
 import app.colorcrop.editor.engine.video.AndroidVideoFrameScrubber
 import app.colorcrop.editor.engine.video.AndroidVideoMediaLoader
 import app.colorcrop.editor.engine.video.Keyframe
@@ -607,6 +608,7 @@ class EditorViewModel(
           videoPlayheadMs = clampedMs,
           videoIsPlaying = false,
           videoAutoKeyframeEnabled = true,
+          videoResolution = VideoCodecCapabilities.defaultPresetFor(displayW, displayH, info.frameRate),
           videoError = null,
           videoExport = VideoExportUiState.Idle,
         )
@@ -650,6 +652,8 @@ class EditorViewModel(
         videoAutoKeyframeEnabled = true,
         pendingVideoPicker = null,
         pendingVideoPickerInitialMs = 0L,
+        // Reset export preset when closing the video session.
+        videoResolution = VideoResolutionPreset.ORIGINAL,
         videoError = null,
         videoExport = VideoExportUiState.Idle,
         sheet = if (s.sheet == EditorSheet.Export) null else s.sheet,
@@ -1000,12 +1004,21 @@ class EditorViewModel(
     exportJob = viewModelScope.launch {
       try {
         val uri = withContext(ioDispatcher) {
-          exporter.export(config) { fraction ->
-            if (_uiState.value.videoExport is VideoExportUiState.Progress) {
-              val pct = (fraction * 100).toInt()
-              updateState { it.copy(videoExport = VideoExportUiState.Progress("Exporting… ${pct}%")) }
-            }
-          }
+          exporter.export(
+            config = config,
+            onProgress = { _ -> },
+            onDetailedProgress = { p ->
+              if (_uiState.value.videoExport is VideoExportUiState.Progress) {
+                val pct = (p.fraction * 100).toInt()
+                val label = if (p.estimatedTotalFrames > 0L) {
+                  "Frame ${p.frameIndex} / ${p.estimatedTotalFrames} · ${pct}%"
+                } else {
+                  "Frame ${p.frameIndex} · ${pct}%"
+                }
+                updateState { it.copy(videoExport = VideoExportUiState.Progress(label)) }
+              }
+            },
+          )
         }
         if (!isActive) return@launch
         val name = config.outputFileName

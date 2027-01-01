@@ -1,5 +1,9 @@
 package app.colorcrop.editor.ui.video
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.view.WindowManager
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -24,7 +28,9 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -32,6 +38,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.colorcrop.editor.engine.video.EncodePath
 import app.colorcrop.editor.engine.video.VideoCodecCapabilities
 import app.colorcrop.editor.engine.video.VideoModeSupport
 import app.colorcrop.editor.engine.video.VideoResolutionPreset
@@ -53,6 +60,21 @@ fun VideoExportSheet(
 ) {
   val session = state.videoSession ?: return
   val clipDisplayName = session.displayName
+  val originalPlan = remember(
+    session.displayWidth,
+    session.displayHeight,
+    state.edit.layers,
+    session.fps,
+  ) {
+    VideoCodecCapabilities.planExport(
+      srcDisplayWidth = session.displayWidth,
+      srcDisplayHeight = session.displayHeight,
+      layers = state.edit.layers,
+      preset = VideoResolutionPreset.ORIGINAL,
+      fps = session.fps,
+    )
+  }
+  val hasSoftware4k = originalPlan.encodePath == EncodePath.SOFTWARE
   val resolvedExport = remember(
     session.displayWidth,
     session.displayHeight,
@@ -60,7 +82,7 @@ fun VideoExportSheet(
     state.videoResolution,
     session.fps,
   ) {
-    VideoCodecCapabilities.resolveExportSize(
+    VideoCodecCapabilities.planExport(
       srcDisplayWidth = session.displayWidth,
       srcDisplayHeight = session.displayHeight,
       layers = state.edit.layers,
@@ -73,6 +95,15 @@ fun VideoExportSheet(
   }
   val exportState = state.videoExport
   val busy = exportState is VideoExportUiState.Progress
+  // Keep screen awake during video exports (especially slower offline software 4K encodes).
+  val context = LocalContext.current
+  DisposableEffect(busy) {
+    val window = context.findActivity()?.window
+    if (busy) window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    onDispose {
+      if (busy) window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+  }
   val scrimInteraction = remember { MutableInteractionSource() }
   Box(
     modifier = Modifier
@@ -132,6 +163,11 @@ fun VideoExportSheet(
       Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         for (preset in VideoResolutionPreset.entries) {
           val selected = state.videoResolution == preset
+          val label = if (preset == VideoResolutionPreset.ORIGINAL && hasSoftware4k) {
+            "Original 4K"
+          } else {
+            preset.label
+          }
           Box(
             modifier = Modifier
               .clip(RoundedCornerShape(18.dp))
@@ -140,7 +176,7 @@ fun VideoExportSheet(
               .padding(horizontal = 16.dp, vertical = 8.dp),
           ) {
             Text(
-              text = preset.label,
+              text = label,
               color = if (selected) SsTheme.accentContent else SsTheme.textPrimary,
               fontSize = 13.sp,
               maxLines = 1,
@@ -245,6 +281,12 @@ fun VideoExportSheet(
       }
     }
   }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+  is Activity -> this
+  is ContextWrapper -> baseContext.findActivity()
+  else -> null
 }
 
 @Composable
