@@ -27,6 +27,7 @@ import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.colorcrop.editor.engine.io.SharedImageImporter
+import app.colorcrop.editor.engine.video.MediaUriClassifier
 import app.colorcrop.editor.ui.EditorScreen
 import app.colorcrop.editor.ui.EditorViewModel
 import app.colorcrop.editor.ui.theme.ColorCropTheme
@@ -82,7 +83,7 @@ class MainActivity : ComponentActivity() {
           contract = ActivityResultContracts.PickVisualMedia(),
         ) { uri ->
           if (uri != null) {
-            if (isVideoUri(uri)) viewModel.openVideo(uri) else viewModel.openUri(uri)
+            if (MediaUriClassifier.isVideo(applicationContext, uri)) viewModel.openVideo(uri) else viewModel.openUri(uri)
           }
         }
         val secondImagePicker = rememberLauncherForActivityResult(
@@ -124,7 +125,7 @@ class MainActivity : ComponentActivity() {
             catalog = viewModel.catalog,
             onOpenPhoto = {
               picker.launch(
-                PickVisualMediaRequest(),
+                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo),
               )
             },
             onPickSecondImage = {
@@ -174,14 +175,6 @@ class MainActivity : ComponentActivity() {
     val stream = extractStreamUri(intent)
     val uri = if (action == Intent.ACTION_SEND) stream ?: intent.data else intent.data ?: stream
     if (uri != null) incomingShareUri.value = PendingIncomingUri(uri, isVideo)
-  }
-
-  /** Whether [uri] resolves to a video MIME type (used to route picked media). */
-  private fun isVideoUri(uri: Uri): Boolean {
-    return runCatching {
-      val type = applicationContext.contentResolver.getType(uri)
-      type != null && type.startsWith("video/")
-    }.getOrDefault(false)
   }
 
   /** Reads EXTRA_STREAM whether a sender delivers a Parcelable Uri or a string URI. */

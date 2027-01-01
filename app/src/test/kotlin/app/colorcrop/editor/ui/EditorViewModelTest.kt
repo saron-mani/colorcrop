@@ -2414,4 +2414,39 @@ class EditorViewModelTest {
       assertTrue(env.snapshots.get().layers.isEmpty())
       assertTrue(env.snapshots.get().keyframeTracks.isEmpty())
     }
+
+  @Test
+  fun videoLoadFailure_showsVisibleErrorOnIntroScreen() =
+    runEditorTest(videoMediaLoader = object : VideoMediaLoader {
+      override suspend fun load(uri: String): VideoMediaInfo {
+        throw IllegalStateException("Could not read video metadata")
+      }
+    }) { env ->
+      val vm = env.vm
+      // The app is on the "+ OPEN PHOTO" intro screen when the picker returns.
+      vm.openVideoString("content://media/picker/0/com.android.providers.media.photopicker/media/1.mp4")
+      advanceUntilIdle()
+      val state = vm.uiState.value
+      assertNull(state.video)
+      assertNull(state.photo)
+      // The intro screen renders photoError/videoError; both must carry the
+      // message so a failed pick never drops back silently.
+      assertEquals("Could not open video: Could not read video metadata", state.photoError)
+      assertEquals("Could not open video: Could not read video metadata", state.videoError)
+
+      vm.dismissError()
+      assertNull(vm.uiState.value.photoError)
+      assertNull(vm.uiState.value.videoError)
+    }
+
+  @Test
+  fun videoWithoutLoader_showsVisibleErrorOnIntroScreen() = runEditorTest { env ->
+    val vm = env.vm
+    vm.openVideoString("content://media/picker/0/video")
+    advanceUntilIdle()
+    val state = vm.uiState.value
+    assertEquals("Video import is unavailable", state.photoError)
+    assertEquals("Video import is unavailable", state.videoError)
+    assertNull(state.video)
+  }
 }

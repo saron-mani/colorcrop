@@ -92,7 +92,7 @@ fun EditorTopBar(
       ) {
         Icon(
           imageVector = Icons.Outlined.AddPhotoAlternate,
-          contentDescription = "Open photo",
+          contentDescription = "Open photo or video",
           tint = UiRefColors.IconInactive,
           modifier = Modifier.size(if (compact) 22.dp else 24.dp),
         )

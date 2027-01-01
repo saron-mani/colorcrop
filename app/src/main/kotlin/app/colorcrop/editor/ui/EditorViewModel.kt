@@ -414,7 +414,10 @@ class EditorViewModel(
   }
 
   fun dismissError() {
-    updateState { it.copy(photoError = null, previewError = null) }
+    updateState {
+      if (it.video == null) it.copy(photoError = null, previewError = null, videoError = null)
+      else it.copy(photoError = null, previewError = null)
+    }
   }
 
   /** Shows a photo-level error banner (for example a failed share import). */
@@ -433,10 +436,11 @@ class EditorViewModel(
   internal fun openVideoString(uri: String) {
     val loader = videoMediaLoader
     if (loader == null) {
+      logVideoError("Video import is unavailable for $uri", null)
       showVideoError("Video import is unavailable")
       return
     }
-    updateState { it.copy(videoError = null) }
+    updateState { it.copy(videoError = null, photoError = null) }
     val generation = ++loadGeneration
     viewModelScope.launch {
       val info = try {
@@ -445,11 +449,21 @@ class EditorViewModel(
         throw c
       } catch (t: Throwable) {
         if (generation != loadGeneration) return@launch
-        showVideoError(t.message ?: "Could not open video")
+        logVideoError("openVideo failed for $uri", t)
+        val reason = t.message?.takeIf { it.isNotBlank() }
+        showVideoError(if (reason != null) "Could not open video: $reason" else "Could not open video")
         return@launch
       }
       if (generation != loadGeneration) return@launch
       applyLoadedVideo(info)
+    }
+  }
+
+  /** Logs video-path failures to logcat (tag `ColorCropVideo`). */
+  private fun logVideoError(message: String, error: Throwable?) {
+    runCatching {
+      if (error != null) android.util.Log.e("ColorCropVideo", message, error)
+      else android.util.Log.e("ColorCropVideo", message)
     }
   }
 
@@ -473,6 +487,7 @@ class EditorViewModel(
           .cancelActiveTool(),
         video = VideoEditState(video = info),
         videoError = null,
+        photoError = null,
         videoExport = VideoExportUiState.Idle,
         sheet = null,
         isScrubbing = false,
@@ -509,7 +524,16 @@ class EditorViewModel(
   }
 
   fun showVideoError(message: String) {
-    updateState { it.copy(videoError = message) }
+    logVideoError(message, null)
+    updateState { s ->
+      s.copy(
+        videoError = message,
+        // With no video/photo open the intro screen is visible; mirror the
+        // error into photoError so the banner is shown there instead of only
+        // storing it in the hidden video-screen error slot.
+        photoError = if (s.video == null && s.photo == null) message else s.photoError,
+      )
+    }
   }
 
   fun dismissVideoError() {

@@ -302,7 +302,7 @@ private fun EmptyStage(
         tint = SsTheme.accentContent,
         modifier = Modifier.size(SsDimens.HeroIconSize),
       )
-      Text(text = "Open Photo", style = SsType.HeroLabel, color = SsTheme.accentContent)
+      Text(text = "Open Photo or Video", style = SsType.HeroLabel, color = SsTheme.accentContent)
     }
 
     Spacer(modifier = Modifier.height(if (compact) SsDimens.Space12 else SsDimens.Space24))
