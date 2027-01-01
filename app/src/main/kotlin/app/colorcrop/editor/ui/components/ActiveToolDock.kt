@@ -28,12 +28,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.AddPhotoAlternate
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.BlurOn
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Colorize
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Flip
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Refresh
@@ -41,9 +43,12 @@ import androidx.compose.material.icons.outlined.Rotate90DegreesCw
 import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -78,8 +83,11 @@ import app.colorcrop.editor.engine.model.CanonicalSpecs
 import app.colorcrop.editor.engine.model.CurvePresets
 import app.colorcrop.editor.engine.model.JsonMap
 import app.colorcrop.editor.engine.model.AutoEnhance
+import app.colorcrop.editor.engine.io.OverlayTransform
 import app.colorcrop.editor.engine.lut.BuiltInLuts
 import app.colorcrop.editor.engine.lut.LutPreset
+import app.colorcrop.editor.engine.model.TextRangeSupport
+import app.colorcrop.editor.engine.video.VideoModeSupport
 import app.colorcrop.editor.engine.model.bool
 import app.colorcrop.editor.engine.model.intOr
 import app.colorcrop.editor.engine.model.num
@@ -480,6 +488,7 @@ private fun OptionStrips(
   viewModel: EditorViewModel,
   onPickSecondImage: (() -> Unit)?,
   onImportLut: (() -> Unit)?,
+  onPickOverlayImage: (() -> Unit)?,
 ) {
   val activeTool = state.activeTool ?: return
   val toolId = activeTool.tool
@@ -575,6 +584,7 @@ private fun OptionStrips(
     "text" -> TextStrips(state, viewModel, params)
     "doubleExposure" -> DoubleExposureStrips(state, viewModel, params, onPickSecondImage)
     "lut" -> LutPresetStrips(state, viewModel, params, onImportLut)
+    "overlay" -> OverlayStrips(params, viewModel, onPickOverlayImage)
     else -> Unit
   }
 }
@@ -1047,34 +1057,118 @@ private fun TextStrips(
   viewModel: EditorViewModel,
   params: app.colorcrop.editor.engine.model.JsonMap,
 ) {
-  var caption by remember { mutableStateOf(params.str("text", "")) }
-  Column(modifier = Modifier.fillMaxWidth()) {
-    Text(text = "Text", style = SsType.Body, color = SsTheme.textMuted, modifier = Modifier.padding(horizontal = SsDimens.Space10).padding(top = SsDimens.Space8))
-    val inputShape = RoundedCornerShape(SsDimens.Radius8)
-    BasicTextField(
-      value = caption,
-      onValueChange = { next ->
-        caption = next
-        viewModel.setTextParam("text", next)
+  val rawText = params.str("text", "")
+  var caption by remember(rawText) { mutableStateOf(rawText) }
+  var showEditDialog by remember { mutableStateOf(false) }
+  var dialogDraft by remember { mutableStateOf(rawText) }
+
+  if (showEditDialog) {
+    AlertDialog(
+      onDismissRequest = { showEditDialog = false },
+      containerColor = SsTheme.panel,
+      title = {
+        Text(
+          "Edit Text",
+          style = TextStyle(fontSize = 17.sp, fontWeight = FontWeight.Medium),
+          color = SsTheme.textPrimary,
+        )
       },
-      singleLine = true,
-      textStyle = SsType.BodyStrong.copy(color = SsTheme.textPrimary),
-      cursorBrush = SolidColor(SsTheme.accent),
+      text = {
+        OutlinedTextField(
+          value = dialogDraft,
+          onValueChange = { dialogDraft = it },
+          minLines = 2,
+          maxLines = 5,
+          modifier = Modifier.fillMaxWidth(),
+          textStyle = SsType.BodyStrong.copy(color = SsTheme.textPrimary),
+        )
+      },
+      confirmButton = {
+        TextButton(
+          onClick = {
+            caption = dialogDraft
+            viewModel.setTextParam("text", dialogDraft)
+            showEditDialog = false
+          },
+        ) {
+          Text("Done", color = SsTheme.accent, fontWeight = FontWeight.SemiBold)
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = { showEditDialog = false }) {
+          Text("Cancel", color = SsTheme.textSecondary)
+        }
+      },
+    )
+  }
+
+  Column(modifier = Modifier.fillMaxWidth()) {
+    Text(
+      text = "Text",
+      style = SsType.Body,
+      color = SsTheme.textMuted,
+      modifier = Modifier.padding(horizontal = SsDimens.Space10).padding(top = SsDimens.Space8),
+    )
+    Row(
       modifier = Modifier
         .fillMaxWidth()
-        .padding(horizontal = SsDimens.Space10, vertical = SsDimens.Space6)
-        .clip(inputShape)
-        .background(SsTheme.surfaceChip)
-        .border(1.dp, SsTheme.borderSoft, inputShape)
-        .padding(horizontal = SsDimens.Space12, vertical = SsDimens.Space8),
-    )
+        .padding(horizontal = SsDimens.Space10, vertical = SsDimens.Space6),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(SsDimens.Space8),
+    ) {
+      val inputShape = RoundedCornerShape(SsDimens.Radius8)
+      BasicTextField(
+        value = caption,
+        onValueChange = { next ->
+          caption = next
+          viewModel.setTextParam("text", next)
+        },
+        singleLine = true,
+        textStyle = SsType.BodyStrong.copy(color = SsTheme.textPrimary),
+        cursorBrush = SolidColor(SsTheme.accent),
+        modifier = Modifier
+          .weight(1f)
+          .heightIn(min = 42.dp)
+          .clip(inputShape)
+          .background(SsTheme.surfaceChip)
+          .border(1.dp, SsTheme.borderSoft, inputShape)
+          .padding(horizontal = SsDimens.Space12, vertical = SsDimens.Space8),
+      )
+      Row(
+        modifier = Modifier
+          .heightIn(min = 48.dp)
+          .clip(RoundedCornerShape(SsDimens.RadiusPill))
+          .background(SsTheme.surfaceChip)
+          .border(1.dp, SsTheme.borderSoft, RoundedCornerShape(SsDimens.RadiusPill))
+          .clickable(role = Role.Button) {
+            dialogDraft = caption
+            showEditDialog = true
+          }
+          .padding(horizontal = SsDimens.Space12),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+      ) {
+        Icon(
+          imageVector = Icons.Outlined.Edit,
+          contentDescription = "Edit text dialog",
+          tint = SsTheme.accent,
+          modifier = Modifier.size(16.dp),
+        )
+        Text("Edit", style = SsType.BodyStrong, color = SsTheme.textPrimary, maxLines = 1)
+      }
+    }
     ColorPickerStrips(
       title = "Colour",
       options = TEXT_COLORS,
       selected = params.str("color", "#ffffff"),
       onSelect = { hex -> viewModel.setTextParam("color", hex) },
     )
-    Text(text = "Size", style = SsType.Body, color = SsTheme.textMuted, modifier = Modifier.padding(horizontal = SsDimens.Space10).padding(top = SsDimens.Space8))
+    Text(
+      text = "Size",
+      style = SsType.Body,
+      color = SsTheme.textMuted,
+      modifier = Modifier.padding(horizontal = SsDimens.Space10).padding(top = SsDimens.Space8),
+    )
     Row(
       modifier = Modifier
         .fillMaxWidth()
@@ -1086,11 +1180,13 @@ private fun TextStrips(
         val selected = kotlin.math.abs(params.num("scale", 100.0) - pct) < 0.5
         Box(
           modifier = Modifier
+            .heightIn(min = 38.dp)
             .clip(RoundedCornerShape(SsDimens.RadiusPill))
             .background(if (selected) SsTheme.accent else SsTheme.surfaceChip)
             .border(1.dp, if (selected) SsTheme.accent else SsTheme.borderSoft, RoundedCornerShape(SsDimens.RadiusPill))
             .clickable(role = Role.Button) { viewModel.setTextParam("scale", pct.toDouble()) }
             .padding(horizontal = SsDimens.Space10, vertical = SsDimens.Space6),
+          contentAlignment = Alignment.Center,
         ) {
           Text(
             text = "$pct%",
@@ -1102,7 +1198,12 @@ private fun TextStrips(
         }
       }
     }
-    Text(text = "Font", style = SsType.Body, color = SsTheme.textMuted, modifier = Modifier.padding(horizontal = SsDimens.Space10).padding(top = SsDimens.Space8))
+    Text(
+      text = "Typography",
+      style = SsType.Body,
+      color = SsTheme.textMuted,
+      modifier = Modifier.padding(horizontal = SsDimens.Space10).padding(top = SsDimens.Space8),
+    )
     Row(
       modifier = Modifier
         .fillMaxWidth()
@@ -1114,23 +1215,24 @@ private fun TextStrips(
         val selected = params.str("font") == font
         Box(
           modifier = Modifier
+            .heightIn(min = 38.dp)
             .clip(RoundedCornerShape(SsDimens.RadiusPill))
             .background(if (selected) SsTheme.accent else SsTheme.surfaceChip)
             .border(1.dp, if (selected) SsTheme.accent else SsTheme.borderSoft, RoundedCornerShape(SsDimens.RadiusPill))
             .clickable(role = Role.Button) { viewModel.setTextParam("font", font) }
-            .padding(horizontal = SsDimens.Space10, vertical = SsDimens.Space6),
+            .padding(horizontal = SsDimens.Space12, vertical = SsDimens.Space6),
+          contentAlignment = Alignment.Center,
         ) {
           Text(
-            text = font,
+            text = TextRangeSupport.fontLabel(font),
             style = SsType.BodyStrong,
             color = if (selected) SsTheme.accentContent else SsTheme.textLabel,
             maxLines = 1,
-            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            overflow = TextOverflow.Ellipsis,
           )
         }
       }
     }
-
     Row(
       modifier = Modifier
         .fillMaxWidth()
@@ -1142,14 +1244,194 @@ private fun TextStrips(
         val selected = params.intOr("style") == style
         Box(
           modifier = Modifier
+            .heightIn(min = 38.dp)
             .clip(RoundedCornerShape(SsDimens.RadiusPill))
             .background(if (selected) SsTheme.accent else SsTheme.surfaceChip)
             .border(1.dp, if (selected) SsTheme.accent else SsTheme.borderSoft, RoundedCornerShape(SsDimens.RadiusPill))
             .clickable(role = Role.Button) { viewModel.setTextParam("style", style.toDouble()) }
-            .padding(horizontal = SsDimens.Space10, vertical = SsDimens.Space6),
+            .padding(horizontal = SsDimens.Space12, vertical = SsDimens.Space6),
+          contentAlignment = Alignment.Center,
         ) {
           Text(
-            text = "Style $style",
+            text = TextRangeSupport.styleLabel(style),
+            style = SsType.BodyStrong,
+            color = if (selected) SsTheme.accentContent else SsTheme.textLabel,
+            maxLines = 1,
+            softWrap = false,
+          )
+        }
+      }
+    }
+
+    val videoSession = state.videoSession
+    if (videoSession != null && videoSession.durationMs > 0L) {
+      val durationMs = videoSession.durationMs
+      val rawStart = params.num("startMs", -1.0).toLong()
+      val rawEnd = params.num("endMs", -1.0).toLong()
+      val startMs = if (rawStart >= 0L) rawStart.coerceIn(0L, durationMs) else 0L
+      val endMs = if (rawEnd >= 0L) rawEnd.coerceIn(startMs, durationMs) else durationMs
+      val hasCustom = TextRangeSupport.hasCustomRange(params, durationMs)
+      Column(modifier = Modifier.fillMaxWidth().padding(top = SsDimens.Space6)) {
+        Row(
+          modifier = Modifier.fillMaxWidth().padding(horizontal = StageInteractions.SLIDER_SAFE_MARGIN_DP.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+          Text(
+            text = "Visible Range",
+            style = SsType.Body,
+            color = SsTheme.textMuted,
+          )
+          Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+              text = TextRangeSupport.formatRangeLabel(params, durationMs),
+              style = SsType.BodyStrong.copy(fontFeatureSettings = "tnum"),
+              color = if (hasCustom) SsTheme.accent else SsTheme.textSecondary,
+            )
+            if (hasCustom) {
+              Text(
+                text = "Full",
+                style = SsType.BodyStrong,
+                color = SsTheme.accent,
+                modifier = Modifier
+                  .clip(RoundedCornerShape(SsDimens.RadiusPill))
+                  .clickable(role = Role.Button) { viewModel.clearTextVisibleRange() }
+                  .padding(horizontal = 8.dp, vertical = 4.dp),
+              )
+            }
+          }
+        }
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = StageInteractions.SLIDER_SAFE_MARGIN_DP.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          Text("In", style = SsType.Body, color = SsTheme.textMuted, modifier = Modifier.width(28.dp))
+          Slider(
+            value = startMs.toFloat(),
+            onValueChange = { v ->
+              val nextStart = v.toLong().coerceIn(0L, endMs)
+              viewModel.setTextVisibleRange(nextStart, endMs)
+            },
+            valueRange = 0f..durationMs.toFloat().coerceAtLeast(1f),
+            modifier = Modifier.weight(1f),
+          )
+          Text(
+            VideoModeSupport.formatVideoTimecode(startMs),
+            style = SsType.Body.copy(fontFeatureSettings = "tnum"),
+            color = SsTheme.textSecondary,
+          )
+        }
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = StageInteractions.SLIDER_SAFE_MARGIN_DP.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          Text("Out", style = SsType.Body, color = SsTheme.textMuted, modifier = Modifier.width(28.dp))
+          Slider(
+            value = endMs.toFloat(),
+            onValueChange = { v ->
+              val nextEnd = v.toLong().coerceIn(startMs, durationMs)
+              viewModel.setTextVisibleRange(startMs, nextEnd)
+            },
+            valueRange = 0f..durationMs.toFloat().coerceAtLeast(1f),
+            modifier = Modifier.weight(1f),
+          )
+          Text(
+            VideoModeSupport.formatVideoTimecode(endMs),
+            style = SsType.Body.copy(fontFeatureSettings = "tnum"),
+            color = SsTheme.textSecondary,
+          )
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun OverlayStrips(
+  params: JsonMap,
+  viewModel: EditorViewModel,
+  onPickOverlayImage: (() -> Unit)?,
+) {
+  val hasImage = params.str("imagePath", "").isNotBlank()
+  val selectedMode = params.str("blendMode", "normal")
+  Column(modifier = Modifier.fillMaxWidth()) {
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = SsDimens.Space10, vertical = SsDimens.Space6),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(SsDimens.Space8),
+    ) {
+      Row(
+        modifier = Modifier
+          .heightIn(min = 48.dp)
+          .clip(RoundedCornerShape(SsDimens.RadiusPill))
+          .background(if (hasImage) SsTheme.surfaceChip else SsTheme.accentDim)
+          .border(1.dp, if (hasImage) SsTheme.borderSoft else SsTheme.accent, RoundedCornerShape(SsDimens.RadiusPill))
+          .clickable(enabled = onPickOverlayImage != null, role = Role.Button) {
+            onPickOverlayImage?.invoke()
+          }
+          .padding(horizontal = SsDimens.Space16),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+      ) {
+        Icon(
+          imageVector = Icons.Outlined.AddPhotoAlternate,
+          contentDescription = null,
+          tint = SsTheme.accent,
+          modifier = Modifier.size(18.dp),
+        )
+        Text(
+          text = if (hasImage) "Replace Image" else "Import Image / PNG",
+          style = SsType.BodyStrong,
+          color = if (hasImage) SsTheme.textPrimary else SsTheme.accent,
+          maxLines = 1,
+          softWrap = false,
+        )
+      }
+      if (hasImage) {
+        Text(
+          text = "Drag · Pinch · Rotate",
+          style = SsType.Body,
+          color = SsTheme.textMuted,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+      }
+    }
+    Text(
+      text = "Blend mode",
+      style = SsType.Body,
+      color = SsTheme.textMuted,
+      modifier = Modifier.padding(horizontal = SsDimens.Space10).padding(top = SsDimens.Space4),
+    )
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .horizontalScroll(rememberScrollState())
+        .padding(horizontal = SsDimens.Space10, vertical = SsDimens.Space6),
+      horizontalArrangement = Arrangement.spacedBy(SsDimens.Space6),
+    ) {
+      OverlayTransform.BLEND_MODES.forEach { mode ->
+        val selected = selectedMode == mode
+        Box(
+          modifier = Modifier
+            .heightIn(min = 38.dp)
+            .clip(RoundedCornerShape(SsDimens.RadiusPill))
+            .background(if (selected) SsTheme.accent else SsTheme.surfaceChip)
+            .border(1.dp, if (selected) SsTheme.accent else SsTheme.borderSoft, RoundedCornerShape(SsDimens.RadiusPill))
+            .clickable(role = Role.Button) { viewModel.setOverlayBlendMode(mode) }
+            .padding(horizontal = SsDimens.Space12, vertical = SsDimens.Space6),
+          contentAlignment = Alignment.Center,
+        ) {
+          Text(
+            text = OverlayTransform.blendDisplayName(mode),
             style = SsType.BodyStrong,
             color = if (selected) SsTheme.accentContent else SsTheme.textLabel,
             maxLines = 1,
@@ -1333,6 +1615,7 @@ fun ActiveToolDock(
   viewModel: EditorViewModel,
   onPickSecondImage: (() -> Unit)? = null,
   onImportLut: (() -> Unit)? = null,
+  onPickOverlayImage: (() -> Unit)? = null,
   compact: Boolean = false,
 ) {
   val activeTool = state.activeTool ?: return
@@ -1365,6 +1648,7 @@ fun ActiveToolDock(
           viewModel = viewModel,
           onPickSecondImage = onPickSecondImage,
           onImportLut = onImportLut,
+          onPickOverlayImage = onPickOverlayImage,
         )
       }
     } else {
@@ -1373,6 +1657,7 @@ fun ActiveToolDock(
         viewModel = viewModel,
         onPickSecondImage = onPickSecondImage,
         onImportLut = onImportLut,
+        onPickOverlayImage = onPickOverlayImage,
       )
     }
 

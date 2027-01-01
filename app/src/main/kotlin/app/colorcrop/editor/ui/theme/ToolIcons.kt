@@ -4,6 +4,7 @@ import app.colorcrop.editor.ui.theme.SsTheme
 
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AddPhotoAlternate
 import androidx.compose.material.icons.outlined.Adjust
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.AutoFixHigh
@@ -85,6 +86,7 @@ object ToolIcons {
     "noir" to Icons.Outlined.Contrast, // Lucide MoonStar
     "grunge" to Icons.Outlined.AutoAwesome, // Lucide Hammer
     "lut" to Icons.Outlined.GridView,
+    "overlay" to Icons.Outlined.AddPhotoAlternate,
   )
 
   /** Fallback keeps unknown/new tool ids renderable instead of crashing. */

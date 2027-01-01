@@ -1,5 +1,6 @@
 package app.colorcrop.editor.engine.gpu
 
+import app.colorcrop.editor.engine.io.OverlayTransform
 import app.colorcrop.editor.engine.math.CropMath
 import app.colorcrop.editor.engine.math.ExpandMath
 import app.colorcrop.editor.engine.math.Homography
@@ -739,6 +740,78 @@ object ToolShadersBatchC {
     }
 
     // ========================================================================
+    // Image Overlay: imported PNG/logo/watermark with transform & 5 blend modes
+    // ========================================================================
+
+    object Overlay {
+        const val SHADER_KEY = "tool:overlay"
+
+        const val EXTRA_UNIFORMS = """
+        uniform shader uOverlayImageTex;
+        uniform float2 uOverlayImageSize;
+        uniform float uHasOverlayImage;
+        uniform float uAspectBase;
+        uniform float uAspectOverlay;
+        uniform int uBlendMode;   // 0=Normal, 1=Screen, 2=Multiply, 3=Overlay, 4=Add
+        uniform float uOpacity;   // 0..1
+        uniform vec2 uTranslate;  // normalized (-1..1)
+        uniform float uScale;     // 0.1..4.0
+        uniform float uRotation;  // radians
+        """
+
+        const val EXTRA_FUNCTIONS = """
+        vec3 overlayBlendOp(vec3 a, vec3 b, int m) {
+            if (m == 1) return 1.0 - (1.0 - a) * (1.0 - b);
+            if (m == 2) return a * b;
+            if (m == 3) {
+                vec3 lo = 2.0 * a * b;
+                vec3 hi = 1.0 - 2.0 * (1.0 - a) * (1.0 - b);
+                return mix(lo, hi, step(float3(0.5), a));
+            }
+            if (m == 4) return clamp(a + b, 0.0, 1.0);
+            return b;
+        }
+        """
+
+        const val BODY = """
+        if (uHasOverlayImage < 0.5 || uOpacity <= 0.0001) {
+            edited = base;
+        } else {
+            vec2 p = uv - 0.5 - uTranslate;
+            p.x *= uAspectBase;
+            float c = cos(-uRotation);
+            float s = sin(-uRotation);
+            p = float2(p.x * c - p.y * s, p.x * s + p.y * c) / max(0.05, uScale);
+            p.x /= max(0.01, uAspectOverlay);
+            vec2 imgUv = p + 0.5;
+            if (imgUv.x < 0.0 || imgUv.x > 1.0 || imgUv.y < 0.0 || imgUv.y > 1.0) {
+                edited = base;
+            } else {
+                float4 ov = float4(uOverlayImageTex.eval(imgUv * max(uOverlayImageSize, float2(1.0))));
+                float oa = clamp(ov.a, 0.0, 1.0);
+                vec3 straightOv = oa > 1e-4 ? clamp(ov.rgb / oa, 0.0, 1.0) : vec3(0.0);
+                vec3 blended = overlayBlendOp(base.rgb, straightOv, uBlendMode);
+                edited = float4(mix(base.rgb, blended, clamp(uOpacity, 0.0, 1.0) * oa), base.a);
+            }
+        }
+        """
+
+        fun bindUniforms(writer: UniformSink, params: JsonMap, ctx: ToolRenderContext) {
+            writer.float("uAspectBase", ctx.aspect)
+            writer.float("uAspectOverlay", max(0.01, params.num("overlayAspect", 1.0)).toFloat())
+            writer.int("uBlendMode", OverlayTransform.blendIndex(params.str("blendMode", "normal")))
+            writer.float("uOpacity", (params.num("opacity", 100.0) / 100.0).coerceIn(0.0, 1.0).toFloat())
+            writer.vec2(
+                "uTranslate",
+                OverlayTransform.clampTranslate(params.num("tx", 0.0)).toFloat(),
+                OverlayTransform.clampTranslate(params.num("ty", 0.0)).toFloat(),
+            )
+            writer.float("uScale", (OverlayTransform.clampScale(params.num("scale", 100.0)) / 100.0).toFloat())
+            writer.float("uRotation", Math.toRadians(OverlayTransform.wrapRotation(params.num("rotation", 0.0))).toFloat())
+        }
+    }
+
+    // ========================================================================
     // Registry
     // ========================================================================
 
@@ -753,6 +826,7 @@ object ToolShadersBatchC {
         ToolShaders.ToolShaderSpec("text", Text.SHADER_KEY, Text.EXTRA_UNIFORMS, Text.EXTRA_FUNCTIONS, Text.BODY) { w, p, c, _ -> Text.bindUniforms(w, p, c) },
         ToolShaders.ToolShaderSpec("doubleExposure", DoubleExposure.SHADER_KEY, DoubleExposure.EXTRA_UNIFORMS, DoubleExposure.EXTRA_FUNCTIONS, DoubleExposure.BODY) { w, p, c, _ -> DoubleExposure.bindUniforms(w, p, c) },
         ToolShaders.ToolShaderSpec("lut", Lut.SHADER_KEY, Lut.EXTRA_UNIFORMS, Lut.EXTRA_FUNCTIONS, Lut.BODY) { w, p, _, _ -> Lut.bindUniforms(w, p) },
+        ToolShaders.ToolShaderSpec("overlay", Overlay.SHADER_KEY, Overlay.EXTRA_UNIFORMS, Overlay.EXTRA_FUNCTIONS, Overlay.BODY) { w, p, c, _ -> Overlay.bindUniforms(w, p, c) },
     )
 
     val BATCH_C_BY_ID: Map<String, ToolShaders.ToolShaderSpec> = BATCH_C_SPECS.associateBy { it.toolId }

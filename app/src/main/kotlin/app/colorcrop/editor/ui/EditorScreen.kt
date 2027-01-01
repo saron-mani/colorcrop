@@ -173,6 +173,7 @@ fun EditorScreen(
   onOpenPhoto: () -> Unit,
   onPickSecondImage: (() -> Unit)? = null,
   onImportLut: (() -> Unit)? = null,
+  onPickOverlayImage: (() -> Unit)? = null,
   onOpenSample: (SamplePhoto) -> Unit,
   viewModel: EditorViewModel,
   themeMode: ThemeMode = ThemeMode.SYSTEM,
@@ -231,7 +232,7 @@ fun EditorScreen(
           )
         }
 
-        val error = state.lutError ?: state.photoError ?: state.previewError
+        val error = state.overlayError ?: state.lutError ?: state.photoError ?: state.previewError
         if (error != null) {
           ErrorHud(
             message = error,
@@ -301,6 +302,7 @@ fun EditorScreen(
             viewModel = viewModel,
             onPickSecondImage = onPickSecondImage,
             onImportLut = onImportLut,
+            onPickOverlayImage = onPickOverlayImage,
             compact = compact,
           )
         }
@@ -1175,26 +1177,109 @@ private fun ActiveToolOverlay(
       awaitEachGesture {
         val down = awaitFirstDown(requireUnconsumed = false)
         if (down.isConsumed) return@awaitEachGesture
-        val draft = viewModel.uiState.value.edit.activeTool
-        if (draft?.tool != "text") return@awaitEachGesture
+        val startDraft = viewModel.uiState.value.edit.activeTool
+        if (startDraft?.tool != "text") return@awaitEachGesture
         down.consume()
+        val startX = startDraft.params.num("x", 0.5).toFloat()
+        val startY = startDraft.params.num("y", 0.5).toFloat()
+        val downX = down.position.x
+        val downY = down.position.y
+        var multiTouchLocked = false
+        var startDist = 1f
+        var startAngle = 0.0
+        var startScale = 100.0
+        var startRot = 0.0
         while (true) {
           val event = awaitPointerEvent()
-          val change = event.changes.firstOrNull { it.id == down.id } ?: break
-          if (!change.pressed) {
+          val pressed = event.changes.filter { it.pressed }
+          if (pressed.isEmpty()) break
+          val draft = viewModel.uiState.value.edit.activeTool ?: break
+          if (draft.tool != "text") break
+          if (pressed.size >= 2) {
+            val a = pressed[0].position
+            val b = pressed[1].position
+            val dist = max(1f, hypot(b.x - a.x, b.y - a.y))
+            val angle = kotlin.math.atan2((b.y - a.y).toDouble(), (b.x - a.x).toDouble()) * 180.0 / Math.PI
+            if (!multiTouchLocked) {
+              multiTouchLocked = true
+              startDist = dist
+              startAngle = angle
+              startScale = draft.params.num("scale", 100.0)
+              startRot = draft.params.num("rotation", 0.0)
+            } else {
+              viewModel.transformText(
+                scale = startScale * (dist / startDist),
+                rotationDeg = startRot + (angle - startAngle),
+              )
+            }
+            event.changes.forEach { if (it.pressed) it.consume() }
+          } else if (!multiTouchLocked) {
+            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+            if (!change.pressed) {
+              change.consume()
+              break
+            }
+            val dx = if (widthPx > 0f) (change.position.x - downX) / widthPx else 0f
+            val dy = if (heightPx > 0f) (change.position.y - downY) / heightPx else 0f
+            viewModel.moveTextBy(dx, dy, startX, startY)
             change.consume()
-            break
           }
-          val uv = StageInteractions.canvasToUv(
-            change.position.x,
-            change.position.y,
-            widthPx,
-            heightPx,
-            0.0,
-            1.0,
-          )
-          viewModel.setTextPosition(uv.x.toFloat(), uv.y.toFloat())
-          change.consume()
+        }
+      }
+    }
+    "overlay" -> Modifier.pointerInput("overlay", widthPx, heightPx) {
+      awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false)
+        if (down.isConsumed) return@awaitEachGesture
+        val startDraft = viewModel.uiState.value.edit.activeTool
+        if (startDraft?.tool != "overlay" || startDraft.params.str("imagePath", "").isEmpty()) {
+          return@awaitEachGesture
+        }
+        down.consume()
+        val startTx = startDraft.params.num("tx", 0.0).toFloat()
+        val startTy = startDraft.params.num("ty", 0.0).toFloat()
+        val downX = down.position.x
+        val downY = down.position.y
+        var multiTouchLocked = false
+        var startDist = 1f
+        var startAngle = 0.0
+        var startScale = 100.0
+        var startRot = 0.0
+        while (true) {
+          val event = awaitPointerEvent()
+          val pressed = event.changes.filter { it.pressed }
+          if (pressed.isEmpty()) break
+          val draft = viewModel.uiState.value.edit.activeTool ?: break
+          if (draft.tool != "overlay") break
+          if (pressed.size >= 2) {
+            val a = pressed[0].position
+            val b = pressed[1].position
+            val dist = max(1f, hypot(b.x - a.x, b.y - a.y))
+            val angle = kotlin.math.atan2((b.y - a.y).toDouble(), (b.x - a.x).toDouble()) * 180.0 / Math.PI
+            if (!multiTouchLocked) {
+              multiTouchLocked = true
+              startDist = dist
+              startAngle = angle
+              startScale = draft.params.num("scale", 100.0)
+              startRot = draft.params.num("rotation", 0.0)
+            } else {
+              viewModel.transformOverlay(
+                scale = startScale * (dist / startDist),
+                rotationDeg = startRot + (angle - startAngle),
+              )
+            }
+            event.changes.forEach { if (it.pressed) it.consume() }
+          } else if (!multiTouchLocked) {
+            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+            if (!change.pressed) {
+              change.consume()
+              break
+            }
+            val dx = if (widthPx > 0f) (change.position.x - downX) / widthPx else 0f
+            val dy = if (heightPx > 0f) (change.position.y - downY) / heightPx else 0f
+            viewModel.moveOverlay(dx, dy, startTx, startTy)
+            change.consume()
+          }
         }
       }
     }
@@ -1623,15 +1708,38 @@ private fun ActiveToolOverlay(
         val y = params.num("y", 0.5).toFloat()
         val pos = uvToPx(x.toDouble(), y.toDouble())
         drawCircle(
-          color = ssAccent,
+          color = ssBg.copy(alpha = 0.55f),
           center = pos,
-          radius = 8f,
+          radius = 9f * densityD,
         )
         drawCircle(
-          color = ssBg.copy(alpha = 0.5f),
+          color = ssAccent,
           center = pos,
-          radius = 10f,
+          radius = 4.5f * densityD,
         )
+      }
+      "overlay" -> {
+        if (params.str("imagePath", "").isNotEmpty()) {
+          val tx = params.num("tx", 0.0)
+          val ty = params.num("ty", 0.0)
+          val pos = uvToPx(0.5 + tx, 0.5 + ty)
+          drawCircle(
+            color = ssBg.copy(alpha = 0.55f),
+            center = pos,
+            radius = 9f * densityD,
+          )
+          drawCircle(
+            color = Color.White.copy(alpha = 0.9f),
+            center = pos,
+            radius = 7f * densityD,
+            style = lensInnerStroke,
+          )
+          drawCircle(
+            color = ssAccent,
+            center = pos,
+            radius = 3.5f * densityD,
+          )
+        }
       }
       "curves" -> {
         val points = parsedCurvePoints

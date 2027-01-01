@@ -655,10 +655,10 @@ class ToolShadersBatchCTest {
     // ---- unified registry ----
 
     @Test
-    fun unifiedRegistry_hasAll34ToolsWithoutOverlap() {
-        assertEquals(34, ToolShaderRegistry.TOOL_IDS.size)
-        assertEquals(34, ToolShaderRegistry.TOOL_IDS.toSet().size)
-        assertEquals(34, ToolShaderRegistry.ALL_SPECS.size)
+    fun unifiedRegistry_hasAll35ToolsWithoutOverlap() {
+        assertEquals(35, ToolShaderRegistry.TOOL_IDS.size)
+        assertEquals(35, ToolShaderRegistry.TOOL_IDS.toSet().size)
+        assertEquals(35, ToolShaderRegistry.ALL_SPECS.size)
         assertTrue("missing specs: ${ToolShaderRegistry.MISSING_TOOL_IDS}", ToolShaderRegistry.MISSING_TOOL_IDS.isEmpty())
         assertTrue("extra specs: ${ToolShaderRegistry.EXTRA_TOOL_IDS}", ToolShaderRegistry.EXTRA_TOOL_IDS.isEmpty())
 
@@ -667,11 +667,11 @@ class ToolShadersBatchCTest {
         val batchC = ToolShadersBatchC.BATCH_C_SPECS.map { it.toolId }.toSet()
         assertEquals(11, batchA.size)
         assertEquals(13, batchB.size)
-        assertEquals(10, batchC.size)
+        assertEquals(11, batchC.size)
         assertTrue((batchA intersect batchB).isEmpty())
         assertTrue((batchA intersect batchC).isEmpty())
         assertTrue((batchB intersect batchC).isEmpty())
-        assertEquals(34, (batchA + batchB + batchC).size)
+        assertEquals(35, (batchA + batchB + batchC).size)
 
         val shaderKeys = mutableSetOf<String>()
         for (id in ToolShaderRegistry.TOOL_IDS) {
@@ -706,6 +706,8 @@ class ToolShadersBatchCTest {
         assertEquals(0f, portrait.sink.floats["uHasMask"]!!, 1e-6f)
         val text = bind("text")
         assertEquals(0f, text.sink.floats["uHasOverlay"]!!, 1e-6f)
+        val overlay = bind("overlay")
+        assertEquals(0f, overlay.sink.floats["uHasOverlayImage"]!!, 1e-6f)
         val de = bind("doubleExposure")
         assertEquals(0f, de.sink.floats["uHasSecond"]!!, 1e-6f)
         assertEquals(0f, de.sink.floats["uHasMask"]!!, 1e-6f)

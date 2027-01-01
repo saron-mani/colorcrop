@@ -33,6 +33,7 @@ import app.colorcrop.editor.engine.gpu.StackPlan
 import app.colorcrop.editor.engine.gpu.StackRenderer
 import app.colorcrop.editor.engine.gpu.StagePlan
 import app.colorcrop.editor.engine.model.EditLayer
+import app.colorcrop.editor.engine.model.TextRangeSupport
 import java.io.File
 import java.io.IOException
 import java.nio.ByteBuffer
@@ -544,10 +545,18 @@ class AgslVideoExporter(private val context: Context) {
                             } else {
                                 KeyframeEvaluator.evaluateLayers(enabledLayers, config.keyframes, timeMs)
                             }
-                            val frameLayers = if (config.maskKeyframes.isEmpty()) {
+                            val rawFrameLayers = if (config.maskKeyframes.isEmpty()) {
                                 paramLayers
                             } else {
                                 MaskKeyframeEvaluator.evaluateLayers(paramLayers, config.maskKeyframes, timeMs)
+                            }
+                            val clipDurationMs = (estimatedDurationUs / 1000L).coerceAtLeast(0L)
+                            val frameLayers = if (rawFrameLayers.any { it.tool == "text" }) {
+                                rawFrameLayers.filterNot {
+                                    it.tool == "text" && !TextRangeSupport.isVisibleAt(it.params, timeMs, clipDurationMs)
+                                }
+                            } else {
+                                rawFrameLayers
                             }
                             val monoPtsUs = if (lastVideoPtsUs == Long.MIN_VALUE || rawPtsUs > lastVideoPtsUs) {
                                 rawPtsUs

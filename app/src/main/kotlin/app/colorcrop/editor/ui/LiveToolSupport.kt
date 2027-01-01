@@ -27,7 +27,7 @@ object LiveToolSupport {
         "vignette", "chromaticAberration", "blackAndWhite", "grainyFilm", "frames",
         "retrolux", "drama", "noir", "grunge", "dehaze", "tonalContrast", "hdrScape",
         "bloom", "halation", "glamourGlow", "vintage", "lensBlur", "selective",
-        "doubleExposure", "brush", "portrait", "headPose", "lut",
+        "doubleExposure", "brush", "portrait", "headPose", "lut", "overlay",
     )
 
     fun isLiveTool(toolId: String): Boolean = toolId in LIVE_TOOLS

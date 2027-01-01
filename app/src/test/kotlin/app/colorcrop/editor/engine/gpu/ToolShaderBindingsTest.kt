@@ -20,11 +20,11 @@ class ToolShaderBindingsTest {
     private val anyUniformDeclRegex = Regex("""uniform\s+\w+\s+(\w+)\s*(?:\[[^\]]*\])?\s*;""")
 
     @Test
-    fun registryHasAll34Tools() {
-        assertEquals(34, ToolShaderRegistry.TOOL_IDS.size)
-        assertEquals(34, ToolShaderRegistry.TOOL_IDS.toSet().size)
-        assertEquals(34, ToolShaderRegistry.ALL_SPECS.size)
-        assertEquals(34, ToolShaderRegistry.BY_ID.size)
+    fun registryHasAll35Tools() {
+        assertEquals(35, ToolShaderRegistry.TOOL_IDS.size)
+        assertEquals(35, ToolShaderRegistry.TOOL_IDS.toSet().size)
+        assertEquals(35, ToolShaderRegistry.ALL_SPECS.size)
+        assertEquals(35, ToolShaderRegistry.BY_ID.size)
         assertTrue(ToolShaderRegistry.MISSING_TOOL_IDS.isEmpty())
         assertTrue(ToolShaderRegistry.EXTRA_TOOL_IDS.isEmpty())
         assertEquals(ToolShaderRegistry.TOOL_IDS.toSet(), ToolShaderRegistry.BY_ID.keys)
@@ -119,6 +119,7 @@ class ToolShaderBindingsTest {
                 "healing" -> listOf("uHasPatch")
                 "portrait" -> listOf("uHasMask")
                 "text" -> listOf("uHasOverlay")
+                "overlay" -> listOf("uHasOverlayImage")
                 "doubleExposure" -> listOf("uHasSecond", "uHasMask")
                 "curves" -> listOf("uHasLut")
                 "lut" -> listOf("uHasLut3d")

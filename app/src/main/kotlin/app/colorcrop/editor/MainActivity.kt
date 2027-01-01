@@ -96,6 +96,11 @@ class MainActivity : ComponentActivity() {
         ) { uri ->
           if (uri != null) viewModel.importLutUri(uri)
         }
+        val overlayImagePicker = rememberLauncherForActivityResult(
+          contract = ActivityResultContracts.OpenDocument(),
+        ) { uri ->
+          if (uri != null) viewModel.importOverlayImage(uri)
+        }
         // Copy a shared image into app cache, then open it straight in the editor.
         // Shared videos open directly (no cache copy).
         val pendingShare by incomingShareUri
@@ -140,6 +145,9 @@ class MainActivity : ComponentActivity() {
             },
             onImportLut = {
               lutPicker.launch(arrayOf("*/*"))
+            },
+            onPickOverlayImage = {
+              overlayImagePicker.launch(arrayOf("image/*"))
             },
             onOpenSample = viewModel::loadSample,
             viewModel = viewModel,

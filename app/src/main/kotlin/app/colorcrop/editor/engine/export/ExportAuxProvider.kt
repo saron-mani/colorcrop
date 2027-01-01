@@ -28,6 +28,7 @@ class ExportAuxProvider(context: Context) : StackRenderer.AuxProvider {
 
     private val appContext = context.applicationContext
     private val cache = LinkedHashMap<String, Cached>()
+    private val overlayCache = LinkedHashMap<String, Cached>(8, 0.75f, true)
     private val lutLibrary = LutLibrary.get(appContext)
 
     private class Cached(
@@ -45,6 +46,44 @@ class ExportAuxProvider(context: Context) : StackRenderer.AuxProvider {
         val texture = AuxTexture(shader, bitmap.width, bitmap.height)
         cache[url] = Cached(bitmap, shader, texture)
         return texture
+    }
+
+    override fun overlayImage(params: JsonMap): AuxTexture? {
+        val path = params.str("imagePath", "").trim()
+        if (path.isEmpty()) return null
+        synchronized(overlayCache) {
+            overlayCache[path]?.let { return it.texture }
+        }
+        val bitmap = decodeOverlayFile(path) ?: return null
+        val shader = BitmapShader(bitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+        val texture = AuxTexture(shader, bitmap.width, bitmap.height)
+        synchronized(overlayCache) {
+            overlayCache[path] = Cached(bitmap, shader, texture)
+            while (overlayCache.size > MAX_OVERLAY_CACHE_ENTRIES) {
+                val eldest = overlayCache.entries.iterator()
+                if (!eldest.hasNext()) break
+                eldest.next()
+                // Drop reference without recycling: RenderThread may still sample the evicted frame.
+                eldest.remove()
+            }
+        }
+        return texture
+    }
+
+    /** Drops cached overlay bitmap references safely on memory pressure without recycling mid-frame. */
+    fun trimOverlayCache() {
+        synchronized(overlayCache) { overlayCache.clear() }
+    }
+
+    private fun decodeOverlayFile(path: String): Bitmap? {
+        return try {
+            val file = java.io.File(path)
+            if (!file.isFile) return null
+            val opts = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }
+            BitmapFactory.decodeFile(file.absolutePath, opts)?.let { makeSoftware(it) }
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     override fun lut3d(params: JsonMap): Lut3dTexture? {
@@ -141,5 +180,15 @@ class ExportAuxProvider(context: Context) : StackRenderer.AuxProvider {
             if (!cached.bitmap.isRecycled) cached.bitmap.recycle()
         }
         cache.clear()
+        synchronized(overlayCache) {
+            for (cached in overlayCache.values) {
+                if (!cached.bitmap.isRecycled) cached.bitmap.recycle()
+            }
+            overlayCache.clear()
+        }
+    }
+
+    companion object {
+        private const val MAX_OVERLAY_CACHE_ENTRIES = 6
     }
 }

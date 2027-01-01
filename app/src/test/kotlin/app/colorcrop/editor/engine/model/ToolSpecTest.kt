@@ -11,15 +11,15 @@ class ToolSpecTest {
     private val catalog = TestFixtures.catalog()
 
     @Test
-    fun parsesAll34ToolsWithExactCategoryCounts() {
-        assertEquals(34, catalog.tools.size)
-        assertEquals(34, catalog.ids.toSet().size)
+    fun parsesAll35ToolsWithExactCategoryCounts() {
+        assertEquals(35, catalog.tools.size)
+        assertEquals(35, catalog.ids.toSet().size)
         assertEquals(8, catalog.toolsInCategory("REFINE").size)
         assertEquals(10, catalog.toolsInCategory("FIX").size)
-        assertEquals(16, catalog.toolsInCategory("STYLE").size)
+        assertEquals(17, catalog.toolsInCategory("STYLE").size)
         assertEquals(8, catalog.toolsInTab("refine").size)
         assertEquals(10, catalog.toolsInTab("fix").size)
-        assertEquals(16, catalog.toolsInTab("style").size)
+        assertEquals(17, catalog.toolsInTab("style").size)
 
         val expectedIds = listOf(
             "tuneImage", "details", "dehaze", "tonalContrast", "curves", "whiteBalance", "color", "colorGrade",
@@ -27,7 +27,7 @@ class ToolSpecTest {
             "expand", "headPose",
             "grainyFilm", "bloom", "halation", "chromaticAberration", "glamourGlow", "vintage",
             "blackAndWhite", "hdrScape", "doubleExposure", "frames", "text", "retrolux", "drama",
-            "noir", "grunge", "lut",
+            "noir", "grunge", "lut", "overlay",
         )
         assertEquals(expectedIds, catalog.ids)
     }

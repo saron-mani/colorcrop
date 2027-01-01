@@ -275,6 +275,8 @@ class StackRenderer(
 
             "lut" -> ToolAuxInputs(lut3d = provider.lut3d(params))
 
+            "overlay" -> ToolAuxInputs(overlayImage = provider.overlayImage(params))
+
             "lensBlur" -> {
                 if (stageInput != null && !stageInput.isRecycled) {
                     val pyramid = BlurPyramid.build(stageInput, stageSrcRect, nodeW, nodeH)
@@ -300,6 +302,7 @@ class StackRenderer(
      */
     interface AuxProvider {
         fun secondImage(params: JsonMap): AuxTexture?
+        fun overlayImage(params: JsonMap): AuxTexture? = null
         fun lut3d(params: JsonMap): Lut3dTexture? = null
         fun close() {}
     }
@@ -371,6 +374,7 @@ class StackRenderer(
             "doubleExposure" to listOf("uSecondTex", "uSecondMask"),
             "curves" to listOf("uLutTex"),
             "lut" to listOf("uLut3dTex"),
+            "overlay" to listOf("uOverlayImageTex"),
             "lensBlur" to listOf("uBlurNear", "uBlurFar"),
         )
     }

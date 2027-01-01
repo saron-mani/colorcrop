@@ -282,6 +282,10 @@ class LiveRenderEffect {
                 // Key solely by lutId (+ provider identity) so intensity drags never re-upload the LUT texture.
                 return "lut|${System.identityHashCode(auxProvider)}|${layer.params.str("lutId", "none")}"
             }
+            "overlay" -> {
+                // Key solely by imagePath (+ provider identity) so opacity/blend/transform drags never re-decode.
+                return "overlay|${System.identityHashCode(auxProvider)}|${layer.params.str("imagePath", "")}"
+            }
             "brush" -> "strokes=${layer.params["strokes"]}"
             "doubleExposure" -> "second=${layer.params["secondImageDataUrl"]}|mask=${layer.params["maskStrokes"]}"
             else -> layer.params.toString()
@@ -309,6 +313,8 @@ class LiveRenderEffect {
             }
 
             "lut" -> ToolAuxInputs(lut3d = auxProvider.lut3d(layer.params))
+
+            "overlay" -> ToolAuxInputs(overlayImage = auxProvider.overlayImage(layer.params))
 
             "portrait" -> {
                 val input = baseBitmap

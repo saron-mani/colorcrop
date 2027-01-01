@@ -208,6 +208,8 @@ data class EditorUiState(
   val lutPresets: List<LutPreset> = BuiltInLuts.PRESETS,
   /** Error message shown when `.cube` LUT import fails validation. */
   val lutError: String? = null,
+  /** Error message shown when Image Overlay import fails validation. */
+  val overlayError: String? = null,
   /** Monotonic bump on LUT library delete/import so live caches refresh cleanly. */
   val lutLibraryVersion: Long = 0L,
 ) {

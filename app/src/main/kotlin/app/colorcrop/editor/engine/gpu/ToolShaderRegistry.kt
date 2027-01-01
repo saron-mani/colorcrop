@@ -34,6 +34,7 @@ data class ToolAuxInputs(
     val patch: AuxTexture? = null,
     val faceMask: AuxTexture? = null,
     val textOverlay: AuxTexture? = null,
+    val overlayImage: AuxTexture? = null,
     val secondImage: AuxTexture? = null,
     val secondMask: AuxTexture? = null,
     val lut: AuxTexture? = null,
@@ -43,7 +44,7 @@ data class ToolAuxInputs(
 )
 
 /**
- * The single 34-tool AGSL registry: Batch A (11) + Batch B (13) + Batch C (10).
+ * The single 35-tool AGSL registry: Batch A (11) + Batch B (13) + Batch C (11).
  *
  * `bind` writes the tool's scalar/vector uniforms and then binds the auxiliary
  * bitmap inputs for the tools that need them. Presence flags are always driven
@@ -58,7 +59,7 @@ object ToolShaderRegistry {
         "retrolux", "drama", "noir", "grunge", "dehaze", "tonalContrast", "hdrScape",
         "bloom", "halation", "glamourGlow", "vintage", "lensBlur", "selective",
         "crop", "perspective", "expand", "brush", "healing", "portrait",
-        "headPose", "text", "doubleExposure", "lut",
+        "headPose", "text", "doubleExposure", "lut", "overlay",
     )
 
     val ALL_SPECS: List<ToolShaders.ToolShaderSpec> =
@@ -118,6 +119,15 @@ object ToolShaderRegistry {
                 val overlay = aux?.textOverlay
                 writer.float("uHasOverlay", if (overlay != null) 1f else 0f)
                 if (overlay != null) bindTexture(writer, "uOverlayTex", "uOverlaySize", overlay)
+            }
+
+            "overlay" -> {
+                val overlayImg = aux?.overlayImage
+                writer.float("uHasOverlayImage", if (overlayImg != null) 1f else 0f)
+                if (overlayImg != null) {
+                    bindTexture(writer, "uOverlayImageTex", "uOverlayImageSize", overlayImg)
+                    writer.float("uAspectOverlay", overlayImg.aspect)
+                }
             }
 
             "doubleExposure" -> {

@@ -101,22 +101,33 @@ object TextOverlayRaster {
         canvas.rotate(params.rotationDeg.toFloat())
 
         if (params.style == 2 || params.style == 4) {
-            val padX = baseSize * 0.45f
+            val padX = baseSize * (if (params.style == 2) 0.52f else 0.45f)
             val padY = baseSize * 0.28f
+            val radius = baseSize * (if (params.style == 2) 0.28f else 0.22f)
             val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = if (params.style == 2) {
-                    Color.argb(217, 15, 17, 20) // rgba(15,17,20,0.85)
+                    Color.argb(210, 12, 13, 15) // matte dark pill rgba(12,13,15,0.82)
                 } else {
-                    Color.argb(41, 255, 255, 255) // rgba(255,255,255,0.16)
+                    Color.argb(46, 255, 255, 255) // frosted subtle card rgba(255,255,255,0.18)
                 }
             }
             val left = -maxW / 2f - padX
             val top = -totalH / 2f - padY
-            canvas.drawRoundRect(left, top, left + maxW + padX * 2f, top + totalH + padY * 2f, baseSize * 0.2f, baseSize * 0.2f, badgePaint)
+            val right = left + maxW + padX * 2f
+            val bottom = top + totalH + padY * 2f
+            canvas.drawRoundRect(left, top, right, bottom, radius, radius, badgePaint)
+            if (params.style == 4) {
+                val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    style = Paint.Style.STROKE
+                    strokeWidth = max(1f, baseSize * 0.03f)
+                    color = Color.argb(82, 255, 255, 255)
+                }
+                canvas.drawRoundRect(left, top, right, bottom, radius, radius, borderPaint)
+            }
         }
 
         if (params.style == 1) {
-            fill.setShadowLayer(baseSize * 0.18f, 0f, baseSize * 0.07f, Color.argb(184, 0, 0, 0))
+            fill.setShadowLayer(baseSize * 0.20f, 0f, baseSize * 0.07f, Color.argb(200, 0, 0, 0))
         }
 
         val fm = fill.fontMetrics

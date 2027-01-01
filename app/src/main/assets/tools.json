@@ -2126,6 +2126,67 @@
           "role": "main"
         }
       ]
+    },
+    {
+      "id": "overlay",
+      "name": "Image Overlay",
+      "tab": "style",
+      "category": "STYLE",
+      "icon": "image-overlay",
+      "description": "Import a PNG, logo, watermark, or texture with drag, pinch, rotate, opacity, and blend modes",
+      "experimental": false,
+      "milestone": 4,
+      "params": [
+        {
+          "id": "opacity",
+          "label": "Opacity",
+          "min": 0,
+          "max": 100,
+          "step": 1,
+          "default": 100
+        },
+        {
+          "id": "scale",
+          "label": "Scale",
+          "min": 10,
+          "max": 400,
+          "step": 1,
+          "default": 100,
+          "unit": "%"
+        },
+        {
+          "id": "rotation",
+          "label": "Rotation",
+          "min": -180,
+          "max": 180,
+          "step": 1,
+          "default": 0,
+          "unit": "°"
+        }
+      ],
+      "defaultParams": {
+        "imagePath": "",
+        "blendMode": "normal",
+        "opacity": 100,
+        "tx": 0,
+        "ty": 0,
+        "scale": 100,
+        "rotation": 0
+      },
+      "mask": {
+        "layerMask": true,
+        "nativeMask": null
+      },
+      "videoCompatible": true,
+      "pipeline": [
+        {
+          "shader": "overlay",
+          "role": "main",
+          "inputs": [
+            "overlayTexture"
+          ]
+        }
+      ]
     }
   ]
 }

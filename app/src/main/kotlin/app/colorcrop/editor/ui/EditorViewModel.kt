@@ -15,6 +15,8 @@ import app.colorcrop.editor.engine.gpu.PreviewFrame
 import app.colorcrop.editor.engine.gpu.PreviewRequest
 import app.colorcrop.editor.engine.gpu.StackGeometry
 import app.colorcrop.editor.engine.io.ImageSource
+import app.colorcrop.editor.engine.io.OverlayImageStore
+import app.colorcrop.editor.engine.io.OverlayTransform
 import app.colorcrop.editor.engine.io.SamplePhoto
 import app.colorcrop.editor.engine.lut.BuiltInLuts
 import app.colorcrop.editor.engine.lut.CubeLutException
@@ -43,6 +45,7 @@ import app.colorcrop.editor.engine.model.LayerMaskSupport
 import app.colorcrop.editor.engine.model.LookStack
 import app.colorcrop.editor.engine.model.ParamSpec
 import app.colorcrop.editor.engine.model.Point2D
+import app.colorcrop.editor.engine.model.TextRangeSupport
 import app.colorcrop.editor.engine.model.AutoEnhance
 import app.colorcrop.editor.engine.model.StackSerializer
 import app.colorcrop.editor.engine.model.SavedLook
@@ -124,6 +127,7 @@ class EditorViewModel(
   internal val previewAuxProvider: StackRenderer.AuxProvider = StackRenderer.DefaultAuxProvider(),
   private val lutLibrary: LutLibrary? = null,
   private val lutStore: LutCatalogStore? = null,
+  private val overlayImageStore: OverlayImageStore? = null,
 ) : ViewModel() {
 
   // -- R2: Contextual keyframe timeline state (Selective / Vignette) --
@@ -449,7 +453,7 @@ class EditorViewModel(
 
   fun dismissError() {
     updateState {
-      it.copy(photoError = null, previewError = null, videoError = null, lutError = null)
+      it.copy(photoError = null, previewError = null, videoError = null, lutError = null, overlayError = null)
     }
   }
 
@@ -3231,6 +3235,132 @@ class EditorViewModel(
     updateDraftParams(linkedMapOf("x" to x.toDouble().coerceIn(0.0, 1.0), "y" to y.toDouble().coerceIn(0.0, 1.0)))
   }
 
+  /** Moves the text overlay by a normalized UV delta from a captured start position. */
+  fun moveTextBy(deltaX: Float, deltaY: Float, startX: Float? = null, startY: Float? = null) {
+    val draft = _uiState.value.edit.activeTool ?: return
+    if (draft.tool != "text") return
+    val baseX = startX ?: (draft.params["x"] as? Number)?.toFloat() ?: 0.5f
+    val baseY = startY ?: (draft.params["y"] as? Number)?.toFloat() ?: 0.5f
+    updateDraftParams(
+      linkedMapOf(
+        "x" to (baseX + deltaX).toDouble().coerceIn(0.0, 1.0),
+        "y" to (baseY + deltaY).toDouble().coerceIn(0.0, 1.0),
+      ),
+    )
+  }
+
+  /** Updates text scale (20..300) and rotation (-180..180) from two-finger pinch/rotate gestures. */
+  fun transformText(scale: Double, rotationDeg: Double) {
+    val draft = _uiState.value.edit.activeTool ?: return
+    if (draft.tool != "text") return
+    val clampedScale = if (scale.isFinite()) scale.coerceIn(20.0, 300.0) else 100.0
+    val wrappedRot = OverlayTransform.wrapRotation(rotationDeg)
+    updateDraftParams(linkedMapOf("scale" to clampedScale, "rotation" to wrappedRot))
+  }
+
+  /** Sets optional video Visible Range (`startMs`, `endMs`) on the active text draft. */
+  fun setTextVisibleRange(startMs: Long, endMs: Long) {
+    val state = _uiState.value
+    val draft = state.edit.activeTool ?: return
+    if (draft.tool != "text") return
+    val durationMs = state.videoSession?.durationMs ?: return
+    val (normStart, normEnd) = TextRangeSupport.normalizeRange(startMs, endMs, durationMs)
+    updateDraftParams(linkedMapOf("startMs" to normStart.toDouble(), "endMs" to normEnd.toDouble()))
+  }
+
+  /** Resets the active text layer's video Visible Range back to full clip. */
+  fun clearTextVisibleRange() {
+    val draft = _uiState.value.edit.activeTool ?: return
+    if (draft.tool != "text") return
+    updateDraftParams(linkedMapOf("startMs" to -1.0, "endMs" to -1.0))
+  }
+
+  // -- `overlay`: imported PNG/logo/watermark with transform & blend ----
+
+  /** Imports a user-chosen overlay image (preserving PNG alpha) into app-private storage. */
+  fun importOverlayImage(uri: Uri) {
+    val store = overlayImageStore
+    if (store == null) {
+      updateState { it.copy(overlayError = "Image overlay import is unavailable") }
+      return
+    }
+    viewModelScope.launch {
+      try {
+        val path = withContext(ioDispatcher) { store.importFromUri(uri) }
+        updateState(render = true) { s ->
+          val activeDraft = s.edit.activeTool
+          val nextEdit = if (activeDraft?.tool == "overlay") {
+            s.edit.updateDraftParams(linkedMapOf("imagePath" to path))
+          } else {
+            s.edit
+          }
+          s.copy(overlayError = null, edit = nextEdit)
+        }
+        showHud("Overlay image added")
+      } catch (c: CancellationException) {
+        throw c
+      } catch (t: Throwable) {
+        updateState { it.copy(overlayError = t.message ?: "Could not import overlay image") }
+      }
+    }
+  }
+
+  /** Sets the active Image Overlay blend mode (`normal`, `screen`, `multiply`, `overlay`, `add`). */
+  fun setOverlayBlendMode(mode: String) {
+    val draft = _uiState.value.edit.activeTool ?: return
+    if (draft.tool != "overlay") return
+    val normalized = mode.lowercase().trim()
+    if (normalized !in OverlayTransform.BLEND_MODES) return
+    if (normalized == draft.params.str("blendMode", "normal")) return
+    updateDraftParams(linkedMapOf("blendMode" to normalized))
+  }
+
+  /** Moves the active Image Overlay by a UV delta from a captured start translation. */
+  fun moveOverlay(deltaX: Float, deltaY: Float, startX: Float? = null, startY: Float? = null) {
+    val draft = _uiState.value.edit.activeTool ?: return
+    if (draft.tool != "overlay") return
+    val baseX = startX ?: (draft.params["tx"] as? Number)?.toFloat() ?: 0f
+    val baseY = startY ?: (draft.params["ty"] as? Number)?.toFloat() ?: 0f
+    updateDraftParams(
+      linkedMapOf(
+        "tx" to OverlayTransform.clampTranslate((baseX + deltaX).toDouble()),
+        "ty" to OverlayTransform.clampTranslate((baseY + deltaY).toDouble()),
+      ),
+    )
+  }
+
+  /** Updates overlay scale (10..400) and rotation (-180..180) from pinch/rotate gestures. */
+  fun transformOverlay(scale: Double, rotationDeg: Double) {
+    val draft = _uiState.value.edit.activeTool ?: return
+    if (draft.tool != "overlay") return
+    updateDraftParams(
+      linkedMapOf(
+        "scale" to OverlayTransform.clampScale(scale),
+        "rotation" to OverlayTransform.wrapRotation(rotationDeg),
+      ),
+    )
+  }
+
+  private fun collectReferencedOverlayPaths(state: EditorUiState): Set<String> {
+    val paths = HashSet<String>()
+    fun addFromLayers(layers: List<EditLayer>) {
+      for (layer in layers) {
+        if (layer.tool == "overlay") {
+          layer.params.str("imagePath", "").trim().takeIf { it.isNotEmpty() }?.let(paths::add)
+        }
+      }
+    }
+    addFromLayers(state.edit.history.present)
+    state.edit.history.past.forEach(::addFromLayers)
+    state.edit.history.future.forEach(::addFromLayers)
+    state.edit.activeTool?.let { draft ->
+      if (draft.tool == "overlay") {
+        draft.params.str("imagePath", "").trim().takeIf { it.isNotEmpty() }?.let(paths::add)
+      }
+    }
+    return paths
+  }
+
   // -- `doubleExposure`: second image + blend modes --------------------
 
   /** Sets whether the second-image picker is busy. */
@@ -3537,10 +3667,14 @@ class EditorViewModel(
     // Evict cached scrub frames and 3D LUT textures safely (no recycled bitmaps Compose may draw).
     videoFrameScrubber?.evictAll()
     lutLibrary?.trimCache()
+    (previewAuxProvider as? ExportAuxProvider)?.trimOverlayCache()
     val ctx = appContext ?: return
     val exportBusy = _uiState.value.videoExport is VideoExportUiState.Progress
+    val overlayStore = overlayImageStore
+    val referencedOverlays = collectReferencedOverlayPaths(_uiState.value)
     viewModelScope.launch(ioDispatcher) {
       runCatching {
+        overlayStore?.cleanupUnused(referencedOverlays)
         if (!exportBusy) {
           File(ctx.cacheDir, "video_export").listFiles()?.forEach { file ->
             runCatching { file.delete() }
@@ -3581,6 +3715,7 @@ class EditorViewModel(
       val catalog = loadCatalog(application)
       val sharedAuxProvider = ExportAuxProvider(application)
       val lutLib = LutLibrary.get(application)
+      val overlayStore = OverlayImageStore(application)
       val vm = EditorViewModel(
         photoLoader = AndroidPhotoLoader(application),
         catalog = catalog,
@@ -3597,6 +3732,7 @@ class EditorViewModel(
         appContext = application,
         previewAuxProvider = sharedAuxProvider,
         lutLibrary = lutLib,
+        overlayImageStore = overlayStore,
       )
       return vm as T
     }
