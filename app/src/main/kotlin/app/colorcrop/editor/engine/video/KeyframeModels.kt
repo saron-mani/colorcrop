@@ -92,7 +92,7 @@ data class VideoEditState(
     val trimStartMs: Long = 0L,
     val trimEndMs: Long = 0L,
     val isPlaying: Boolean = false,
-    val autoKeyframeEnabled: Boolean = false,
+    val autoKeyframeEnabled: Boolean = true,
     val video: VideoMediaInfo? = null,
 ) {
     val effectiveTrimStartMs: Long get() = trimStartMs.coerceAtLeast(0L)
@@ -187,7 +187,7 @@ object VideoEditJson {
             trimStartMs = root.optLong("trimStartMs", 0L),
             trimEndMs = root.optLong("trimEndMs", 0L),
             isPlaying = root.optBoolean("isPlaying", false),
-            autoKeyframeEnabled = root.optBoolean("autoKeyframeEnabled", false),
+            autoKeyframeEnabled = root.optBoolean("autoKeyframeEnabled", true),
             video = video,
         )
     } catch (_: Exception) {

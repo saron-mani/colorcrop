@@ -1,9 +1,10 @@
 package app.colorcrop.editor.engine.video
 
 import app.colorcrop.editor.engine.model.EditLayer
+import app.colorcrop.editor.engine.model.JsonMap
 import app.colorcrop.editor.engine.model.SelectivePoint
 import app.colorcrop.editor.engine.model.selectivePoints
-import app.colorcrop.editor.engine.model.withSelectivePoints
+import app.colorcrop.editor.engine.model.toJsonMap
 
 /**
  * Pure-Kotlin glue between the editor's active tool drafts (UI state) and the
@@ -52,7 +53,7 @@ object VideoModeSupport {
             val valueDouble = (value as? Number)?.toDouble() ?: return state
             val points = layer.params.selectivePoints().toMutableList()
             points[index] = setPointField(points[index], parsed.second, valueDouble)
-            val nextLayer = layer.copy(params = layer.params.withSelectivePoints(points))
+            val nextLayer = layer.copy(params = withSelectivePointMaps(layer.params, points))
             return applyParamChange(state, layer.id, paramKey, value, nextLayer)
         }
         val nextLayer = layer.copy(params = layer.params + (paramKey to value))
@@ -144,9 +145,17 @@ object VideoModeSupport {
         if (index !in layer.params.selectivePoints().indices) return state
         val points = layer.params.selectivePoints().toMutableList()
         points[index] = setPointField(points[index], parsed.second, value)
-        val nextLayer = layer.copy(params = layer.params.withSelectivePoints(points))
+        val nextLayer = layer.copy(params = withSelectivePointMaps(layer.params, points))
         return state.copy(layers = state.layers.map { if (it.id == layer.id) nextLayer else it })
     }
+
+    /**
+     * Writes Selective points in canonical JSON-map form onto a video layer.
+     * The GL binder reads `points` as maps on the render thread, so video layers
+     * must never store typed [SelectivePoint] instances in their params.
+     */
+    fun withSelectivePointMaps(params: JsonMap, points: List<SelectivePoint>): JsonMap =
+        LinkedHashMap(params).apply { put("points", points.map { it.toJsonMap() }) }
 
     private fun setPointField(point: SelectivePoint, field: String, value: Double): SelectivePoint = when (field) {
         "x" -> point.copy(x = value)
@@ -169,6 +178,14 @@ object VideoModeSupport {
         val seconds = totalSec % 60L
         val tenths = (totalMs % 1000L) / 100L
         return "%02d:%02d.%d".format(minutes, seconds, tenths)
+    }
+
+    /** Formats [ms] as compact tabular `MM:SS` (minutes:seconds) for scrub strips. */
+    fun formatVideoClock(ms: Long): String {
+        val totalSec = ms.coerceAtLeast(0L) / 1000L
+        val minutes = totalSec / 60L
+        val seconds = totalSec % 60L
+        return "%02d:%02d".format(minutes, seconds)
     }
 
     /** All keyframe timestamps for one layer across params, sorted. */

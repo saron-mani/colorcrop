@@ -71,7 +71,9 @@ import app.colorcrop.editor.engine.export.ExportFormat
 import app.colorcrop.editor.engine.model.EditLayer
 import app.colorcrop.editor.engine.model.ToolCatalog
 import app.colorcrop.editor.engine.model.ToolSpec
+import app.colorcrop.editor.engine.video.VideoModeSupport
 import app.colorcrop.editor.ui.components.UiRefColors
+import app.colorcrop.editor.ui.video.VideoExportSheet
 import app.colorcrop.editor.ui.theme.SsDimens
 import app.colorcrop.editor.ui.theme.SsTheme
 import app.colorcrop.editor.ui.theme.ThemeMode
@@ -88,6 +90,12 @@ fun SheetOverlay(
   onThemeModeChange: (ThemeMode) -> Unit = {},
 ) {
   val sheet = state.sheet ?: return
+  // Video export owns its own scrim + busy-aware close handling; render it
+  // directly so it never gets a second scrim layered on top.
+  if (state.video != null && sheet == EditorSheet.Export) {
+    VideoExportSheet(state = state, viewModel = viewModel, compact = compact)
+    return
+  }
   val scrim = when (sheet) {
     EditorSheet.Tools, EditorSheet.Stack -> SsTheme.scrimTools
     EditorSheet.Export -> SsTheme.scrimExport
@@ -107,7 +115,7 @@ fun SheetOverlay(
     contentAlignment = if (isDialog) Alignment.Center else Alignment.BottomCenter,
   ) {
     when (sheet) {
-      EditorSheet.Tools -> ToolsSheet(catalog, viewModel, compact)
+      EditorSheet.Tools -> ToolsSheet(catalog, viewModel, compact, videoMode = state.video != null)
       EditorSheet.Stack -> StackSheet(state, viewModel, compact)
       EditorSheet.Export -> ExportSheet(state, viewModel, compact)
       EditorSheet.SaveLook -> SaveLookDialog(state, viewModel)
@@ -204,6 +212,7 @@ private fun ToolsSheet(
   catalog: ToolCatalog,
   viewModel: EditorViewModel,
   compact: Boolean = false,
+  videoMode: Boolean = false,
 ) {
   var category by remember { mutableStateOf("ALL") }
   BottomSheet(
@@ -255,9 +264,14 @@ private fun ToolsSheet(
       }
     }
     Spacer(modifier = Modifier.height(8.dp))
+    val availableTools = if (videoMode) {
+      catalog.tools.filter { VideoModeSupport.isVideoTool(it.id) }
+    } else {
+      catalog.tools
+    }
     val tools = when (category) {
-      "ALL" -> catalog.tools
-      else -> catalog.toolsInCategory(category)
+      "ALL" -> availableTools
+      else -> availableTools.filter { it.category == category }
     }
     LazyVerticalGrid(
       columns = GridCells.Fixed(3),
@@ -330,7 +344,9 @@ private fun StackSheet(
   viewModel: EditorViewModel,
   compact: Boolean = false,
 ) {
-  val layers = state.layers
+  val video = state.video
+  val isVideo = video != null
+  val layers = if (video != null) video.layers else state.layers
   var pasteFeedback by remember { mutableStateOf<String?>(null) }
   val context = LocalContext.current
   val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -345,7 +361,7 @@ private fun StackSheet(
         contentAlignment = Alignment.Center,
       ) {
         Text(
-          text = "Original photo — no layers yet",
+          text = if (isVideo) "Original video — no layers yet" else "Original photo — no layers yet",
           style = SsType.Body,
           color = SsTheme.textMuted,
         )
@@ -359,11 +375,12 @@ private fun StackSheet(
           params = emptyMap(),
           enabled = true,
         ),
-        name = "Original photo",
+        name = if (isVideo) "Original video" else "Original photo",
         layerNumber = 0,
         onToggle = {},
         onEdit = {},
         onDelete = {},
+        showActions = false,
       )
       LazyColumn(
         modifier = Modifier
@@ -377,10 +394,22 @@ private fun StackSheet(
           key = { _, layer -> layer.id },
         ) { reversedIndex, layer ->
           val originalIndex = layers.lastIndex - reversedIndex
+          val layerNumber = originalIndex + 1
+          val keyCount = if (video != null) {
+            video.tracksForLayer(layer.id).sumOf { it.keyframes.size }
+          } else {
+            0
+          }
+          val layerLabel = if (isVideo && keyCount > 0) {
+            if (keyCount == 1) "Layer $layerNumber · 1 keyframe" else "Layer $layerNumber · $keyCount keyframes"
+          } else {
+            "Layer $layerNumber"
+          }
           StackLayerRow(
             layer = layer,
             name = state.toolName(layer.tool),
-            layerNumber = originalIndex + 1,
+            layerNumber = layerNumber,
+            layerLabel = layerLabel,
             onToggle = { viewModel.toggleLayer(originalIndex) },
             onEdit = { viewModel.reopenLayer(originalIndex) },
             onDelete = { viewModel.deleteLayer(originalIndex) },
@@ -398,17 +427,18 @@ private fun StackSheet(
       StackIconButton(
         icon = Icons.AutoMirrored.Outlined.Undo,
         contentDescription = "Undo",
-        enabled = state.canUndo,
+        enabled = if (isVideo) state.videoCanUndo else state.canUndo,
         onClick = viewModel::undo,
       )
       StackIconButton(
         icon = Icons.AutoMirrored.Outlined.Redo,
         contentDescription = "Redo",
-        enabled = state.canRedo,
+        enabled = if (isVideo) state.videoCanRedo else state.canRedo,
         onClick = viewModel::redo,
       )
       Spacer(modifier = Modifier.weight(1f))
-      if (layers.isNotEmpty()) {
+      // Copy/paste stack JSON and saved Looks are photo-only features.
+      if (!isVideo && layers.isNotEmpty()) {
         StackIconButton(
           icon = Icons.Outlined.ContentCopy,
           contentDescription = "Copy stack JSON",
@@ -479,6 +509,8 @@ private fun StackLayerRow(
   onToggle: () -> Unit,
   onEdit: () -> Unit,
   onDelete: () -> Unit,
+  layerLabel: String = "Layer $layerNumber",
+  showActions: Boolean = true,
 ) {
   val shape = RoundedCornerShape(SsDimens.Radius10)
   Row(
@@ -505,31 +537,33 @@ private fun StackLayerRow(
         overflow = TextOverflow.Ellipsis,
       )
       Text(
-        text = "Layer $layerNumber",
+        text = layerLabel,
         style = SsType.QuickLabel,
         color = SsTheme.textSub,
       )
     }
-    StackIconButton(
-      icon = Icons.Outlined.RemoveRedEye,
-      contentDescription = if (layer.enabled) "Disable layer" else "Enable layer",
-      enabled = true,
-      tint = if (layer.enabled) SsTheme.textPrimary else SsTheme.textMuted,
-      onClick = onToggle,
-    )
-    StackIconButton(
-      icon = Icons.Outlined.Edit,
-      contentDescription = "Edit layer",
-      enabled = true,
-      onClick = onEdit,
-    )
-    StackIconButton(
-      icon = Icons.Outlined.Delete,
-      contentDescription = "Delete layer",
-      enabled = true,
-      tint = SsTheme.danger,
-      onClick = onDelete,
-    )
+    if (showActions) {
+      StackIconButton(
+        icon = Icons.Outlined.RemoveRedEye,
+        contentDescription = if (layer.enabled) "Disable layer" else "Enable layer",
+        enabled = true,
+        tint = if (layer.enabled) SsTheme.textPrimary else SsTheme.textMuted,
+        onClick = onToggle,
+      )
+      StackIconButton(
+        icon = Icons.Outlined.Edit,
+        contentDescription = "Edit layer",
+        enabled = true,
+        onClick = onEdit,
+      )
+      StackIconButton(
+        icon = Icons.Outlined.Delete,
+        contentDescription = "Delete layer",
+        enabled = true,
+        tint = SsTheme.danger,
+        onClick = onDelete,
+      )
+    }
   }
 }
 

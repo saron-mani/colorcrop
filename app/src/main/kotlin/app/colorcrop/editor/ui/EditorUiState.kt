@@ -114,6 +114,9 @@ data class EditorUiState(
   // -- V3 Video mode state --
   /** Active video edit session (video URI + layers/tracks/playhead/trim). */
   val video: VideoEditState? = null,
+  /** Whether the video layer/keyframe history has an undo/redo entry. */
+  val videoCanUndo: Boolean = false,
+  val videoCanRedo: Boolean = false,
   /** Video export sheet lifecycle (Save to Movies/colorCrop / Share MP4). */
   val videoExport: VideoExportUiState = VideoExportUiState.Idle,
   /** Selected video export resolution preset. */

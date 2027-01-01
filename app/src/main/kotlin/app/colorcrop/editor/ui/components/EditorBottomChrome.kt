@@ -38,6 +38,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.colorcrop.editor.engine.model.LookStack
+import app.colorcrop.editor.engine.video.VideoModeSupport
 import app.colorcrop.editor.ui.BottomTab
 import app.colorcrop.editor.ui.EditorSheet
 import app.colorcrop.editor.ui.EditorUiState
@@ -62,7 +63,12 @@ fun EditorBottomChrome(
     Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(UiRefColors.Divider.copy(alpha = 0.55f)))
     if (enabled) {
       // Built-in presets were removed; only user-saved looks (if any) show here.
-      if (!compact && state.bottomTab == BottomTab.STYLES && state.customLooks.isNotEmpty()) {
+      // Saved looks are photo-only, so video hides the Styles strip entirely.
+      if (state.video == null &&
+        !compact &&
+        state.bottomTab == BottomTab.STYLES &&
+        state.customLooks.isNotEmpty()
+      ) {
         LooksStrip(state = state, viewModel = viewModel)
       }
       QuickToolsStrip(state = state, viewModel = viewModel, compact = compact)
@@ -198,6 +204,8 @@ private fun QuickToolsStrip(
   val scrollState = rememberScrollState()
   val iconBox = if (compact) 40.dp else 48.dp
   val iconSize = if (compact) 20.dp else 22.dp
+  val videoMode = state.video != null
+  val toolIds = if (videoMode) QUICK_TOOL_IDS.filter { VideoModeSupport.isVideoTool(it) } else QUICK_TOOL_IDS
   Row(
     modifier = Modifier
       .fillMaxWidth()
@@ -205,7 +213,7 @@ private fun QuickToolsStrip(
       .padding(horizontal = 16.dp, vertical = if (compact) 2.dp else 4.dp),
     horizontalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 12.dp),
   ) {
-    QUICK_TOOL_IDS.forEach { toolId ->
+    toolIds.forEach { toolId ->
       Column(
         modifier = Modifier
           .width(if (compact) 58.dp else 64.dp)
@@ -249,7 +257,8 @@ private fun BottomTabs(
   enabled: Boolean,
   compact: Boolean = false,
 ) {
-  val stylesSelected = state.bottomTab == BottomTab.STYLES && state.sheet == null
+  val videoMode = state.video != null
+  val stylesSelected = !videoMode && state.bottomTab == BottomTab.STYLES && state.sheet == null
   val toolsSelected = state.sheet == EditorSheet.Tools
   val exportSelected = state.sheet == EditorSheet.Export
   Row(
@@ -258,14 +267,16 @@ private fun BottomTabs(
       .height(if (compact) 48.dp else 56.dp),
     verticalAlignment = Alignment.CenterVertically,
   ) {
-    BottomTabItem(
-      modifier = Modifier.weight(1f).fillMaxHeight(),
-      icon = Icons.Outlined.AutoAwesome,
-      label = "Styles",
-      selected = stylesSelected,
-      enabled = enabled,
-      onClick = { viewModel.selectBottomTab(BottomTab.STYLES) },
-    )
+    if (!videoMode) {
+      BottomTabItem(
+        modifier = Modifier.weight(1f).fillMaxHeight(),
+        icon = Icons.Outlined.AutoAwesome,
+        label = "Styles",
+        selected = stylesSelected,
+        enabled = enabled,
+        onClick = { viewModel.selectBottomTab(BottomTab.STYLES) },
+      )
+    }
     BottomTabItem(
       modifier = Modifier.weight(1f).fillMaxHeight(),
       icon = Icons.Outlined.KeyboardArrowUp,

@@ -177,6 +177,7 @@ fun EditorScreen(
       VideoEditorScreen(
         state = state,
         viewModel = viewModel,
+        onOpenPhoto = onOpenPhoto,
         compact = compact,
         themeMode = themeMode,
         onThemeModeChange = onThemeModeChange,

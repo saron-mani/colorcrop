@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -142,6 +141,12 @@ fun KeyframeTimelineBar(
     ?: video.layers.firstOrNull()?.id
   val hasKeyframeAtHead = activeLayerId != null &&
     KeyframeEvaluator.hasKeyframeAt(video.keyframeTracks, activeLayerId, playhead)
+  val prevTarget = activeLayerId?.let {
+    KeyframeEvaluator.prevKeyframeMs(video.keyframeTracks, playhead, it)
+  }
+  val nextTarget = activeLayerId?.let {
+    KeyframeEvaluator.nextKeyframeMs(video.keyframeTracks, playhead, it)
+  }
   val markers = remember(video.keyframeTracks, activeLayerId) {
     val out = LinkedHashSet<Long>()
     for (track in video.keyframeTracks) {
@@ -155,7 +160,6 @@ fun KeyframeTimelineBar(
     modifier = modifier
       .fillMaxWidth()
       .background(bg)
-      .navigationBarsPadding()
       .padding(horizontal = 8.dp, vertical = 4.dp),
   ) {
     Row(
@@ -201,6 +205,7 @@ fun KeyframeTimelineBar(
       IconButtonBox(
         icon = Icons.Outlined.SkipPrevious,
         contentDescription = "Previous keyframe",
+        enabled = prevTarget != null,
         onClick = { viewModel.previousVideoKeyframe() },
       )
       IconButtonBox(
@@ -211,6 +216,7 @@ fun KeyframeTimelineBar(
       IconButtonBox(
         icon = Icons.Outlined.SkipNext,
         contentDescription = "Next keyframe",
+        enabled = nextTarget != null,
         onClick = { viewModel.nextVideoKeyframe() },
       )
     }
@@ -229,6 +235,7 @@ fun KeyframeTimelineBar(
               val fraction = (x / width).coerceIn(0f, 1f)
               viewModel.setVideoPlayhead((fraction * duration).roundToLong())
             }
+            viewModel.pauseVideoPlayback()
             seekTo(down.position.x)
             down.consume()
             while (true) {
@@ -287,18 +294,19 @@ private fun IconButtonBox(
   icon: androidx.compose.ui.graphics.vector.ImageVector,
   contentDescription: String,
   onClick: () -> Unit,
+  enabled: Boolean = true,
 ) {
   Box(
     modifier = Modifier
       .size(34.dp)
       .clip(RoundedCornerShape(10.dp))
-      .clickable(role = Role.Button, onClick = onClick),
+      .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
     contentAlignment = Alignment.Center,
   ) {
     Icon(
       imageVector = icon,
       contentDescription = contentDescription,
-      tint = SsTheme.textPrimary,
+      tint = if (enabled) SsTheme.textPrimary else SsTheme.textDisabledSoft,
       modifier = Modifier.size(20.dp),
     )
   }

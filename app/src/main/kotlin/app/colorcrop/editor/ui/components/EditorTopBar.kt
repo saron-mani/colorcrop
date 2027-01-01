@@ -24,6 +24,7 @@ import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.outlined.AddPhotoAlternate
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Compare
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.Palette
@@ -73,6 +74,15 @@ fun EditorTopBar(
 ) {
   val activeTool = state.activeTool
   val hasPhoto = state.photo != null
+  val hasVideo = state.video != null
+  val hasContent = hasPhoto || hasVideo
+  val canUndo = if (hasVideo) state.videoCanUndo else hasPhoto && state.canUndo
+  val canRedo = if (hasVideo) state.videoCanRedo else hasPhoto && state.canRedo
+  val layerCount = when {
+    hasVideo -> state.video?.layers?.size ?: 0
+    hasPhoto -> state.layers.size
+    else -> 0
+  }
   Row(
     modifier = Modifier
       .fillMaxWidth()
@@ -112,35 +122,46 @@ fun EditorTopBar(
         TopBarAction(
           icon = Icons.AutoMirrored.Outlined.Undo,
           contentDescription = "Undo",
-          enabled = hasPhoto && state.canUndo,
+          enabled = canUndo,
           onClick = viewModel::undo,
           compact = compact,
         )
         LayersButton(
-          count = if (hasPhoto) state.layers.size else 0,
-          enabled = hasPhoto,
+          count = layerCount,
+          enabled = hasContent,
           onClick = viewModel::openStackSheet,
           compact = compact,
         )
         TopBarAction(
           icon = Icons.AutoMirrored.Outlined.Redo,
           contentDescription = "Redo",
-          enabled = hasPhoto && state.canRedo,
+          enabled = canRedo,
           onClick = viewModel::redo,
           compact = compact,
         )
-        TopBarAction(
-          icon = Icons.Outlined.Compare,
-          contentDescription = "Split compare",
-          enabled = hasPhoto,
-          active = state.splitCompareEnabled,
-          onClick = viewModel::toggleSplitCompare,
-          compact = compact,
-        )
+        if (hasVideo) {
+          TopBarAction(
+            icon = Icons.Outlined.Download,
+            contentDescription = "Export",
+            enabled = true,
+            onClick = viewModel::openExportSheet,
+            compact = compact,
+          )
+        }
+        if (hasPhoto) {
+          TopBarAction(
+            icon = Icons.Outlined.Compare,
+            contentDescription = "Split compare",
+            enabled = hasPhoto,
+            active = state.splitCompareEnabled,
+            onClick = viewModel::toggleSplitCompare,
+            compact = compact,
+          )
+        }
         HoldIconButton(
           icon = Icons.Outlined.RemoveRedEye,
           contentDescription = "Hold to compare original",
-          enabled = hasPhoto,
+          enabled = hasContent,
           active = state.isComparingOriginal,
           onStart = { viewModel.setCompareOriginal(true) },
           onEnd = { viewModel.setCompareOriginal(false) },

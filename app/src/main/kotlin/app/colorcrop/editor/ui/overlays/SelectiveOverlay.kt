@@ -101,6 +101,7 @@ fun SelectiveOverlay(
   var liveLoupeUv by remember { mutableStateOf<Pair<Float, Float>?>(null) }
   val currentShowPoints by rememberUpdatedState(showPoints)
   val currentShowMask by rememberUpdatedState(showMask)
+  val currentParams = rememberUpdatedState(params)
 
   // Number/letter paint for the selective point badges (active param B/C/D/S/T/Ti).
   val badgePaint = remember(d) {
@@ -129,9 +130,13 @@ fun SelectiveOverlay(
             if (down.isConsumed) return@awaitEachGesture
             val draft = viewModel.uiState.value.edit.activeTool ?: return@awaitEachGesture
             if (draft.tool != "selective") return@awaitEachGesture
-            val startParams = draft.params
+            // Geometry comes from the keyframe-evaluated params so hit tests
+            // and handles match what is drawn during playback/scrubbing.
+            val liveParams = currentParams.value
+            val draftParams = draft.params
+            val startParams = liveParams
             val pts = startParams.selectivePoints()
-            val activeIdx = startParams.intOr("activePoint")
+            val activeIdx = draftParams.intOr("activePoint")
             val activePoint = pts.getOrNull(activeIdx)
 
             // Any fresh stage touch dismisses the quick pill.
@@ -177,7 +182,7 @@ fun SelectiveOverlay(
                 down.consume()
                 viewModel.beginSelectivePointDrag(hit)
                 liveLoupeUv = Pair(pts[hit].x.toFloat(), pts[hit].y.toFloat())
-              } else if (pts.isEmpty() || startParams.bool("addMode", true)) {
+              } else if (pts.isEmpty() || draftParams.bool("addMode", true)) {
                 // Defer the add until release so a two-finger pinch that starts
                 // with one finger down never creates a stray point.
                 mode = 3
@@ -197,7 +202,7 @@ fun SelectiveOverlay(
                   addValid = false
                   val curDraft = viewModel.uiState.value.edit.activeTool ?: break
                   if (curDraft.tool != "selective") break
-                  val curPts = curDraft.params.selectivePoints()
+                  val curPts = currentParams.value.selectivePoints()
                   val curIdx = curDraft.params.intOr("activePoint").coerceIn(0, max(0, curPts.lastIndex))
                   val pt = curPts.getOrNull(curIdx)
                   if (pt != null) {
@@ -237,7 +242,7 @@ fun SelectiveOverlay(
                 when (mode) {
                   1 -> {
                     val cur = viewModel.uiState.value.edit.activeTool ?: break
-                    val curPts = cur.params.selectivePoints()
+                    val curPts = currentParams.value.selectivePoints()
                     val curIdx = cur.params.intOr("activePoint")
                     val pt = curPts.getOrNull(curIdx) ?: break
                     val dx = change.position.x - pt.x.toFloat() * widthPx

@@ -120,6 +120,19 @@ class VideoModeSupportTest {
     }
 
     @Test
+    fun formatClock_isMinutesSeconds() {
+        assertEquals("00:00", VideoModeSupport.formatVideoClock(0L))
+        assertEquals("00:01", VideoModeSupport.formatVideoClock(1999L))
+        assertEquals("01:02", VideoModeSupport.formatVideoClock(62349L))
+        assertEquals("00:00", VideoModeSupport.formatVideoClock(-50L))
+    }
+
+    @Test
+    fun defaultVideoState_autoKeyframeIsOn() {
+        assertTrue(VideoEditState().autoKeyframeEnabled)
+    }
+
+    @Test
     fun supportedVideoTools_matchShaderSource() {
         for (tool in listOf("selective", "vignette", "tuneImage", "whiteBalance", "details", "blackAndWhite", "grainyFilm", "drama", "noir", "vintage", "curves")) {
             assertTrue(tool, VideoModeSupport.isVideoTool(tool))

@@ -521,6 +521,6 @@ class KeyframeEvaluatorTest {
         assertClose(0.5, decoded.layers[0].params.num("x"))
         assertNull(decoded.video)
         assertFalse(decoded.isPlaying)
-        assertFalse(decoded.autoKeyframeEnabled)
+        assertTrue(decoded.autoKeyframeEnabled)
     }
 }
