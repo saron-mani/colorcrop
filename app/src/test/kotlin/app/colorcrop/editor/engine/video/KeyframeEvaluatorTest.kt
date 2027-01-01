@@ -456,71 +456,43 @@ class KeyframeEvaluatorTest {
                 ),
             ),
         )
-        val state = VideoEditState(
-            layers = layers,
-            keyframeTracks = tracks,
-            playheadMs = 1234,
-            trimStartMs = 200,
-            trimEndMs = 4800,
-            isPlaying = true,
-            autoKeyframeEnabled = true,
-            video = VideoMediaInfo(
-                uri = "content://media/external/video/media/42",
-                displayName = "clip.mp4",
-                durationMs = 5000,
-                width = 1920,
-                height = 1080,
-                frameRate = 29.97f,
-                rotationDegrees = 90,
-            ),
-        )
         val encoded = KeyframeEvaluator.serializeTracks(tracks)
         assertEquals(tracks, KeyframeEvaluator.deserializeTracks(encoded))
-
-        val stateJson = state.toJson()
-        val decoded = videoEditStateFromJson(stateJson)
-        assertNotNull(decoded)
-        decoded!!
-        assertEquals(2, decoded.layers.size)
-        assertEquals("sel", decoded.layers[0].id)
-        assertEquals("selective", decoded.layers[0].tool)
-        assertEquals("vignette", decoded.layers[1].tool)
-        assertClose(0.45, decoded.layers[1].params.num("centerX"))
-        assertClose(-35.0, decoded.layers[1].params.num("outerBrightness"))
-        assertEquals(2, (decoded.layers[0].params["points"] as List<*>).size)
-        assertEquals("p1", ((decoded.layers[0].params["points"] as List<*>)[1] as Map<*, *>)["id"])
-        assertEquals(tracks, decoded.keyframeTracks)
-        assertEquals(1234L, decoded.playheadMs)
-        assertEquals(200L, decoded.trimStartMs)
-        assertEquals(4800L, decoded.trimEndMs)
-        assertTrue(decoded.isPlaying)
-        assertTrue(decoded.autoKeyframeEnabled)
-        assertEquals(state.video, decoded.video)
-        assertEquals("content://media/external/video/media/42", decoded.video?.uri)
-        assertEquals(29.97f, decoded.video?.frameRate)
+        assertEquals(tracks, VideoEditJson.decodeTracks(VideoEditJson.encodeTracks(tracks)))
+        assertEquals(2, layers.size)
+        assertEquals("sel", layers[0].id)
+        assertEquals("selective", layers[0].tool)
+        assertEquals("vignette", layers[1].tool)
+        assertClose(0.45, layers[1].params.num("centerX"))
+        assertClose(-35.0, layers[1].params.num("outerBrightness"))
 
         // Malformed JSON fails gracefully.
-        assertNull(videoEditStateFromJson("{not-json"))
+        assertTrue(KeyframeEvaluator.deserializeTracks("{not-json").isEmpty())
         assertTrue(KeyframeEvaluator.deserializeTracks("garbage").isEmpty())
     }
 
     @Test
-    fun jsonSerialization_escapesStringsAndKeepsBooleans() {
-        val layer = EditLayer(
-            id = "text-layer",
-            tool = "text",
-            params = linkedMapOf(
-                "text" to "Quote \"hello\"\nline2",
-                "x" to 0.5,
-                "opacity" to 95.0,
+    fun trackSerialization_roundTripsEasingAndMultipleLayers() {
+        val tracks = listOf(
+            KeyframeTrack(
+                layerId = "sel-1",
+                paramKey = "point.0.brightness",
+                keyframes = listOf(
+                    Keyframe(0L, -25.5, EasingType.LINEAR),
+                    Keyframe(750L, 42.25, EasingType.EASE_IN_OUT),
+                ),
+            ),
+            KeyframeTrack(
+                layerId = "vig-1",
+                paramKey = "centerY",
+                keyframes = listOf(
+                    Keyframe(100L, 0.2, EasingType.EASE_IN),
+                    Keyframe(1500L, 0.85, EasingType.EASE_OUT),
+                ),
             ),
         )
-        val state = VideoEditState(layers = listOf(layer))
-        val decoded = VideoEditJson.decodeState(VideoEditJson.encodeState(state))!!
-        assertEquals("Quote \"hello\"\nline2", decoded.layers[0].params.str("text"))
-        assertClose(0.5, decoded.layers[0].params.num("x"))
-        assertNull(decoded.video)
-        assertFalse(decoded.isPlaying)
-        assertTrue(decoded.autoKeyframeEnabled)
+        val encoded = VideoEditJson.encodeTracks(tracks)
+        assertEquals(tracks, VideoEditJson.decodeTracks(encoded))
+        assertTrue(VideoEditJson.decodeTracks("[]").isEmpty())
     }
 }

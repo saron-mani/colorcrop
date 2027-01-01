@@ -71,7 +71,6 @@ import app.colorcrop.editor.engine.export.ExportFormat
 import app.colorcrop.editor.engine.model.EditLayer
 import app.colorcrop.editor.engine.model.ToolCatalog
 import app.colorcrop.editor.engine.model.ToolSpec
-import app.colorcrop.editor.engine.video.VideoModeSupport
 import app.colorcrop.editor.ui.components.UiRefColors
 import app.colorcrop.editor.ui.video.VideoExportSheet
 import app.colorcrop.editor.ui.theme.SsDimens
@@ -92,7 +91,7 @@ fun SheetOverlay(
   val sheet = state.sheet ?: return
   // Video export owns its own scrim + busy-aware close handling; render it
   // directly so it never gets a second scrim layered on top.
-  if ((state.video != null || state.videoSession != null) && sheet == EditorSheet.Export) {
+  if (state.videoSession != null && sheet == EditorSheet.Export) {
     VideoExportSheet(state = state, viewModel = viewModel, compact = compact)
     return
   }
@@ -115,7 +114,7 @@ fun SheetOverlay(
     contentAlignment = if (isDialog) Alignment.Center else Alignment.BottomCenter,
   ) {
     when (sheet) {
-      EditorSheet.Tools -> ToolsSheet(catalog, viewModel, compact, videoMode = state.video != null)
+      EditorSheet.Tools -> ToolsSheet(catalog, viewModel, compact)
       EditorSheet.Stack -> StackSheet(state, viewModel, compact)
       EditorSheet.Export -> ExportSheet(state, viewModel, compact)
       EditorSheet.SaveLook -> SaveLookDialog(state, viewModel)
@@ -212,7 +211,6 @@ private fun ToolsSheet(
   catalog: ToolCatalog,
   viewModel: EditorViewModel,
   compact: Boolean = false,
-  videoMode: Boolean = false,
 ) {
   var category by remember { mutableStateOf("ALL") }
   BottomSheet(
@@ -264,14 +262,9 @@ private fun ToolsSheet(
       }
     }
     Spacer(modifier = Modifier.height(8.dp))
-    val availableTools = if (videoMode) {
-      catalog.tools.filter { VideoModeSupport.isVideoTool(it.id) }
-    } else {
-      catalog.tools
-    }
     val tools = when (category) {
-      "ALL" -> availableTools
-      else -> availableTools.filter { it.category == category }
+      "ALL" -> catalog.tools
+      else -> catalog.tools.filter { it.category == category }
     }
     LazyVerticalGrid(
       columns = GridCells.Fixed(3),
@@ -344,9 +337,9 @@ private fun StackSheet(
   viewModel: EditorViewModel,
   compact: Boolean = false,
 ) {
-  val video = state.video
-  val isVideo = video != null
-  val layers = if (video != null) video.layers else state.layers
+  val session = state.videoSession
+  val isVideo = session != null
+  val layers = state.layers
   var pasteFeedback by remember { mutableStateOf<String?>(null) }
   val context = LocalContext.current
   val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -395,8 +388,8 @@ private fun StackSheet(
         ) { reversedIndex, layer ->
           val originalIndex = layers.lastIndex - reversedIndex
           val layerNumber = originalIndex + 1
-          val keyCount = if (video != null) {
-            video.tracksForLayer(layer.id).sumOf { it.keyframes.size }
+          val keyCount = if (session != null) {
+            session.keyframes.filter { it.layerId == layer.id }.sumOf { it.keyframes.size }
           } else {
             0
           }
@@ -427,13 +420,13 @@ private fun StackSheet(
       StackIconButton(
         icon = Icons.AutoMirrored.Outlined.Undo,
         contentDescription = "Undo",
-        enabled = if (isVideo) state.videoCanUndo else state.canUndo,
+        enabled = state.canUndo,
         onClick = viewModel::undo,
       )
       StackIconButton(
         icon = Icons.AutoMirrored.Outlined.Redo,
         contentDescription = "Redo",
-        enabled = if (isVideo) state.videoCanRedo else state.canRedo,
+        enabled = state.canRedo,
         onClick = viewModel::redo,
       )
       Spacer(modifier = Modifier.weight(1f))

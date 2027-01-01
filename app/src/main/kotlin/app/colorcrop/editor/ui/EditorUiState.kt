@@ -9,7 +9,6 @@ import app.colorcrop.editor.engine.model.EditLayer
 import app.colorcrop.editor.engine.model.EditState
 import app.colorcrop.editor.engine.model.SavedLook
 import app.colorcrop.editor.engine.video.KeyframeTrack
-import app.colorcrop.editor.engine.video.VideoEditState
 import app.colorcrop.editor.engine.video.VideoMediaInfo
 import app.colorcrop.editor.engine.video.VideoModeSupport
 import app.colorcrop.editor.engine.video.VideoResolutionPreset
@@ -115,9 +114,7 @@ data class EditorUiState(
   /** Monotonic counter bumped whenever [hudMessage] is (re)shown, used for expiry. */
   val hudToken: Long = 0L,
   // -- P4.4 Tool-specific option state --
-  // -- V3 Video mode state --
-  /** Active video edit session (legacy Media3 state). */
-  val video: VideoEditState? = null,
+  // -- Video mode state (unified editor shell + AGSL export) --
   /** Video metadata open in the full-screen frame picker, or null when closed. */
   val pendingVideoPicker: VideoMediaInfo? = null,
   /** Initial timestamp selected when [pendingVideoPicker] opens. */
@@ -132,15 +129,10 @@ data class EditorUiState(
   val videoAutoKeyframeEnabled: Boolean = true,
   /** Bumped when the preview source bitmap swaps during video scrubbing (keeps ZoomableCanvas alive). */
   val scrubFrameVersion: Long = 0L,
-  /** Whether the video layer/keyframe history has an undo/redo entry. */
-  val videoCanUndo: Boolean = false,
-  val videoCanRedo: Boolean = false,
   /** Video export sheet lifecycle (Save to Movies/colorCrop / Share MP4). */
   val videoExport: VideoExportUiState = VideoExportUiState.Idle,
   /** Selected video export resolution preset. */
   val videoResolution: VideoResolutionPreset = VideoResolutionPreset.ORIGINAL,
-  /** Bumped when the published video frame snapshot changes (paused redraw). */
-  val videoSnapshotVersion: Long = 0L,
   // -- P4.4 Tool-specific option state --
   /** `color` tool: the selected hue band (0..7). */
   val activeColorBand: Int = 0,
@@ -170,21 +162,13 @@ data class EditorUiState(
   val activeLookLayerIds: Set<String> = emptySet(),
 ) {
   val hasPhoto: Boolean get() = photo != null
-  val hasVideo: Boolean get() = video != null || videoSession != null
+  val hasVideo: Boolean get() = videoSession != null
   val isVideoMode: Boolean get() = videoSession != null
   /** Contextual keyframe timeline is visible ONLY for Selective and Vignette in video mode. */
   val showKeyframeTimeline: Boolean
     get() = videoSession != null && VideoModeSupport.isKeyframeTimelineTool(edit.activeTool?.tool)
-  val activeVideoDurationMs: Long
-    get() = videoSession?.durationMs ?: video?.video?.durationMs ?: 0L
-  val activeVideoPlayheadMs: Long
-    get() = if (videoSession != null) videoPlayheadMs else (video?.playheadMs ?: 0L)
-  val activeVideoIsPlaying: Boolean
-    get() = if (videoSession != null) videoIsPlaying else (video?.isPlaying ?: false)
-  val activeVideoAutoKeyframe: Boolean
-    get() = if (videoSession != null) videoAutoKeyframeEnabled else (video?.autoKeyframeEnabled ?: true)
-  val activeVideoKeyframes: List<KeyframeTrack>
-    get() = if (videoSession != null) videoSession.keyframes else (video?.keyframeTracks ?: emptyList())
+  val activeVideoDurationMs: Long get() = videoSession?.durationMs ?: 0L
+  val activeVideoKeyframes: List<KeyframeTrack> get() = videoSession?.keyframes ?: emptyList()
   val isComparingOriginal: Boolean get() = edit.compareOriginal
   val layers: List<EditLayer> get() = edit.layers
   val activeTool: ActiveToolDraft? get() = edit.activeTool
@@ -194,7 +178,7 @@ data class EditorUiState(
 
   val mode: EditorMode
     get() = when {
-      photo == null && video == null -> EditorMode.EMPTY
+      photo == null -> EditorMode.EMPTY
       edit.activeTool != null -> EditorMode.ACTIVE_TOOL
       else -> EditorMode.IDLE
     }
@@ -203,9 +187,9 @@ data class EditorUiState(
   val splitX: Double?
     get() = if (splitCompareEnabled && photo != null) splitCompareX.toDouble() else null
 
-  /** Back gesture has something to dismiss (frame picker, sheet, active tool, video). */
+  /** Back gesture has something to dismiss (frame picker, sheet, active tool, video session). */
   val canHandleBack: Boolean
-    get() = sheet != null || edit.activeTool != null || pendingVideoPicker != null || video != null || videoSession != null
+    get() = sheet != null || edit.activeTool != null || pendingVideoPicker != null || videoSession != null
 
   fun toolName(toolId: String): String = toolNames[toolId] ?: toolId
 

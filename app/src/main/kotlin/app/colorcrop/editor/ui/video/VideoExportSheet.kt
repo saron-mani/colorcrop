@@ -32,6 +32,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.colorcrop.editor.engine.video.VideoExportMath
+import app.colorcrop.editor.engine.video.VideoModeSupport
 import app.colorcrop.editor.engine.video.VideoResolutionPreset
 import app.colorcrop.editor.ui.EditorUiState
 import app.colorcrop.editor.ui.EditorViewModel
@@ -49,10 +51,19 @@ fun VideoExportSheet(
   viewModel: EditorViewModel,
   compact: Boolean = false,
 ) {
-  val video = state.video
-  val session = state.videoSession
-  if (video == null && session == null) return
-  val clipDisplayName = session?.displayName ?: video?.video?.displayName ?: "video"
+  val session = state.videoSession ?: return
+  val clipDisplayName = session.displayName
+  val (outW, outH) = remember(session.displayWidth, session.displayHeight, state.edit.layers, state.videoResolution) {
+    VideoExportMath.exportOutputSize(
+      srcDisplayWidth = session.displayWidth,
+      srcDisplayHeight = session.displayHeight,
+      layers = state.edit.layers,
+      preset = state.videoResolution,
+    )
+  }
+  val outputMeta = remember(outW, outH, session.fps) {
+    VideoModeSupport.formatResolutionFps(outW, outH, session.fps)
+  }
   val exportState = state.videoExport
   val busy = exportState is VideoExportUiState.Progress
   val scrimInteraction = remember { MutableInteractionSource() }
@@ -197,7 +208,7 @@ fun VideoExportSheet(
         }
         else -> {
           Text(
-            text = "Edited clip $clipDisplayName",
+            text = if (outputMeta.isNotEmpty()) "$clipDisplayName · $outputMeta" else "Edited clip $clipDisplayName",
             color = SsTheme.textSecondary,
             fontSize = 12.sp,
             maxLines = 1,

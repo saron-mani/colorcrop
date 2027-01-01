@@ -1,7 +1,5 @@
 package app.colorcrop.editor.engine.video
 
-import app.colorcrop.editor.engine.model.EditLayer
-import app.colorcrop.editor.engine.model.JsonMap
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -52,44 +50,19 @@ data class VideoMediaInfo(
 ) {
     /** Width of the upright (display) frame after applying rotation metadata. */
     val displayWidth: Int
-        get() = if (rotationDegrees == 90 || rotationDegrees == 270) height else width
+        get() = VideoExportMath.displayWidth(width, height, rotationDegrees)
 
     /** Height of the upright (display) frame after applying rotation metadata. */
     val displayHeight: Int
-        get() = if (rotationDegrees == 90 || rotationDegrees == 270) width else height
-
-    fun toJsonMap(): JsonMap = linkedMapOf(
-        "uri" to uri,
-        "displayName" to displayName,
-        "durationMs" to durationMs,
-        "width" to width,
-        "height" to height,
-        "frameRate" to frameRate.toDouble(),
-        "rotationDegrees" to rotationDegrees,
-    )
-
-    companion object {
-        fun fromJsonMap(map: Map<*, *>): VideoMediaInfo? {
-            val uri = map["uri"] as? String ?: return null
-            return VideoMediaInfo(
-                uri = uri,
-                displayName = (map["displayName"] as? String) ?: "video.mp4",
-                durationMs = (map["durationMs"] as? Number)?.toLong() ?: 0L,
-                width = (map["width"] as? Number)?.toInt() ?: 0,
-                height = (map["height"] as? Number)?.toInt() ?: 0,
-                frameRate = (map["frameRate"] as? Number)?.toFloat() ?: 30f,
-                rotationDegrees = (map["rotationDegrees"] as? Number)?.toInt() ?: 0,
-            )
-        }
-    }
+        get() = VideoExportMath.displayHeight(width, height, rotationDegrees)
 }
 
 /**
  * Session metadata kept alongside the active photo editor when grading a
  * video frame directly inside [app.colorcrop.editor.ui.EditorScreen].
  * Keeps source clip details, the chosen reference frame timestamp, and
- * keyframe tracks so all 33 photo tools work identically and export can
- * route to the video export sheet.
+ * keyframe tracks so all 33 photo tools work identically and export routes
+ * to the hardware AGSL video exporter.
  */
 data class VideoSessionMeta(
     val uri: String,
@@ -139,32 +112,8 @@ data class VideoSessionMeta(
     }
 }
 
-/** Immutable snapshot of the video edit session. */
-data class VideoEditState(
-    val layers: List<EditLayer> = emptyList(),
-    val keyframeTracks: List<KeyframeTrack> = emptyList(),
-    val playheadMs: Long = 0L,
-    val trimStartMs: Long = 0L,
-    val trimEndMs: Long = 0L,
-    val isPlaying: Boolean = false,
-    val autoKeyframeEnabled: Boolean = true,
-    val video: VideoMediaInfo? = null,
-) {
-    val effectiveTrimStartMs: Long get() = trimStartMs.coerceAtLeast(0L)
-    val effectiveTrimEndMs: Long
-        get() {
-            val duration = video?.durationMs ?: Long.MAX_VALUE
-            return if (trimEndMs <= 0L) duration else trimEndMs.coerceAtMost(duration)
-        }
-
-    fun tracksForLayer(layerId: String): List<KeyframeTrack> =
-        keyframeTracks.filter { it.layerId == layerId }
-}
-
-/** JSON round-trip serialization for the video edit state and tracks. */
+/** JSON round-trip serialization for keyframe tracks. */
 object VideoEditJson {
-    const val VERSION = 1
-
     fun encodeTracks(tracks: List<KeyframeTrack>): String =
         encodeTracksArray(tracks).toString()
 
@@ -172,81 +121,6 @@ object VideoEditJson {
         decodeTracksArray(JSONArray(raw))
     } catch (_: Exception) {
         emptyList()
-    }
-
-    fun encodeState(state: VideoEditState): String {
-        val root = JSONObject()
-        root.put("version", VERSION)
-        state.video?.let { root.put("video", toJsonObject(it.toJsonMap())) }
-        val layersArr = JSONArray()
-        for (layer in state.layers) {
-            val obj = JSONObject()
-            obj.put("id", layer.id)
-            obj.put("tool", layer.tool)
-            obj.put("params", toJsonObject(layer.params))
-            layer.mask?.let { mask ->
-                obj.put(
-                    "mask",
-                    toJsonObject(
-                        app.colorcrop.editor.engine.model.StackSerializer.maskToMap(mask),
-                    ),
-                )
-            }
-            obj.put("enabled", layer.enabled)
-            layersArr.put(obj)
-        }
-        root.put("layers", layersArr)
-        root.put("keyframeTracks", encodeTracksArray(state.keyframeTracks))
-        root.put("playheadMs", state.playheadMs)
-        root.put("trimStartMs", state.trimStartMs)
-        root.put("trimEndMs", state.trimEndMs)
-        root.put("isPlaying", state.isPlaying)
-        root.put("autoKeyframeEnabled", state.autoKeyframeEnabled)
-        return root.toString()
-    }
-
-    fun decodeState(raw: String): VideoEditState? = try {
-        val root = JSONObject(raw)
-        val layers = ArrayList<EditLayer>()
-        val layersArr = root.optJSONArray("layers")
-        if (layersArr != null) {
-            for (i in 0 until layersArr.length()) {
-                val obj = layersArr.optJSONObject(i) ?: continue
-                val tool = obj.optString("tool", "")
-                if (tool.isEmpty()) continue
-                val id = obj.optString("id", "").ifEmpty { "layer-$i" }
-                val paramsObj = obj.optJSONObject("params")
-                val params: JsonMap = paramsObj?.let { toJsonMap(it) } ?: emptyMap()
-                val mask = obj.optJSONObject("mask")?.let { m ->
-                    app.colorcrop.editor.engine.model.StackSerializer.maskFromMap(toJsonMap(m))
-                }
-                layers.add(
-                    EditLayer(
-                        id = id,
-                        tool = tool,
-                        params = params,
-                        mask = mask,
-                        enabled = obj.optBoolean("enabled", true),
-                    ),
-                )
-            }
-        }
-        val videoObj = root.optJSONObject("video")
-        val video = videoObj?.let { VideoMediaInfo.fromJsonMap(toJsonMap(it)) }
-        val tracksArr = root.optJSONArray("keyframeTracks")
-        val tracks = tracksArr?.let { decodeTracksArray(it) } ?: emptyList()
-        VideoEditState(
-            layers = layers,
-            keyframeTracks = tracks,
-            playheadMs = root.optLong("playheadMs", 0L),
-            trimStartMs = root.optLong("trimStartMs", 0L),
-            trimEndMs = root.optLong("trimEndMs", 0L),
-            isPlaying = root.optBoolean("isPlaying", false),
-            autoKeyframeEnabled = root.optBoolean("autoKeyframeEnabled", true),
-            video = video,
-        )
-    } catch (_: Exception) {
-        null
     }
 
     private fun encodeTracksArray(tracks: List<KeyframeTrack>): JSONArray {
@@ -297,71 +171,4 @@ object VideoEditJson {
         }
         return out
     }
-
-    private fun toJsonObject(map: Map<String, Any?>): JSONObject {
-        val obj = JSONObject()
-        for ((k, v) in map) putJsonValue(obj, k, v)
-        return obj
-    }
-
-    private fun putJsonValue(target: JSONObject, key: String, value: Any?) {
-        when (value) {
-            null -> target.put(key, JSONObject.NULL)
-            is Map<*, *> -> target.put(key, toJsonObject(value.entries.associate { it.key.toString() to it.value }))
-            is List<*> -> {
-                val arr = JSONArray()
-                for (v in value) putArrayValue(arr, v)
-                target.put(key, arr)
-            }
-            is Boolean, is String -> target.put(key, value)
-            is Number -> target.put(key, value.toDouble())
-            else -> target.put(key, value.toString())
-        }
-    }
-
-    private fun putArrayValue(arr: JSONArray, value: Any?) {
-        when (value) {
-            null -> arr.put(JSONObject.NULL)
-            is Map<*, *> -> arr.put(toJsonObject(value.entries.associate { it.key.toString() to it.value }))
-            is List<*> -> {
-                val inner = JSONArray()
-                for (v in value) putArrayValue(inner, v)
-                arr.put(inner)
-            }
-            is Boolean, is String -> arr.put(value)
-            is Number -> arr.put(value.toDouble())
-            else -> arr.put(value.toString())
-        }
-    }
-
-    private fun toJsonMap(obj: JSONObject): Map<String, Any?> {
-        val out = LinkedHashMap<String, Any?>()
-        val keys = obj.keys()
-        while (keys.hasNext()) {
-            val key = keys.next()
-            out[key] = when (val v = obj.opt(key)) {
-                null, JSONObject.NULL -> null
-                is JSONObject -> toJsonMap(v)
-                is JSONArray -> (0 until v.length()).map { i -> fromJsonValue(v.opt(i)) }
-                is Number -> v.toDouble()
-                is Boolean, is String -> v
-                else -> v.toString()
-            }
-        }
-        return out
-    }
-
-    private fun fromJsonValue(value: Any?): Any? = when (value) {
-        null, JSONObject.NULL -> null
-        is JSONObject -> toJsonMap(value)
-        is JSONArray -> (0 until value.length()).map { i -> fromJsonValue(value.opt(i)) }
-        is Number -> value.toDouble()
-        is Boolean, is String -> value
-        else -> value.toString()
-    }
 }
-
-/** Convenience JSON round-trip extensions on the state. */
-fun VideoEditState.toJson(): String = VideoEditJson.encodeState(this)
-
-fun videoEditStateFromJson(raw: String): VideoEditState? = VideoEditJson.decodeState(raw)

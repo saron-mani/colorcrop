@@ -6,8 +6,8 @@ import app.colorcrop.editor.engine.model.selectivePointFromAny
 import app.colorcrop.editor.engine.model.toJsonMap
 
 /**
- * Pure-Kotlin keyframe evaluation engine shared by the live Media3 preview and
- * the hardware MP4 exporter.
+ * Pure-Kotlin keyframe evaluation engine shared by the live preview scrubber
+ * and the hardware MP4 exporter.
  *
  * Supported parameter keys:
  * - plain numeric tool params, e.g. `brightness`, `temperature`, `centerX`,
@@ -21,11 +21,11 @@ import app.colorcrop.editor.engine.model.toJsonMap
  * easing curves.
  */
 object KeyframeEvaluator {
-    /** Microseconds per millisecond; Media3 timestamps are always microseconds. */
+    /** Microseconds per millisecond; MediaCodec/MediaExtractor timestamps are always microseconds. */
     const val US_PER_MS: Long = 1000L
 
     /**
-     * Converts a Media3 `presentationTimeUs` value to the clip timeline in
+     * Converts a `presentationTimeUs` value to the clip timeline in
      * milliseconds. When the exported clip is trimmed, presentation time starts
      * at 0 for the trim start, so [trimOffsetMs] shifts it back onto the source
      * timeline that keyframes and the preview playhead use.

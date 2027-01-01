@@ -1,9 +1,10 @@
 package app.colorcrop.editor.engine.video
 
 import app.colorcrop.editor.engine.model.EditLayer
+import app.colorcrop.editor.engine.model.SelectivePoint
+import app.colorcrop.editor.engine.model.selectivePoints
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -93,179 +94,178 @@ class VideoPipelineTest {
     }
 
     // ------------------------------------------------------------------
-    // VideoShaderSource contracts
+    // R3: VideoExportMath (FPS detection, even dimensions, rotation, crop/expand)
     // ------------------------------------------------------------------
 
     @Test
-    fun shaderSource_supportsRequiredTools() {
-        val required = setOf(
-            "selective", "vignette", "tuneImage", "whiteBalance", "details",
-            "blackAndWhite", "grainyFilm", "drama", "noir", "vintage", "curves",
-        )
-        assertEquals(required, VideoShaderSource.SUPPORTED_TOOLS)
-        for (tool in required) {
-            assertTrue("supported: $tool", VideoShaderSource.isSupported(tool))
-            val frag = VideoShaderSource.fragmentShader(tool)
-            assertNotNull("fragment shader for $tool", frag)
-            frag!!
-            assertTrue("version header for $tool", frag.startsWith("#version 300 es"))
-            assertTrue("input sampler for $tool", frag.contains("uniform sampler2D uTex;"))
-            assertTrue("size uniform for $tool", frag.contains("uniform vec2 uSize;"))
-            // Every declared tool uniform must be expected by the binder contract.
-            for (name in VideoShaderSource.toolUniformNames(tool)) {
-                assertTrue(
-                    "declaration of $name in $tool",
-                    frag.contains(name),
-                )
-            }
-            // Balanced block braces catch truncated shader assembly.
-            val opens = frag.count { it == '{' }
-            val closes = frag.count { it == '}' }
-            assertEquals("balanced braces in $tool", opens, closes)
-        }
-        assertNull(VideoShaderSource.fragmentShader("lensBlur"))
-        assertEquals(emptyList<String>(), VideoShaderSource.toolUniformNames("lensBlur"))
-        assertFalse(VideoShaderSource.isSupported("unknown"))
+    fun detectFps_prefersFormat_fallsBackToSampleCount_clampsBounds() {
+        assertEquals(29.97f, VideoExportMath.detectFps(formatFps = 29.97f, sampleCount = 120, durationUs = 2_000_000L), 1e-4f)
+        assertEquals(60f, VideoExportMath.detectFps(formatFps = null, sampleCount = 300, durationUs = 5_000_000L), 1e-4f)
+        assertEquals(24f, VideoExportMath.detectFps(formatFps = 0f, sampleCount = 120, durationUs = 5_000_000L), 1e-4f)
+        // Clamped to 15..120
+        assertEquals(15f, VideoExportMath.detectFps(formatFps = 5f), 1e-4f)
+        assertEquals(120f, VideoExportMath.detectFps(formatFps = 240f), 1e-4f)
+        assertEquals(15f, VideoExportMath.detectFps(formatFps = null, sampleCount = 10, durationUs = 5_000_000L), 1e-4f)
+        // Invalid format/duration falls back cleanly
+        assertEquals(25f, VideoExportMath.detectFps(formatFps = Float.NaN, sampleCount = 0, durationUs = 0, fallbackFps = 25f), 1e-4f)
+        assertEquals(30f, VideoExportMath.detectFps(formatFps = Float.POSITIVE_INFINITY, sampleCount = 0, durationUs = 0, fallbackFps = 0f), 1e-4f)
     }
 
     @Test
-    fun shaderSource_uniformContracts() {
-        assertEquals(listOf("uTex", "uSize"), VideoShaderSource.COMMON_UNIFORM_NAMES)
-        assertTrue(VideoShaderSource.VERTEX_SHADER.contains("gl_VertexID"))
-        assertTrue(VideoShaderSource.VERTEX_SHADER.contains("out vec2 vUv"))
-        assertTrue(VideoShaderSource.BLIT_FRAGMENT_SHADER.contains("uniform sampler2D uTex"))
-        assertTrue(VideoShaderSource.BLIT_FRAGMENT_SHADER.contains("texture(uTex, vUv)"))
+    fun toEvenDim_roundsDownAndEnforcesMinimums() {
+        assertEquals(2, VideoExportMath.toEvenDim(0))
+        assertEquals(2, VideoExportMath.toEvenDim(1))
+        assertEquals(2, VideoExportMath.toEvenDim(3))
+        assertEquals(14, VideoExportMath.toEvenDim(15))
+        assertEquals(16, VideoExportMath.toEvenDim(16))
+        assertEquals(16, VideoExportMath.toEvenDim(17))
+        assertEquals(1080, VideoExportMath.toEvenDim(1080))
+        assertEquals(1080, VideoExportMath.toEvenDim(1081))
+        assertEquals(720, VideoExportMath.toEvenDim(721))
+    }
 
-        assertEquals(
-            listOf("uBrightness", "uContrast", "uSaturation", "uAmbiance", "uHighlights", "uShadows", "uWarmth"),
-            VideoShaderSource.toolUniformNames("tuneImage"),
-        )
-        assertEquals(listOf("uStructure", "uSharpening"), VideoShaderSource.toolUniformNames("details"))
-        assertEquals(listOf("uTemperature", "uTint"), VideoShaderSource.toolUniformNames("whiteBalance"))
-        assertEquals(listOf("uLutTex", "uHasLut"), VideoShaderSource.toolUniformNames("curves"))
-        assertEquals(
-            listOf(
-                "uCenter", "uAspect", "uOuterBrightness", "uInnerBrightness", "uRoundness", "uFeather",
+    @Test
+    fun exportOutputSize_handlesRotationPresetsCropExpandAndNeverUpscales() {
+        // Landscape 1920x1080 -> 720p stays landscape and even.
+        assertEquals(1280 to 720, VideoExportMath.exportOutputSize(1920, 1080, emptyList(), VideoResolutionPreset.P720))
+        assertEquals(1920 to 1080, VideoExportMath.exportOutputSize(1920, 1080, emptyList(), VideoResolutionPreset.ORIGINAL))
+
+        // 90° rotated 1920x1080 -> upright 1080x1920 portrait.
+        val dispW = VideoExportMath.displayWidth(1920, 1080, 90)
+        val dispH = VideoExportMath.displayHeight(1920, 1080, 90)
+        assertEquals(1080 to 1920, dispW to dispH)
+        assertEquals(1080 to 1920, VideoExportMath.exportOutputSize(dispW, dispH, emptyList(), VideoResolutionPreset.ORIGINAL))
+        // 1080p preset scales portrait height to 1080 -> 608x1080 (both even).
+        assertEquals(608 to 1080, VideoExportMath.exportOutputSize(dispW, dispH, emptyList(), VideoResolutionPreset.P1080))
+        // 720p preset on 1080x1920 -> 404x720 (round(720*1080/1920)=405 -> even 404).
+        val (p720W, p720H) = VideoExportMath.exportOutputSize(dispW, dispH, emptyList(), VideoResolutionPreset.P720)
+        assertEquals(404 to 720, p720W to p720H)
+        assertEquals(0, p720W % 2)
+        assertEquals(0, p720H % 2)
+
+        // Never upscales smaller clip.
+        assertEquals(640 to 480, VideoExportMath.exportOutputSize(640, 480, emptyList(), VideoResolutionPreset.P1080))
+        assertEquals(640 to 480, VideoExportMath.exportOutputSize(640, 480, emptyList(), VideoResolutionPreset.P720))
+
+        // Odd source dimensions round down to even.
+        assertEquals(1000 to 1000, VideoExportMath.exportOutputSize(1001, 1001, emptyList(), VideoResolutionPreset.ORIGINAL))
+
+        // Crop layer + rotate90 swaps dimensions and crops to half width/height.
+        val cropLayer = EditLayer(
+            id = "c1",
+            tool = "crop",
+            params = mapOf(
+                "rotate90" to 1.0,
+                "left" to 0.0,
+                "top" to 0.0,
+                "right" to 0.5,
+                "bottom" to 0.5,
             ),
-            VideoShaderSource.toolUniformNames("vignette"),
+            enabled = true,
         )
-        assertEquals(
-            listOf("uWeights", "uContrast", "uBrightness", "uGrain", "uFrameSeed"),
-            VideoShaderSource.toolUniformNames("blackAndWhite"),
-        )
-        assertEquals(
-            listOf("uStyle", "uGrain", "uGrainSize", "uStyleStrength", "uFrameSeed"),
-            VideoShaderSource.toolUniformNames("grainyFilm"),
-        )
-        assertEquals(
-            listOf("uStyle", "uStrength", "uSaturation"),
-            VideoShaderSource.toolUniformNames("drama"),
-        )
-        assertEquals(
-            listOf("uStyle", "uBrightness", "uWash", "uGrain", "uStrength", "uFrameSeed"),
-            VideoShaderSource.toolUniformNames("noir"),
-        )
-        assertEquals(
-            listOf("uStyle", "uStrength", "uBrightness", "uSaturation", "uVignette", "uBlur"),
-            VideoShaderSource.toolUniformNames("vintage"),
-        )
-        assertEquals(
-            listOf("uCount", "uShowMaskIndex", "uPointPosRad", "uPointAdj", "uPointColor"),
-            VideoShaderSource.toolUniformNames("selective"),
-        )
+        // 1920x1080 rotated 90 -> 1080x1920, cropped 0.5x0.5 -> 540x960.
+        assertEquals(540 to 960, VideoExportMath.exportOutputSize(1920, 1080, listOf(cropLayer), VideoResolutionPreset.ORIGINAL))
+        // Disabled crop layer is ignored.
+        assertEquals(1920 to 1080, VideoExportMath.exportOutputSize(1920, 1080, listOf(cropLayer.copy(enabled = false)), VideoResolutionPreset.ORIGINAL))
 
-        // Selective arrays must keep their fixed sizes in GLSL ES 3.00.
-        val selective = VideoShaderSource.fragmentShader("selective")!!
-        assertTrue(selective.contains("uniform float uPointPosRad[32];"))
-        assertTrue(selective.contains("uniform float uPointAdj[48];"))
-        assertTrue(selective.contains("uniform float uPointColor[24];"))
-        assertTrue(selective.contains("0.95, 0.18, 0.22"))
-
-        // Curves samples the LUT at texel centres in normalized UV space.
-        val curves = VideoShaderSource.fragmentShader("curves")!!
-        assertTrue(curves.contains("uLutTex"))
-        assertTrue(curves.contains("/ 256.0"))
-    }
-
-    // ------------------------------------------------------------------
-    // Snapshot planning + keyframe evaluation on the GL fast path
-    // ------------------------------------------------------------------
-
-    @Test
-    fun framePlanner_filtersDisabledUnsupportedAndBypass() {
-        val layers = listOf(
-            EditLayer("a", "tuneImage", mapOf("brightness" to 10.0)),
-            EditLayer("b", "vignette", mapOf("outerBrightness" to -20.0), enabled = false),
-            EditLayer("c", "lensBlur", mapOf("blurStrength" to 30.0)),
-            EditLayer("d", "selective", mapOf("points" to emptyList<Any>())),
+        // Expand layer grows frame by left+right and top+bottom %.
+        val expandLayer = EditLayer(
+            id = "e1",
+            tool = "expand",
+            params = mapOf("left" to 10.0, "right" to 10.0, "top" to 25.0, "bottom" to 25.0),
+            enabled = true,
         )
-        val active = VideoFrameSnapshot(layers = layers)
-        assertEquals(listOf("a", "d"), VideoFramePlanner.activeLayers(active).map { it.id })
-
-        val bypassed = VideoFrameSnapshot(layers = layers, bypassOriginal = true)
-        assertTrue(VideoFramePlanner.activeLayers(bypassed).isEmpty())
-        assertTrue(VideoFramePlanner.passes(bypassed, 500).isEmpty())
-
-        assertEquals(
-            setOf("selective", "vignette", "tuneImage", "whiteBalance", "details", "curves"),
-            VideoFramePlanner.supportedTools.intersect(
-                setOf("selective", "vignette", "tuneImage", "whiteBalance", "details", "curves", "lensBlur"),
-            ),
-        )
+        // 1000x1000 expanded +20% W, +50% H -> 1200x1500.
+        assertEquals(1200 to 1500, VideoExportMath.exportOutputSize(1000, 1000, listOf(expandLayer), VideoResolutionPreset.ORIGINAL))
+        // 4K -> 1080p decode target matches preset downscale ratio and stays even.
+        val (decW, decH) = VideoExportMath.decodeTargetSize(3840, 2160, emptyList(), VideoResolutionPreset.P1080)
+        assertEquals(1920 to 1080, decW to decH)
+        assertEquals(0, decW % 2)
+        assertEquals(0, decH % 2)
     }
 
     @Test
-    fun framePlanner_appliesKeyframesAtTimestamp() {
-        val layer = EditLayer(
-            "v1",
-            "vignette",
-            mapOf("outerBrightness" to -35.0, "feather" to 60.0),
+    fun bitrateBps_matchesResolutionTiersAndBounds() {
+        assertEquals(6_000_000, VideoExportMath.bitrateBps(1280, 720, 30f))
+        assertEquals(12_000_000, VideoExportMath.bitrateBps(1920, 1080, 30f))
+        assertEquals(25_000_000, VideoExportMath.bitrateBps(3840, 2160, 30f))
+        assertEquals(2_000_000, VideoExportMath.bitrateBps(320, 240, 30f))
+        assertEquals(18_000_000, VideoExportMath.bitrateBps(1920, 1080, 60f))
+    }
+
+    @Test
+    fun decoderBakedRotation_detectsSwappedOrientationWithoutDoubleRotating() {
+        // 90° metadata: display is portrait 1080x1920; if decoder outputs 1920x1080, NOT baked.
+        assertFalse(VideoExportMath.decoderBakedRotation(90, 1080, 1920, 1920, 1080))
+        // If decoder outputs 1080x1920 already, decoder baked rotation!
+        assertTrue(VideoExportMath.decoderBakedRotation(90, 1080, 1920, 1080, 1920))
+        assertTrue(VideoExportMath.decoderBakedRotation(270, 1920, 1080, 1920, 1080))
+        // 0° / 180° / square never swap.
+        assertFalse(VideoExportMath.decoderBakedRotation(0, 1080, 1920, 1080, 1920))
+        assertFalse(VideoExportMath.decoderBakedRotation(180, 1080, 1920, 1080, 1920))
+        assertFalse(VideoExportMath.decoderBakedRotation(90, 1080, 1080, 1080, 1080))
+    }
+
+    // ------------------------------------------------------------------
+    // Per-frame keyframe evaluation at presentationTimeUs (exporter path)
+    // ------------------------------------------------------------------
+
+    @Test
+    fun evaluateLayers_atPresentationTimeUs_animatesVignetteAndSelective() {
+        val vignette = EditLayer(
+            id = "v1",
+            tool = "vignette",
+            params = mapOf("outerBrightness" to -35.0, "centerX" to 0.5),
+        )
+        val selective = EditLayer(
+            id = "s1",
+            tool = "selective",
+            params = mapOf("points" to listOf(SelectivePoint(x = 0.2, y = 0.5, radius = 0.2, brightness = 0.0))),
         )
         val tracks = listOf(
             KeyframeTrack(
                 "v1",
                 "outerBrightness",
-                listOf(
-                    Keyframe(0, -35.0, EasingType.LINEAR),
-                    Keyframe(1000, 0.0, EasingType.LINEAR),
-                ),
+                listOf(Keyframe(0L, -40.0, EasingType.LINEAR), Keyframe(1000L, 0.0, EasingType.LINEAR)),
             ),
             KeyframeTrack(
                 "v1",
-                "feather",
-                listOf(
-                    Keyframe(0, 20.0, EasingType.LINEAR),
-                    Keyframe(1000, 60.0, EasingType.LINEAR),
-                ),
+                "centerX",
+                listOf(Keyframe(0L, 0.2, EasingType.LINEAR), Keyframe(1000L, 0.8, EasingType.LINEAR)),
+            ),
+            KeyframeTrack(
+                "s1",
+                KeyframeEvaluator.selectivePointKey(0, KeyframeEvaluator.SELECTIVE_X),
+                listOf(Keyframe(0L, 0.2, EasingType.LINEAR), Keyframe(1000L, 0.6, EasingType.LINEAR)),
+            ),
+            KeyframeTrack(
+                "s1",
+                KeyframeEvaluator.selectivePointKey(0, KeyframeEvaluator.SELECTIVE_BRIGHTNESS),
+                listOf(Keyframe(0L, -20.0, EasingType.LINEAR), Keyframe(1000L, 60.0, EasingType.LINEAR)),
             ),
         )
-        val snapshot = VideoFrameSnapshot(layers = listOf(layer), keyframeTracks = tracks)
 
-        val start = VideoFramePlanner.passes(snapshot, 0).single()
-        assertEquals(-35.0, (start.params["outerBrightness"] as Number).toDouble(), 1e-6)
-        assertEquals(20.0, (start.params["feather"] as Number).toDouble(), 1e-6)
+        val midMs = KeyframeEvaluator.frameTimeMs(presentationTimeUs = 500_000L, trimOffsetMs = 0L)
+        assertEquals(500L, midMs)
+        val midLayers = KeyframeEvaluator.evaluateLayers(listOf(vignette, selective), tracks, midMs)
+        val midVig = midLayers.single { it.id == "v1" }
+        assertEquals(-20.0, (midVig.params["outerBrightness"] as Number).toDouble(), 1e-6)
+        assertEquals(0.5, (midVig.params["centerX"] as Number).toDouble(), 1e-6)
+        val midPt = midLayers.single { it.id == "s1" }.params.selectivePoints().single()
+        assertEquals(0.4, midPt.x, 1e-6)
+        assertEquals(20.0, midPt.brightness, 1e-6)
 
-        val mid = VideoFramePlanner.passes(snapshot, 500).single()
-        assertEquals("v1", mid.layerId)
-        assertEquals("vignette", mid.tool)
-        assertEquals(500L, mid.timeMs)
-        assertEquals(-17.5, (mid.params["outerBrightness"] as Number).toDouble(), 1e-6)
-        assertEquals(40.0, (mid.params["feather"] as Number).toDouble(), 1e-6)
-
-        // Clamped past the final keyframe.
-        val end = VideoFramePlanner.passes(snapshot, 5000).single()
-        assertEquals(0.0, (end.params["outerBrightness"] as Number).toDouble(), 1e-6)
-        assertEquals(60.0, (end.params["feather"] as Number).toDouble(), 1e-6)
+        // Past final keyframe clamps cleanly.
+        val endMs = KeyframeEvaluator.frameTimeMs(presentationTimeUs = 2_500_000L, trimOffsetMs = 0L)
+        val endLayers = KeyframeEvaluator.evaluateLayers(listOf(vignette, selective), tracks, endMs)
+        assertEquals(0.0, (endLayers.single { it.id == "v1" }.params["outerBrightness"] as Number).toDouble(), 1e-6)
+        assertEquals(0.6, endLayers.single { it.id == "s1" }.params.selectivePoints().single().x, 1e-6)
     }
 
     @Test
     fun evaluateValue_shortCircuitsMissingTrackAndPointKeys() {
         val tracks = listOf(
-            KeyframeTrack(
-                "L",
-                "brightness",
-                listOf(Keyframe(0, 0.0), Keyframe(1000, 100.0)),
-            ),
+            KeyframeTrack("L", "brightness", listOf(Keyframe(0, 0.0), Keyframe(1000, 100.0))),
             KeyframeTrack(
                 "L",
                 KeyframeEvaluator.selectivePointKey(0, "brightness"),
@@ -275,29 +275,6 @@ class VideoPipelineTest {
         assertEquals(5.0, KeyframeEvaluator.evaluateValue(tracks, "L", "missing", 500, 5.0), 1e-6)
         assertEquals(5.0, KeyframeEvaluator.evaluateValue(tracks, "other", "brightness", 500, 5.0), 1e-6)
         assertEquals(50.0, KeyframeEvaluator.evaluateValue(tracks, "L", "brightness", 500, 0.0), 1e-6)
-        assertEquals(
-            30.0,
-            KeyframeEvaluator.evaluateValue(tracks, "L", "point.0.brightness", 500, 0.0),
-            1e-6,
-        )
-    }
-
-    @Test
-    fun snapshotHolder_latestSnapshotWins() {
-        val holder = VideoSnapshotHolder()
-        assertTrue(holder.get().layers.isEmpty())
-
-        val layer = EditLayer("a", "tuneImage", mapOf("contrast" to 20.0))
-        val published = holder.publish(
-            layers = listOf(layer),
-            keyframeTracks = listOf(KeyframeTrack("a", "contrast", listOf(Keyframe(0, 20.0)))),
-            bypassOriginal = false,
-        )
-        assertEquals(published, holder.get())
-        assertEquals(1, holder.get().layers.size)
-        assertFalse(holder.get().bypassOriginal)
-
-        holder.set(published.copy(bypassOriginal = true))
-        assertTrue(holder.get().bypassOriginal)
+        assertEquals(30.0, KeyframeEvaluator.evaluateValue(tracks, "L", "point.0.brightness", 500, 0.0), 1e-6)
     }
 }

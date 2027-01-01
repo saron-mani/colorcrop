@@ -35,7 +35,6 @@ import app.colorcrop.editor.engine.video.KeyframeEvaluator
 import app.colorcrop.editor.engine.video.VideoFrameScrubber
 import app.colorcrop.editor.engine.video.VideoMediaInfo
 import app.colorcrop.editor.engine.video.VideoMediaLoader
-import app.colorcrop.editor.engine.video.VideoSnapshotHolder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -186,7 +185,6 @@ class EditorViewModelTest {
     val loader: FakeLoader,
     val engine: RecordingPreviewEngine,
     val exportRunner: FakeExportRunner?,
-    val snapshots: VideoSnapshotHolder,
     val scrubbers: MutableList<FakeVideoScrubber>,
   )
 
@@ -213,7 +211,6 @@ class EditorViewModelTest {
       val loader = FakeLoader(failLoaderWith)
       val engine = RecordingPreviewEngine()
       val runner = if (withExportRunner) FakeExportRunner() else null
-      val snapshots = VideoSnapshotHolder()
       val scrubbers = mutableListOf<FakeVideoScrubber>()
       val vm = EditorViewModel(
         photoLoader = loader,
@@ -223,13 +220,12 @@ class EditorViewModelTest {
         renderDispatcher = StandardTestDispatcher(testScheduler),
         exportRunner = runner,
         videoMediaLoader = videoMediaLoader,
-        videoSnapshotHolder = snapshots,
         videoScrubberFactory = {
           FakeVideoScrubber().also { scrubbers += it }
         },
       )
       try {
-        block(Env(vm, loader, engine, runner, snapshots, scrubbers))
+        block(Env(vm, loader, engine, runner, scrubbers))
       } finally {
         vm.onCleared()
         advanceUntilIdle()
@@ -2396,198 +2392,6 @@ class EditorViewModelTest {
   }
 
   @Test
-  fun videoToolCancel_restoresLayerAndKeyframes_closeVideoClearsSession() =
-    runEditorTest(videoMediaLoader = FakeVideoLoader()) { env ->
-      val vm = env.vm
-      vm.applyLoadedVideo(FakeVideoLoader().load("content://v/1"))
-      advanceUntilIdle()
-      var state = vm.uiState.value
-      assertNotNull(state.video)
-      assertEquals("clip.mp4", state.video!!.video!!.displayName)
-      assertNull(state.photo)
-      assertEquals(1920, state.video!!.video!!.displayHeight)
-
-      // First open creates the reusable video layer; Apply closes the draft
-      // while keeping the layer and its keyframe track.
-      assertTrue(vm.openTool("vignette"))
-      val layerId = vm.uiState.value.video!!.layers.single().id
-      vm.addVideoKeyframe(layerId, "outerBrightness", 0L, -20.0)
-      vm.updateDraftParams(linkedMapOf("outerBrightness" to -10.0))
-      assertTrue(vm.applyActiveTool())
-      vm.addVideoKeyframe(layerId, "outerBrightness", 1000L, 0.0)
-      state = vm.uiState.value
-      assertEquals(2, state.video!!.keyframeTracks.single().keyframes.size)
-      assertEquals(-10.0, (state.video!!.layers.single().params["outerBrightness"] as Number).toDouble(), 1e-9)
-      assertTrue(env.snapshots.get().layers.isNotEmpty())
-
-      // Reopening and editing adds a keyframe; Cancel restores both the base
-      // params and the keyframe tracks captured at open.
-      assertTrue(vm.openTool("vignette"))
-      vm.updateDraftParams(linkedMapOf("outerBrightness" to -50.0))
-      vm.addVideoKeyframe(layerId, "outerBrightness", 500L, -50.0)
-      assertEquals(3, vm.uiState.value.video!!.keyframeTracks.single().keyframes.size)
-      vm.cancelActiveTool()
-      state = vm.uiState.value
-      assertNull(state.edit.activeTool)
-      assertEquals(2, state.video!!.keyframeTracks.single().keyframes.size)
-      assertEquals(-10.0, (state.video!!.layers.single().params["outerBrightness"] as Number).toDouble(), 1e-9)
-      assertEquals(listOf(0L, 1000L), state.video!!.keyframeTracks.single().keyframes.map { it.timeMs })
-
-      // Closing the video clears the session, draft and published snapshot.
-      vm.closeVideo()
-      state = vm.uiState.value
-      assertNull(state.video)
-      assertNull(state.videoError)
-      assertNull(state.edit.activeTool)
-      assertTrue(env.snapshots.get().layers.isEmpty())
-      assertTrue(env.snapshots.get().keyframeTracks.isEmpty())
-    }
-
-  @Test
-  fun videoSheetsAndHistory_undoRedoLayerToggleDeleteAndSelectiveAutoKey() =
-    runEditorTest(videoMediaLoader = FakeVideoLoader()) { env ->
-      val vm = env.vm
-      vm.applyLoadedVideo(FakeVideoLoader().load("content://v/1"))
-      advanceUntilIdle()
-      assertTrue(vm.uiState.value.video!!.autoKeyframeEnabled)
-
-      // Video Tools/Stack sheets open through the shared chrome actions.
-      vm.openToolsSheet()
-      assertEquals(EditorSheet.Tools, vm.uiState.value.sheet)
-      vm.openStackSheet()
-      assertEquals(EditorSheet.Stack, vm.uiState.value.sheet)
-      vm.closeSheet()
-
-      // Apply is one undoable step; Undo/Redo restore layers + keyframes.
-      assertTrue(vm.openTool("tuneImage"))
-      vm.updateDraftParam("brightness", 40.0)
-      assertTrue(vm.applyActiveTool())
-      var state = vm.uiState.value
-      assertTrue(state.videoCanUndo)
-      assertFalse(state.videoCanRedo)
-      val tuneId = state.video!!.layers.single().id
-      assertEquals(40.0, (state.video!!.layers.single().params["brightness"] as Number).toDouble(), 1e-9)
-      assertTrue(state.video!!.keyframeTracks.any { it.layerId == tuneId && it.paramKey == "brightness" })
-      vm.undo()
-      state = vm.uiState.value
-      assertTrue(state.video!!.layers.isEmpty())
-      assertTrue(state.video!!.keyframeTracks.isEmpty())
-      assertFalse(state.videoCanUndo)
-      assertTrue(state.videoCanRedo)
-      vm.redo()
-      state = vm.uiState.value
-      assertEquals(1, state.video!!.layers.size)
-      assertEquals(40.0, (state.video!!.layers.single().params["brightness"] as Number).toDouble(), 1e-9)
-      assertTrue(state.videoCanUndo)
-
-      // Stack sheet layer toggle/delete are undoable too.
-      vm.toggleLayer(0)
-      assertFalse(vm.uiState.value.video!!.layers[0].enabled)
-      vm.undo()
-      assertTrue(vm.uiState.value.video!!.layers[0].enabled)
-      vm.deleteLayer(0)
-      assertTrue(vm.uiState.value.video!!.layers.isEmpty())
-      vm.undo()
-      assertEquals(1, vm.uiState.value.video!!.layers.size)
-
-      // Selective: moving a point at two timestamps auto-keys and interpolates.
-      assertTrue(vm.openTool("selective"))
-      vm.addSelectivePoint(0.5f, 0.5f)
-      advanceUntilIdle()
-      vm.setVideoPlayhead(0L)
-      vm.moveActiveSelectivePointTo(0.6f, 0.4f)
-      vm.setVideoPlayhead(1000L)
-      vm.moveActiveSelectivePointTo(0.3f, 0.7f)
-      state = vm.uiState.value
-      val sel = state.video!!.layers.single { it.tool == "selective" }
-      val xTrack = state.video!!.keyframeTracks.single { it.layerId == sel.id && it.paramKey == "point.0.x" }
-      assertEquals(listOf(0L, 1000L), xTrack.keyframes.map { it.timeMs })
-      assertEquals(0.6, xTrack.keyframes[0].value, 1e-6)
-      assertEquals(0.3, xTrack.keyframes[1].value, 1e-6)
-      // Playback ticks must not append stray keyframes.
-      val beforeCount = state.video!!.keyframeTracks.sumOf { it.keyframes.size }
-      vm.setVideoPlayhead(500L)
-      assertEquals(beforeCount, vm.uiState.value.video!!.keyframeTracks.sumOf { it.keyframes.size })
-      // Interpolated midpoint value via the shared evaluator.
-      val mid = KeyframeEvaluator.evaluateValue(
-        state.video!!.keyframeTracks,
-        sel.id,
-        "point.0.x",
-        500L,
-        0.0,
-      )
-      assertTrue(mid > 0.3 && mid < 0.6)
-      // Apply clears the mask overlay and commits one history step.
-      vm.setSelectiveMaskVisible(true)
-      assertTrue(vm.applyActiveTool())
-      val committedSel = vm.uiState.value.video!!.layers.single { it.tool == "selective" }
-      assertFalse(committedSel.params["showMask"] as Boolean)
-    }
-
-  @Test
-  fun videoResetSelective_mirrorsDraftPointsAndDropsPointTracks() =
-    runEditorTest(videoMediaLoader = FakeVideoLoader()) { env ->
-      val vm = env.vm
-      vm.applyLoadedVideo(FakeVideoLoader().load("content://v/1"))
-      advanceUntilIdle()
-      assertTrue(vm.openTool("selective"))
-      vm.addSelectivePoint(0.5f, 0.5f)
-      advanceUntilIdle()
-      vm.updateDraftParam("brightness", 35.0)
-      var state = vm.uiState.value
-      val sel = state.video!!.layers.single { it.tool == "selective" }
-      assertEquals(1, sel.params.selectivePoints().size)
-      assertTrue(state.video!!.keyframeTracks.any { it.layerId == sel.id })
-      vm.resetActiveTool()
-      state = vm.uiState.value
-      val resetSel = state.video!!.layers.single { it.tool == "selective" }
-      assertTrue(resetSel.params.selectivePoints().isEmpty())
-      assertFalse(state.video!!.keyframeTracks.any { it.layerId == sel.id })
-      // Cancel restores the pre-open state (no selective layer).
-      vm.cancelActiveTool()
-      state = vm.uiState.value
-      assertNull(state.video!!.layers.firstOrNull { it.tool == "selective" })
-    }
-
-  @Test
-  fun videoDraftParams_publishPlainUniformsAndSelectivePointKeys() =
-    runEditorTest(videoMediaLoader = FakeVideoLoader()) { env ->
-      val vm = env.vm
-      vm.applyLoadedVideo(FakeVideoLoader().load("content://v/1"))
-      advanceUntilIdle()
-
-      // Tune Image brightness/contrast must land on the layer's plain param
-      // keys (not remapped to point.0.*), and publish a fresh GL snapshot.
-      assertTrue(vm.openTool("tuneImage"))
-      vm.updateDraftParam("brightness", 100.0)
-      vm.updateDraftParam("contrast", -40.0)
-      var tune = env.snapshots.get().layers.single { it.tool == "tuneImage" }
-      assertEquals(100.0, (tune.params["brightness"] as Number).toDouble(), 1e-9)
-      assertEquals(-40.0, (tune.params["contrast"] as Number).toDouble(), 1e-9)
-      assertNull(tune.params["point.0.brightness"])
-      assertTrue(vm.applyActiveTool())
-
-      // Vignette keeps its own plain keys too.
-      assertTrue(vm.openTool("vignette"))
-      vm.updateDraftParams(linkedMapOf("outerBrightness" to -60.0))
-      val vignette = env.snapshots.get().layers.single { it.tool == "vignette" }
-      assertEquals(-60.0, (vignette.params["outerBrightness"] as Number).toDouble(), 1e-9)
-
-      // Selective maps shared slider names onto the active point.
-      assertTrue(vm.openTool("selective"))
-      vm.addSelectivePoint(0.5f, 0.5f)
-      advanceUntilIdle()
-      vm.updateDraftParam("brightness", 55.0)
-      val selective = env.snapshots.get().layers.single { it.tool == "selective" }
-      val points = selective.params.selectivePoints()
-      assertTrue(points.isNotEmpty())
-      assertEquals(55.0, points.first().brightness, 1e-9)
-      // Video GL binder reads points as canonical maps (never typed instances).
-      val rawPoints = selective.params["points"] as List<*>
-      assertTrue(rawPoints.first() is Map<*, *>)
-    }
-
-  @Test
   fun videoLoadFailure_showsVisibleErrorOnIntroScreen() =
     runEditorTest(videoMediaLoader = object : VideoMediaLoader {
       override suspend fun load(uri: String): VideoMediaInfo {
@@ -2599,7 +2403,7 @@ class EditorViewModelTest {
       vm.openVideoString("content://media/picker/0/com.android.providers.media.photopicker/media/1.mp4")
       advanceUntilIdle()
       val state = vm.uiState.value
-      assertNull(state.video)
+      assertNull(state.videoSession)
       assertNull(state.photo)
       // The intro screen renders photoError/videoError; both must carry the
       // message so a failed pick never drops back silently.
@@ -2619,7 +2423,7 @@ class EditorViewModelTest {
     val state = vm.uiState.value
     assertEquals("Video import is unavailable", state.photoError)
     assertEquals("Video import is unavailable", state.videoError)
-    assertNull(state.video)
+    assertNull(state.videoSession)
   }
 
   @Test
@@ -2658,7 +2462,6 @@ class EditorViewModelTest {
       advanceUntilIdle()
       state = vm.uiState.value
       assertNull(state.pendingVideoPicker)
-      assertNull(state.video)
       assertNotNull(state.photo)
       assertTrue(state.isVideoMode)
       assertEquals(EditorMode.IDLE, state.mode)
@@ -2674,8 +2477,7 @@ class EditorViewModelTest {
       assertTrue(meta.keyframes.isEmpty())
       assertTrue(state.layers.isEmpty())
 
-      // All 33 photo tools (including non-legacy video tools like crop/healing)
-      // work identically inside EditorScreen.
+      // All 33 photo tools (including crop/healing) work identically inside EditorScreen.
       assertTrue(vm.openTool("crop"))
       assertEquals("crop", vm.uiState.value.activeTool?.tool)
       vm.cancelActiveTool()
@@ -2688,21 +2490,20 @@ class EditorViewModelTest {
       assertEquals(1, vm.uiState.value.layers.size)
       assertTrue(vm.uiState.value.canUndo)
 
-      // Export routes to the video export sheet slot with the clip snapshot.
+      // Export routes to the video export sheet slot with the unified layers intact.
       vm.openExportSheet()
       assertEquals(EditorSheet.Export, vm.uiState.value.sheet)
       assertEquals(VideoExportUiState.Idle, vm.uiState.value.videoExport)
-      assertEquals(1, env.snapshots.get().layers.size)
+      assertEquals(1, vm.uiState.value.layers.size)
       vm.closeSheet()
 
-      // Closing video clears photo, session, layers and published snapshot.
+      // Closing video clears photo, session, picker and layers.
       vm.closeVideo()
       state = vm.uiState.value
       assertNull(state.photo)
       assertNull(state.videoSession)
       assertNull(state.pendingVideoPicker)
       assertTrue(state.layers.isEmpty())
-      assertTrue(env.snapshots.get().layers.isEmpty())
     }
 
   @Test
@@ -2750,7 +2551,6 @@ class EditorViewModelTest {
       assertEquals("content://v/other", state.videoSession!!.uri)
       assertEquals(8000L, state.videoSession!!.selectedFrameMs)
       assertTrue(state.layers.isEmpty())
-      assertTrue(env.snapshots.get().layers.isEmpty())
     }
 
   @Test

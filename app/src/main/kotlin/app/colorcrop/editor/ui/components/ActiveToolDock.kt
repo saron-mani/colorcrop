@@ -469,7 +469,7 @@ private fun OptionStrips(
       },
     )
     "crop" -> CropAspectStrips(viewModel, params)
-    "curves" -> CurvesStrips(state, viewModel, params, videoMode = state.video != null)
+    "curves" -> CurvesStrips(state, viewModel, params)
     "lensBlur" -> FillModeStrips(
       title = "Mode",
       items = CanonicalSpecs.LENS_BLUR_MODES,
@@ -787,7 +787,6 @@ private fun CurvesStrips(
   state: EditorUiState,
   viewModel: EditorViewModel,
   params: app.colorcrop.editor.engine.model.JsonMap,
-  videoMode: Boolean = false,
 ) {
   Column(modifier = Modifier.fillMaxWidth()) {
     // Preset chips (0..6)
@@ -820,30 +819,28 @@ private fun CurvesStrips(
       }
     }
 
-    // Channel tabs (photo-only: video has no curve graph overlay to switch).
-    if (!videoMode) {
-      Row(
-        modifier = Modifier
-          .fillMaxWidth()
-          .padding(horizontal = SsDimens.Space10, vertical = SsDimens.Space6),
-        horizontalArrangement = Arrangement.spacedBy(SsDimens.Space6),
-      ) {
-        listOf("rgb", "r", "g", "b").forEach { channel ->
-          val selected = state.curvesChannel == channel
-          Box(
-            modifier = Modifier
-              .clip(RoundedCornerShape(SsDimens.RadiusPill))
-              .background(if (selected) SsTheme.accent else SsTheme.surfaceChip)
-              .border(1.dp, if (selected) SsTheme.accent else SsTheme.borderSoft, RoundedCornerShape(SsDimens.RadiusPill))
-              .clickable(role = Role.Button) { viewModel.setCurvesChannel(channel) }
-              .padding(horizontal = SsDimens.Space10, vertical = SsDimens.Space6),
-          ) {
-            Text(
-              text = channel.uppercase(),
-              style = SsType.BodyStrong,
-              color = if (selected) SsTheme.accentContent else SsTheme.textLabel,
-            )
-          }
+    // Channel tabs (RGB / R / G / B)
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = SsDimens.Space10, vertical = SsDimens.Space6),
+      horizontalArrangement = Arrangement.spacedBy(SsDimens.Space6),
+    ) {
+      listOf("rgb", "r", "g", "b").forEach { channel ->
+        val selected = state.curvesChannel == channel
+        Box(
+          modifier = Modifier
+            .clip(RoundedCornerShape(SsDimens.RadiusPill))
+            .background(if (selected) SsTheme.accent else SsTheme.surfaceChip)
+            .border(1.dp, if (selected) SsTheme.accent else SsTheme.borderSoft, RoundedCornerShape(SsDimens.RadiusPill))
+            .clickable(role = Role.Button) { viewModel.setCurvesChannel(channel) }
+            .padding(horizontal = SsDimens.Space10, vertical = SsDimens.Space6),
+        ) {
+          Text(
+            text = channel.uppercase(),
+            style = SsType.BodyStrong,
+            color = if (selected) SsTheme.accentContent else SsTheme.textLabel,
+          )
         }
       }
     }
@@ -1214,7 +1211,6 @@ fun ActiveToolDock(
   val activeTool = state.activeTool ?: return
   val actionHit = if (compact) 44.dp else 48.dp
   val actionIcon = if (compact) 22.dp else 24.dp
-  val videoMode = state.video != null
 
   Column(
     modifier = Modifier
@@ -1377,7 +1373,7 @@ fun ActiveToolDock(
             iconSize = SsDimens.CenterPillIconSize,
             onClick = viewModel::toggleParamMenu,
           )
-          if (activeTool.tool == "whiteBalance" && !videoMode) {
+          if (activeTool.tool == "whiteBalance") {
             ActionCircleButton(
               icon = Icons.Outlined.AutoAwesome,
               contentDescription = "Auto white balance",

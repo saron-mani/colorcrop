@@ -24,7 +24,6 @@ import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.outlined.AddPhotoAlternate
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Compare
-import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.Movie
@@ -75,17 +74,11 @@ fun EditorTopBar(
 ) {
   val activeTool = state.activeTool
   val hasPhoto = state.photo != null
-  val hasVideo = state.video != null
   val hasVideoSession = state.videoSession != null
-  val hasContent = hasPhoto || hasVideo
   val tight = compact || hasVideoSession
-  val canUndo = if (hasVideo) state.videoCanUndo else hasPhoto && state.canUndo
-  val canRedo = if (hasVideo) state.videoCanRedo else hasPhoto && state.canRedo
-  val layerCount = when {
-    hasVideo -> state.video?.layers?.size ?: 0
-    hasPhoto -> state.layers.size
-    else -> 0
-  }
+  val canUndo = hasPhoto && state.canUndo
+  val canRedo = hasPhoto && state.canRedo
+  val layerCount = if (hasPhoto) state.layers.size else 0
   Row(
     modifier = Modifier
       .fillMaxWidth()
@@ -140,7 +133,7 @@ fun EditorTopBar(
         )
         LayersButton(
           count = layerCount,
-          enabled = hasContent,
+          enabled = hasPhoto,
           onClick = viewModel::openStackSheet,
           compact = tight,
         )
@@ -151,15 +144,6 @@ fun EditorTopBar(
           onClick = viewModel::redo,
           compact = tight,
         )
-        if (hasVideo) {
-          TopBarAction(
-            icon = Icons.Outlined.Download,
-            contentDescription = "Export",
-            enabled = true,
-            onClick = viewModel::openExportSheet,
-            compact = tight,
-          )
-        }
         if (hasPhoto) {
           TopBarAction(
             icon = Icons.Outlined.Compare,
@@ -173,7 +157,7 @@ fun EditorTopBar(
         HoldIconButton(
           icon = Icons.Outlined.RemoveRedEye,
           contentDescription = "Hold to compare original",
-          enabled = hasContent,
+          enabled = hasPhoto,
           active = state.isComparingOriginal,
           onStart = { viewModel.setCompareOriginal(true) },
           onEnd = { viewModel.setCompareOriginal(false) },
