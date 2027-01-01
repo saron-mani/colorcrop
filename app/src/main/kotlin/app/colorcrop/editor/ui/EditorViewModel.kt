@@ -45,12 +45,14 @@ import app.colorcrop.editor.engine.model.bool
 import app.colorcrop.editor.engine.model.newEntityId
 import app.colorcrop.editor.engine.model.selectivePoints
 import app.colorcrop.editor.engine.model.str
+import app.colorcrop.editor.engine.video.AndroidVideoFrameScrubber
 import app.colorcrop.editor.engine.video.AndroidVideoMediaLoader
 import app.colorcrop.editor.engine.video.Keyframe
 import app.colorcrop.editor.engine.video.KeyframeTrack
 import app.colorcrop.editor.engine.video.KeyframeEvaluator
 import app.colorcrop.editor.engine.video.VideoEditState
 import app.colorcrop.editor.engine.video.VideoExportConfig
+import app.colorcrop.editor.engine.video.VideoFrameScrubber
 import app.colorcrop.editor.engine.video.VideoFrameSnapshot
 import app.colorcrop.editor.engine.video.VideoMemoryTrim
 import app.colorcrop.editor.engine.video.VideoMediaInfo
@@ -111,6 +113,7 @@ class EditorViewModel(
   private val videoExporter: VideoExporter? = null,
   private val videoSnapshotHolder: VideoSnapshotHolder = VideoSnapshotHolder(),
   private val videoShareStarter: ((Uri, String) -> Unit)? = null,
+  private val videoScrubberFactory: ((VideoMediaInfo) -> VideoFrameScrubber)? = null,
   private val appContext: Context? = null,
 ) : ViewModel() {
 
@@ -136,6 +139,19 @@ class EditorViewModel(
   private val videoUndoPast = ArrayList<VideoEditSnapshot>()
   private val videoRedoFuture = ArrayList<VideoEditSnapshot>()
   private var selectiveSampleJob: Job? = null
+
+  // -- R2: Contextual keyframe timeline state (Selective / Vignette) --
+  private data class ScrubRequest(val timeMs: Long, val exact: Boolean)
+  private var videoFrameScrubber: VideoFrameScrubber? = null
+  private var videoScrubChannel: Channel<ScrubRequest>? = null
+  private var videoScrubJob: Job? = null
+  private var videoPlayJob: Job? = null
+  private var videoReferenceBitmap: Bitmap? = null
+  private var sourceBitmapIsCachedScrubFrame: Boolean = false
+  private var videoScrubActive: Boolean = false
+  private var sessionToolUndoKeyframes: List<KeyframeTrack>? = null
+  private var sessionToolLayerId: String? = null
+  private var applyingEvaluatedKeyframes: Boolean = false
 
   private val ownsRenderDispatcher = renderDispatcher is ExecutorCoroutineDispatcher
   private val toolNames: Map<String, String> = catalog.tools.associate { it.id to it.name }
@@ -198,14 +214,19 @@ class EditorViewModel(
       // Best-effort cleanup during ViewModel teardown.
     }
     val source = sourceBitmap
+    val isCachedScrub = sourceBitmapIsCachedScrubFrame
     sourceBitmap = null
-    if (source != null && !source.isRecycled) source.recycle()
+    sourceBitmapIsCachedScrubFrame = false
+    val ref = videoReferenceBitmap
+    videoReferenceBitmap = null
+    if (!isCachedScrub && source != null && !source.isRecycled) source.recycle()
+    if (ref != null && ref !== source && !ref.isRecycled) ref.recycle()
     while (true) {
       val retired = retiredSources.poll() ?: break
       if (!retired.isRecycled) retired.recycle()
     }
     val previewBitmap = _uiState.value.preview?.bitmap
-    if (previewBitmap != null && previewBitmap !== source && !previewBitmap.isRecycled) {
+    if (previewBitmap != null && previewBitmap !== source && previewBitmap !== ref && !previewBitmap.isRecycled) {
       previewBitmap.recycle()
     }
     if (ownsRenderDispatcher) {
@@ -230,7 +251,7 @@ class EditorViewModel(
       _uiState.update { s ->
         if (s.photo == null) s else s.copy(preview = frame, previewError = null)
       }
-    } else if (frame?.bitmap != null && frame.bitmap != sourceBitmap) {
+    } else if (frame?.bitmap != null && frame.bitmap !== sourceBitmap && frame.bitmap !== videoReferenceBitmap) {
       // Superseded or dropped frame: own the bitmap and release it eagerly.
       val dropped = frame.bitmap
       if (!dropped.isRecycled) dropped.recycle()
@@ -240,9 +261,10 @@ class EditorViewModel(
 
   private fun drainRetiredSources() {
     val current = sourceBitmap
+    val ref = videoReferenceBitmap
     while (true) {
       val retired = retiredSources.peek() ?: break
-      if (retired === current) break
+      if (retired === current || retired === ref) break
       retiredSources.poll()
       if (!retired.isRecycled) retired.recycle()
     }
@@ -284,9 +306,26 @@ class EditorViewModel(
    */
   private var liveMode = false
 
-  private fun updateState(render: Boolean = false, transform: (EditorUiState) -> EditorUiState) {
+  private fun updateState(
+    render: Boolean = false,
+    forceRender: Boolean = false,
+    transform: (EditorUiState) -> EditorUiState,
+  ) {
+    val beforeState = _uiState.value
+    val beforeDraft = beforeState.edit.activeTool
     val seq = if (render) latestRenderSeq.incrementAndGet() else 0L
     _uiState.update(transform)
+    // Auto-keyframe / point re-index for Selective & Vignette in the unified video session.
+    val preSessionSync = _uiState.value
+    if (!applyingEvaluatedKeyframes && preSessionSync.showKeyframeTimeline) {
+      val afterDraft = preSessionSync.edit.activeTool
+      if (beforeDraft != null && afterDraft != null && beforeDraft.tool == afterDraft.tool) {
+        val recorded = recordSessionKeyframesDiff(preSessionSync, beforeDraft, afterDraft)
+        if (recorded !== preSessionSync) {
+          _uiState.update { it.copy(videoSession = recorded.videoSession) }
+        }
+      }
+    }
     // Draft param/point changes for an active video tool are pushed onto
     // the video layer state (with the keyframe auto-upsert rule applied).
     val current = _uiState.value
@@ -333,23 +372,28 @@ class EditorViewModel(
     val wasLive = liveMode
     val nowLive = LiveToolSupport.isLiveActive(state)
     liveMode = nowLive
-    if (nowLive && wasLive) return
+    if (!forceRender && nowLive && wasLive) return
     val photo = state.photo ?: return
-    // When transitioning into the live mode, render only the prefix layers
-    // (the base) once; the active draft is applied on top via the live
-    // zero-copy RenderEffect path (never passed into the offscreen prefix
-    // render while live mode is active).
-    val layers = if (nowLive && !wasLive) {
+    // When transitioning into the live mode (or swapping a scrubbed video frame),
+    // render only the prefix layers (the base); the active draft is applied on
+    // top via the live zero-copy RenderEffect path (never passed into the
+    // offscreen prefix render while live mode is active).
+    val layers = if (nowLive && (!wasLive || forceRender)) {
       LiveToolSupport.prefixLayers(state)
     } else {
       previewLayersFor(state)
     }
+    val sourceKey = if (state.scrubFrameVersion > 0L) {
+      "${photo.source}#${state.sourceVersion}#s${state.scrubFrameVersion}"
+    } else {
+      "${photo.source}#${state.sourceVersion}"
+    }
     val request = PreviewRequest(
-      sourceKey = "${photo.source}#${state.sourceVersion}",
+      sourceKey = sourceKey,
       sourceWidth = photo.previewWidth,
       sourceHeight = photo.previewHeight,
       layers = layers,
-      scrubbing = state.isScrubbing,
+      scrubbing = state.isScrubbing || videoScrubActive,
       splitCompareX = state.splitX,
     )
     renderChannel.trySend(RenderJob(seq, request, sourceBitmap))
@@ -395,9 +439,12 @@ class EditorViewModel(
   }
 
   private fun applyLoadedPhoto(data: LoadedPhotoData) {
+    releaseVideoScrubberSession(restoreReference = false)
     val previous = sourceBitmap
+    val previousCached = sourceBitmapIsCachedScrubFrame
     sourceBitmap = data.bitmap
-    if (previous != null && previous !== data.bitmap) {
+    sourceBitmapIsCachedScrubFrame = false
+    if (!previousCached && previous != null && previous !== data.bitmap) {
       retiredSources.add(previous)
     }
     selectiveSampleJob?.cancel()
@@ -406,6 +453,7 @@ class EditorViewModel(
       s.copy(
         photo = data.photo,
         sourceVersion = s.sourceVersion + 1,
+        scrubFrameVersion = 0L,
         loadingPhoto = false,
         photoError = null,
         edit = s.edit.withPhotoLayers(emptyList()),
@@ -429,6 +477,9 @@ class EditorViewModel(
         pendingVideoPicker = null,
         pendingVideoPickerInitialMs = 0L,
         videoSession = null,
+        videoPlayheadMs = 0L,
+        videoIsPlaying = false,
+        videoAutoKeyframeEnabled = true,
         videoError = null,
         videoCanUndo = false,
         videoCanRedo = false,
@@ -541,10 +592,17 @@ class EditorViewModel(
       previewHeight = previewH,
       sampleId = null,
     )
+    val currentRef = videoReferenceBitmap
+    releaseVideoScrubberSession(restoreReference = false)
     val previous = sourceBitmap
+    val previousCached = sourceBitmapIsCachedScrubFrame
     sourceBitmap = frameBitmap
-    if (previous != null && previous !== frameBitmap) {
+    sourceBitmapIsCachedScrubFrame = false
+    if (!previousCached && previous != null && previous !== frameBitmap) {
       retiredSources.add(previous)
+    }
+    if (currentRef != null && currentRef !== previous && currentRef !== frameBitmap) {
+      retiredSources.add(currentRef)
     }
     selectiveSampleJob?.cancel()
     selectiveSampleJob = null
@@ -564,6 +622,7 @@ class EditorViewModel(
         s.copy(
           photo = loadedPhoto,
           sourceVersion = s.sourceVersion + 1,
+          scrubFrameVersion = 0L,
           loadingPhoto = false,
           photoError = null,
           preview = null,
@@ -580,6 +639,8 @@ class EditorViewModel(
             displayName = info.displayName,
           ),
           video = null,
+          videoPlayheadMs = clampedMs,
+          videoIsPlaying = false,
           videoError = null,
           sheet = null,
           edit = s.edit.setCompareOriginal(false).cancelActiveTool(),
@@ -594,6 +655,7 @@ class EditorViewModel(
         s.copy(
           photo = loadedPhoto,
           sourceVersion = s.sourceVersion + 1,
+          scrubFrameVersion = 0L,
           loadingPhoto = false,
           photoError = null,
           preview = null,
@@ -620,6 +682,9 @@ class EditorViewModel(
           pendingVideoPicker = null,
           pendingVideoPickerInitialMs = 0L,
           videoSession = VideoSessionMeta.fromMediaInfo(info, selectedFrameMs = clampedMs),
+          videoPlayheadMs = clampedMs,
+          videoIsPlaying = false,
+          videoAutoKeyframeEnabled = true,
           videoError = null,
           videoExport = VideoExportUiState.Idle,
           videoCanUndo = false,
@@ -689,10 +754,15 @@ class EditorViewModel(
     videoToolUndoTracks = null
     clearVideoHistory()
     val clearingSession = _uiState.value.videoSession != null
+    val currentRef = videoReferenceBitmap
+    releaseVideoScrubberSession(restoreReference = false)
     if (clearingSession) {
       val previous = sourceBitmap
+      val previousCached = sourceBitmapIsCachedScrubFrame
       sourceBitmap = null
-      if (previous != null) retiredSources.add(previous)
+      sourceBitmapIsCachedScrubFrame = false
+      if (!previousCached && previous != null) retiredSources.add(previous)
+      if (currentRef != null && currentRef !== previous) retiredSources.add(currentRef)
       liveMode = false
     }
     updateState { s ->
@@ -700,8 +770,12 @@ class EditorViewModel(
         photo = if (clearingSession) null else s.photo,
         preview = if (clearingSession) null else s.preview,
         previewError = if (clearingSession) null else s.previewError,
+        scrubFrameVersion = if (clearingSession) 0L else s.scrubFrameVersion,
         video = null,
         videoSession = null,
+        videoPlayheadMs = 0L,
+        videoIsPlaying = false,
+        videoAutoKeyframeEnabled = true,
         pendingVideoPicker = null,
         pendingVideoPickerInitialMs = 0L,
         videoError = null,
@@ -847,6 +921,41 @@ class EditorViewModel(
    */
   fun toggleVideoKeyframeAtPlayhead(): Boolean {
     val state = _uiState.value
+    val session = state.videoSession
+    if (session != null && state.showKeyframeTimeline) {
+      val layerId = activeVideoKeyframeLayerId(state) ?: return false
+      val draft = state.edit.activeTool ?: return false
+      val head = state.videoPlayheadMs.coerceIn(0L, session.durationMs.coerceAtLeast(0L))
+      if (KeyframeEvaluator.hasKeyframeAt(session.keyframes, layerId, head)) {
+        updateState { s ->
+          val vs = s.videoSession ?: return@updateState s
+          s.copy(videoSession = vs.copy(keyframes = KeyframeEvaluator.removeLayerKeyframesAt(vs.keyframes, layerId, head)))
+        }
+        return true
+      }
+      val spec = catalog.tool(draft.tool) ?: return false
+      val param = spec.params.getOrNull(state.activeParamIndex.coerceIn(0, maxOf(0, spec.params.lastIndex))) ?: return false
+      val key = if (draft.tool == "selective" && param.id in SELECTIVE_POINT_KEYS) {
+        val points = draft.params.selectivePoints()
+        val idx = draftPointIndex(draft)
+        if (idx !in points.indices) return false
+        KeyframeEvaluator.selectivePointKey(idx, param.id)
+      } else {
+        param.id
+      }
+      val value = activeParamValue(param, draft)
+      updateState { s ->
+        val vs = s.videoSession ?: return@updateState s
+        val updated = KeyframeEvaluator.upsertKeyframe(
+          vs.keyframes,
+          layerId,
+          key,
+          Keyframe(timeMs = head, value = value),
+        )
+        s.copy(videoSession = vs.copy(keyframes = updated))
+      }
+      return true
+    }
     val video = state.video ?: return false
     val layerId = activeVideoLayerId(state) ?: return false
     val draft = state.edit.activeTool
@@ -878,6 +987,11 @@ class EditorViewModel(
   }
 
   fun setVideoAutoKeyframe(enabled: Boolean) {
+    val state = _uiState.value
+    if (state.videoSession != null) {
+      updateState { it.copy(videoAutoKeyframeEnabled = enabled) }
+      return
+    }
     updateState { s ->
       val v = s.video
       if (v == null) s
@@ -886,6 +1000,15 @@ class EditorViewModel(
   }
 
   fun toggleVideoPlayback() {
+    val state = _uiState.value
+    if (state.videoSession != null && state.showKeyframeTimeline) {
+      if (state.videoIsPlaying) {
+        pauseVideoPlayback(refineExact = true)
+      } else {
+        startSessionVideoPlayback()
+      }
+      return
+    }
     updateState { s ->
       val v = s.video
       if (v == null) s
@@ -893,8 +1016,21 @@ class EditorViewModel(
     }
   }
 
-  /** Stops playback (used on trim end, natural end and app background/stop). */
-  fun pauseVideoPlayback() {
+  /** Stops playback (used on trim end, natural end, drag start and app background/stop). */
+  fun pauseVideoPlayback(refineExact: Boolean = false) {
+    val state = _uiState.value
+    if (state.videoSession != null) {
+      videoPlayJob?.cancel()
+      videoPlayJob = null
+      val wasPlaying = state.videoIsPlaying
+      if (wasPlaying) {
+        updateState { it.copy(videoIsPlaying = false) }
+      }
+      if (refineExact && state.showKeyframeTimeline) {
+        requestScrubFrame(state.videoPlayheadMs, exact = true)
+      }
+      return
+    }
     updateState { s ->
       val v = s.video
       if (v == null || !v.isPlaying) s
@@ -902,9 +1038,25 @@ class EditorViewModel(
     }
   }
 
-  /** Seeks the playhead, clamped to the trim range. */
-  fun setVideoPlayhead(ms: Long) {
+  /**
+   * Seeks the playhead, clamped to the clip range. In unified video session
+   * mode (Selective / Vignette), evaluates [KeyframeEvaluator] immediately and
+   * fetches the frame via [VideoFrameScrubber] (`exact = false` while dragging
+   * for `OPTION_CLOSEST_SYNC`, `exact = true` on release/keyframe jump).
+   */
+  fun setVideoPlayhead(ms: Long, exact: Boolean = true) {
     val state = _uiState.value
+    val session = state.videoSession
+    if (session != null && state.showKeyframeTimeline) {
+      val duration = session.durationMs.coerceAtLeast(0L)
+      val clamped = ms.coerceIn(0L, duration)
+      val timeChanged = clamped != state.videoPlayheadMs
+      if (timeChanged) {
+        applyEvaluatedDraftAt(clamped)
+      }
+      requestScrubFrame(clamped, exact = exact)
+      return
+    }
     val video = state.video ?: return
     if (ms < video.effectiveTrimStartMs || ms > video.effectiveTrimEndMs) return
     if (ms == video.playheadMs) return
@@ -913,6 +1065,155 @@ class EditorViewModel(
       if (v == null) s
       else s.copy(video = v.copy(playheadMs = ms))
     }
+  }
+
+  private fun startSessionVideoPlayback() {
+    val state = _uiState.value
+    val session = state.videoSession ?: return
+    if (!state.showKeyframeTimeline) return
+    val duration = session.durationMs.coerceAtLeast(0L)
+    if (duration <= 0L) return
+    videoPlayJob?.cancel()
+    if (state.videoPlayheadMs >= duration) {
+      applyEvaluatedDraftAt(0L)
+    }
+    updateState { it.copy(videoIsPlaying = true) }
+    videoPlayJob = viewModelScope.launch {
+      try {
+        while (isActive) {
+          delay(PLAY_STEP_MS)
+          val cur = _uiState.value
+          if (!cur.videoIsPlaying || !cur.showKeyframeTimeline || cur.videoSession == null) break
+          val curDur = cur.videoSession.durationMs.coerceAtLeast(0L)
+          val nextMs = (cur.videoPlayheadMs + PLAY_STEP_MS).coerceAtMost(curDur)
+          applyEvaluatedDraftAt(nextMs)
+          val reachedEnd = nextMs >= curDur
+          val frame = ensureVideoFrameScrubber(cur.videoSession)?.getFrame(nextMs, exact = reachedEnd)
+          if (!isActive || !_uiState.value.showKeyframeTimeline) break
+          if (frame != null) {
+            swapScrubSourceBitmap(frame, scrubbing = !reachedEnd)
+          }
+          if (reachedEnd) {
+            updateState { it.copy(videoIsPlaying = false) }
+            break
+          }
+        }
+      } finally {
+        if (_uiState.value.videoIsPlaying) {
+          _uiState.update { it.copy(videoIsPlaying = false) }
+        }
+      }
+    }
+  }
+
+  private fun applyEvaluatedDraftAt(timeMs: Long) {
+    val state = _uiState.value
+    val session = state.videoSession ?: return
+    val draft = state.edit.activeTool ?: return
+    val layerId = activeVideoKeyframeLayerId(state)
+    val evaluatedDraft = if (layerId != null) {
+      evaluateSessionDraft(draft, session.keyframes, layerId, timeMs)
+    } else {
+      draft
+    }
+    applyingEvaluatedKeyframes = true
+    try {
+      updateState(render = false) { s ->
+        if (!s.showKeyframeTimeline) s
+        else s.copy(
+          videoPlayheadMs = timeMs,
+          edit = if (evaluatedDraft !== s.edit.activeTool) {
+            s.edit.copy(activeTool = evaluatedDraft)
+          } else {
+            s.edit
+          },
+        )
+      }
+    } finally {
+      applyingEvaluatedKeyframes = false
+    }
+  }
+
+  private fun ensureVideoFrameScrubber(session: VideoSessionMeta): VideoFrameScrubber? {
+    videoFrameScrubber?.let { return it }
+    val factory = videoScrubberFactory ?: return null
+    return factory(session.toMediaInfo()).also { videoFrameScrubber = it }
+  }
+
+  private fun requestScrubFrame(timeMs: Long, exact: Boolean) {
+    val state = _uiState.value
+    val session = state.videoSession ?: return
+    if (!state.showKeyframeTimeline) return
+    if (videoScrubberFactory == null && videoFrameScrubber == null) return
+    val channel = videoScrubChannel ?: Channel<ScrubRequest>(Channel.CONFLATED).also { ch ->
+      videoScrubChannel = ch
+      videoScrubJob = viewModelScope.launch {
+        for (req in ch) {
+          val cur = _uiState.value
+          val vs = cur.videoSession ?: break
+          if (!cur.showKeyframeTimeline) break
+          val scrubber = ensureVideoFrameScrubber(vs) ?: continue
+          val frame = try {
+            scrubber.getFrame(req.timeMs, req.exact)
+          } catch (c: CancellationException) {
+            throw c
+          } catch (_: Throwable) {
+            null
+          }
+          if (frame != null && _uiState.value.showKeyframeTimeline) {
+            swapScrubSourceBitmap(frame, scrubbing = !req.exact)
+          }
+        }
+      }
+    }
+    channel.trySend(ScrubRequest(timeMs, exact))
+  }
+
+  private fun swapScrubSourceBitmap(frame: Bitmap, scrubbing: Boolean) {
+    if (frame.isRecycled) return
+    sourceBitmap = frame
+    sourceBitmapIsCachedScrubFrame = true
+    videoScrubActive = scrubbing
+    updateState(render = true, forceRender = true) { s ->
+      if (!s.showKeyframeTimeline) s
+      else s.copy(scrubFrameVersion = s.scrubFrameVersion + 1)
+    }
+  }
+
+  private fun stopVideoScrubWorker() {
+    videoPlayJob?.cancel()
+    videoPlayJob = null
+    videoScrubJob?.cancel()
+    videoScrubJob = null
+    videoScrubChannel?.close()
+    videoScrubChannel = null
+    videoScrubActive = false
+  }
+
+  private fun releaseVideoScrubberSession(restoreReference: Boolean): Boolean {
+    stopVideoScrubWorker()
+    videoFrameScrubber?.close()
+    videoFrameScrubber = null
+    sessionToolUndoKeyframes = null
+    sessionToolLayerId = null
+    val ref = videoReferenceBitmap
+    videoReferenceBitmap = null
+    val changedSource = restoreReference && sourceBitmapIsCachedScrubFrame && ref != null
+    if (restoreReference && ref != null) {
+      sourceBitmap = ref
+      sourceBitmapIsCachedScrubFrame = false
+    } else if (sourceBitmapIsCachedScrubFrame) {
+      sourceBitmapIsCachedScrubFrame = false
+    }
+    return changedSource
+  }
+
+  /** Called on `ON_STOP`: pauses playback and drops the scrubber and 8-frame LRU cache safely. */
+  fun onAppStop() {
+    pauseVideoPlayback(refineExact = false)
+    stopVideoScrubWorker()
+    videoFrameScrubber?.close()
+    videoFrameScrubber = null
   }
 
   fun setVideoTrimStart(ms: Long) {
@@ -947,6 +1248,19 @@ class EditorViewModel(
     }
   }
 
+  /** Active layer id whose keyframes are shown in [app.colorcrop.editor.ui.video.KeyframeTimelineBar]. */
+  fun activeVideoKeyframeLayerId(state: EditorUiState = _uiState.value): String? {
+    val session = state.videoSession
+    if (session != null) {
+      val draft = state.edit.activeTool ?: return null
+      if (!VideoModeSupport.isKeyframeTimelineTool(draft.tool)) return null
+      return sessionToolLayerId
+        ?: draft.editingIndex?.let { state.edit.layers.getOrNull(it)?.id }
+        ?: EditState.DRAFT_LAYER_ID
+    }
+    return activeVideoLayerId(state)
+  }
+
   private fun activeVideoLayerId(state: EditorUiState): String? {
     val draft = state.edit.activeTool
     if (draft != null && VideoModeSupport.isVideoTool(draft.tool)) {
@@ -957,19 +1271,27 @@ class EditorViewModel(
 
   fun previousVideoKeyframe(): Boolean {
     val state = _uiState.value
-    val video = state.video ?: return false
-    val layerId = activeVideoLayerId(state) ?: return false
-    val prev = KeyframeEvaluator.prevKeyframeMs(video.keyframeTracks, video.playheadMs, layerId) ?: return false
-    setVideoPlayhead(prev)
+    val layerId = activeVideoKeyframeLayerId(state) ?: return false
+    val prev = KeyframeEvaluator.prevKeyframeMs(
+      state.activeVideoKeyframes,
+      state.activeVideoPlayheadMs,
+      layerId,
+    ) ?: return false
+    pauseVideoPlayback(refineExact = false)
+    setVideoPlayhead(prev, exact = true)
     return true
   }
 
   fun nextVideoKeyframe(): Boolean {
     val state = _uiState.value
-    val video = state.video ?: return false
-    val layerId = activeVideoLayerId(state) ?: return false
-    val next = KeyframeEvaluator.nextKeyframeMs(video.keyframeTracks, video.playheadMs, layerId) ?: return false
-    setVideoPlayhead(next)
+    val layerId = activeVideoKeyframeLayerId(state) ?: return false
+    val next = KeyframeEvaluator.nextKeyframeMs(
+      state.activeVideoKeyframes,
+      state.activeVideoPlayheadMs,
+      layerId,
+    ) ?: return false
+    pauseVideoPlayback(refineExact = false)
+    setVideoPlayhead(next, exact = true)
     return true
   }
 
@@ -1101,37 +1423,14 @@ class EditorViewModel(
         layer = updated
       }
       if (mirrored != layerPts) {
-        // Re-index or drop point keyframe tracks when points were deleted/reset.
-        val idToNewIndex = HashMap<String, Int>(mirrored.size)
-        for ((i, p) in mirrored.withIndex()) idToNewIndex[p.id] = i
-        val oldTracks = next.video!!.keyframeTracks
-        var tracksChanged = false
-        val newTracks = ArrayList<KeyframeTrack>(oldTracks.size)
-        for (track in oldTracks) {
-          if (track.layerId != layerId) {
-            newTracks.add(track)
-            continue
-          }
-          val parsed = KeyframeEvaluator.parseSelectivePointKey(track.paramKey)
-          if (parsed == null) {
-            newTracks.add(track)
-            continue
-          }
-          val oldId = layerPts.getOrNull(parsed.first)?.id
-          val newIdx = if (oldId != null) idToNewIndex[oldId] else null
-          if (newIdx == null) {
-            tracksChanged = true
-            continue
-          }
-          if (newIdx != parsed.first) {
-            newTracks.add(track.copy(paramKey = KeyframeEvaluator.selectivePointKey(newIdx, parsed.second)))
-            tracksChanged = true
-          } else {
-            newTracks.add(track)
-          }
-        }
-        if (tracksChanged) {
-          next = next.copy(video = next.video!!.copy(keyframeTracks = newTracks))
+        val reindexed = VideoModeSupport.reindexSelectivePointTracks(
+          tracks = next.video!!.keyframeTracks,
+          layerId = layerId,
+          oldPoints = layerPts,
+          newPoints = mirrored,
+        )
+        if (reindexed !== next.video!!.keyframeTracks) {
+          next = next.copy(video = next.video!!.copy(keyframeTracks = reindexed))
         }
       }
     }
@@ -1175,6 +1474,96 @@ class EditorViewModel(
       }
     }
     return next
+  }
+
+  private fun recordSessionKeyframesDiff(
+    state: EditorUiState,
+    beforeDraft: ActiveToolDraft,
+    afterDraft: ActiveToolDraft,
+  ): EditorUiState {
+    val session = state.videoSession ?: return state
+    val layerId = activeVideoKeyframeLayerId(state) ?: return state
+    val head = state.videoPlayheadMs.coerceIn(0L, session.durationMs.coerceAtLeast(0L))
+    val auto = state.videoAutoKeyframeEnabled
+    var tracks = session.keyframes
+
+    fun upsertIfAllowed(paramKey: String, value: Double) {
+      if (!auto && !KeyframeEvaluator.hasKeyframeTrack(tracks, layerId, paramKey)) return
+      tracks = KeyframeEvaluator.upsertKeyframe(
+        tracks,
+        layerId,
+        paramKey,
+        Keyframe(timeMs = head, value = value),
+      )
+    }
+
+    if (afterDraft.tool == "selective") {
+      val beforePts = beforeDraft.params.selectivePoints()
+      val afterPts = afterDraft.params.selectivePoints()
+      val beforeIds = beforePts.map { it.id }
+      val afterIds = afterPts.map { it.id }
+      if (afterPts.size < beforePts.size || (beforePts.isNotEmpty() && afterIds.size == beforeIds.size && beforeIds != afterIds)) {
+        tracks = VideoModeSupport.reindexSelectivePointTracks(tracks, layerId, beforePts, afterPts)
+      } else {
+        val beforeById = beforePts.associateBy { it.id }
+        for ((idx, pt) in afterPts.withIndex()) {
+          val prev = beforeById[pt.id]
+          if (prev == null) {
+            if (auto) {
+              // Seed initial keyframes for newly placed points so dragging at
+              // another timestamp animates cleanly from placement.
+              upsertIfAllowed(KeyframeEvaluator.selectivePointKey(idx, "x"), pt.x)
+              upsertIfAllowed(KeyframeEvaluator.selectivePointKey(idx, "y"), pt.y)
+              upsertIfAllowed(KeyframeEvaluator.selectivePointKey(idx, "radius"), pt.radius)
+            }
+          } else {
+            for (field in SELECTIVE_DIFF_FIELDS) {
+              val oldVal = selectivePointFieldValue(prev, field)
+              val newVal = selectivePointFieldValue(pt, field)
+              if (oldVal != newVal) {
+                upsertIfAllowed(KeyframeEvaluator.selectivePointKey(idx, field), newVal)
+              }
+            }
+          }
+        }
+      }
+    } else if (afterDraft.tool == "vignette") {
+      for (key in VIGNETTE_KEYFRAME_KEYS) {
+        val oldVal = beforeDraft.params[key]
+        val newVal = afterDraft.params[key]
+        if (newVal is Number && !videoParamValuesEqual(oldVal, newVal)) {
+          upsertIfAllowed(key, newVal.toDouble())
+        }
+      }
+    }
+    return if (tracks === session.keyframes) state else state.copy(videoSession = session.copy(keyframes = tracks))
+  }
+
+  private fun evaluateSessionDraft(
+    draft: ActiveToolDraft,
+    tracks: List<KeyframeTrack>,
+    layerId: String,
+    timeMs: Long,
+  ): ActiveToolDraft {
+    val layerTracks = tracks.filter { it.layerId == layerId }
+    if (layerTracks.isEmpty()) return draft
+    val evaluated = KeyframeEvaluator.evaluateParams(draft.params, layerTracks, timeMs)
+    if (evaluated === draft.params) return draft
+    val merged = if (draft.tool == "selective") {
+      val pts = evaluated.selectivePoints()
+      val activeIdx = (evaluated["activePoint"] as? Number)?.toInt() ?: 0
+      val activePt = pts.getOrNull(activeIdx)
+      if (activePt != null) {
+        LinkedHashMap(evaluated).apply {
+          putAll(StageInteractions.selectiveTopLevelPatch(activePt))
+        }
+      } else {
+        evaluated
+      }
+    } else {
+      evaluated
+    }
+    return draft.copy(params = merged)
   }
 
   private fun videoParamValuesEqual(a: Any?, b: Any?): Boolean = when {
@@ -1308,6 +1697,15 @@ class EditorViewModel(
       videoToolUndoTracks = null
       videoToolHistoryBase = null
     }
+    val session = state.videoSession
+    val isSessionKeyframeTool = session != null && VideoModeSupport.isKeyframeTimelineTool(toolId)
+    if (isSessionKeyframeTool) {
+      releaseVideoScrubberSession(restoreReference = true)
+      videoReferenceBitmap = sourceBitmap
+      sourceBitmapIsCachedScrubFrame = false
+      sessionToolUndoKeyframes = session.keyframes
+      sessionToolLayerId = EditState.DRAFT_LAYER_ID
+    }
     val render = state.photo != null
     updateState(render = render) { s ->
       var next = s.copy(
@@ -1318,6 +1716,13 @@ class EditorViewModel(
         loupePosition = null,
         showSelectiveMask = false,
         showSelectivePoints = true,
+        videoPlayheadMs = if (isSessionKeyframeTool) {
+          session.selectedFrameMs.coerceIn(0L, session.durationMs.coerceAtLeast(0L))
+        } else {
+          s.videoPlayheadMs
+        },
+        videoIsPlaying = false,
+        videoAutoKeyframeEnabled = if (isSessionKeyframeTool) true else s.videoAutoKeyframeEnabled,
         edit = s.edit.setCompareOriginal(false)
           .openTool(spec.id, defaults, editingIndex = null),
       )
@@ -1394,7 +1799,24 @@ class EditorViewModel(
       return openTool(layer.tool)
     }
     if (state.photo == null || index !in state.layers.indices) return false
+    val layer = state.layers[index]
+    val session = state.videoSession
+    val isSessionKeyframeTool = session != null && VideoModeSupport.isKeyframeTimelineTool(layer.tool)
+    if (isSessionKeyframeTool) {
+      releaseVideoScrubberSession(restoreReference = true)
+      videoReferenceBitmap = sourceBitmap
+      sourceBitmapIsCachedScrubFrame = false
+      sessionToolUndoKeyframes = session.keyframes
+      sessionToolLayerId = layer.id
+    }
+    val startMs = session?.selectedFrameMs?.coerceIn(0L, session.durationMs.coerceAtLeast(0L)) ?: state.videoPlayheadMs
     updateState(render = true) { s ->
+      val reopened = s.edit.setCompareOriginal(false).reopenLayer(index)
+      val seededDraft = if (isSessionKeyframeTool && reopened.activeTool != null) {
+        evaluateSessionDraft(reopened.activeTool, session.keyframes, layer.id, startMs)
+      } else {
+        reopened.activeTool
+      }
       s.copy(
         sheet = null,
         isScrubbing = false,
@@ -1403,7 +1825,10 @@ class EditorViewModel(
         loupePosition = null,
         showSelectiveMask = false,
         showSelectivePoints = true,
-        edit = s.edit.setCompareOriginal(false).reopenLayer(index),
+        videoPlayheadMs = if (isSessionKeyframeTool) startMs else s.videoPlayheadMs,
+        videoIsPlaying = false,
+        videoAutoKeyframeEnabled = if (isSessionKeyframeTool) true else s.videoAutoKeyframeEnabled,
+        edit = if (seededDraft !== reopened.activeTool) reopened.copy(activeTool = seededDraft) else reopened,
       )
     }
     return true
@@ -1471,19 +1896,32 @@ class EditorViewModel(
   }
 
   fun resetActiveTool() {
-    val draft = _uiState.value.edit.activeTool ?: return
+    val state = _uiState.value
+    val draft = state.edit.activeTool ?: return
     val defaults = catalog.tool(draft.tool)?.createDefaultParams() ?: emptyMap()
-    updateState(render = true) { s ->
-      s.copy(
-        isScrubbing = false,
-        showParamMenu = false,
-        eyedropperActive = false,
-        loupePosition = null,
-        showSelectiveMask = false,
-        showSelectivePoints = true,
-        selectiveAddMode = true,
-        edit = s.edit.setCompareOriginal(false).resetActiveTool(defaults),
-      )
+    val resetLayerId = if (state.showKeyframeTimeline) activeVideoKeyframeLayerId(state) else null
+    applyingEvaluatedKeyframes = true
+    try {
+      updateState(render = true) { s ->
+        val nextSession = if (resetLayerId != null && s.videoSession != null) {
+          s.videoSession.copy(keyframes = s.videoSession.keyframes.filterNot { it.layerId == resetLayerId })
+        } else {
+          s.videoSession
+        }
+        s.copy(
+          isScrubbing = false,
+          showParamMenu = false,
+          eyedropperActive = false,
+          loupePosition = null,
+          showSelectiveMask = false,
+          showSelectivePoints = true,
+          selectiveAddMode = true,
+          videoSession = nextSession,
+          edit = s.edit.setCompareOriginal(false).resetActiveTool(defaults),
+        )
+      }
+    } finally {
+      applyingEvaluatedKeyframes = false
     }
   }
 
@@ -1528,7 +1966,11 @@ class EditorViewModel(
     }
     videoToolHistoryBase = null
     if (state.edit.activeTool == null) return
-    updateState(render = true) { s ->
+    val undoSessionTracks = sessionToolUndoKeyframes
+    val wasSessionKeyframeTool = state.showKeyframeTimeline
+    val restoredSource = if (wasSessionKeyframeTool) releaseVideoScrubberSession(restoreReference = true) else false
+    if (restoredSource) liveMode = false
+    updateState(render = true, forceRender = restoredSource) { s ->
       s.copy(
         isScrubbing = false,
         showParamMenu = false,
@@ -1536,6 +1978,18 @@ class EditorViewModel(
         loupePosition = null,
         showSelectiveMask = false,
         showSelectivePoints = true,
+        scrubFrameVersion = if (restoredSource) s.scrubFrameVersion + 1 else s.scrubFrameVersion,
+        videoIsPlaying = false,
+        videoPlayheadMs = if (wasSessionKeyframeTool && s.videoSession != null) {
+          s.videoSession.selectedFrameMs.coerceIn(0L, s.videoSession.durationMs.coerceAtLeast(0L))
+        } else {
+          s.videoPlayheadMs
+        },
+        videoSession = if (wasSessionKeyframeTool && undoSessionTracks != null && s.videoSession != null) {
+          s.videoSession.copy(keyframes = undoSessionTracks)
+        } else {
+          s.videoSession
+        },
         edit = s.edit.setCompareOriginal(false).cancelActiveTool(),
       )
     }
@@ -1587,7 +2041,30 @@ class EditorViewModel(
       }
       return true
     }
-    updateState(render = true) { s ->
+    val wasSessionKeyframeTool = state.showKeyframeTimeline
+    val draftLayerIdBeforeApply = if (wasSessionKeyframeTool) activeVideoKeyframeLayerId(state) else null
+    val wasNewLayer = draft.editingIndex == null
+    val restoredSource = if (wasSessionKeyframeTool) releaseVideoScrubberSession(restoreReference = true) else false
+    if (restoredSource) liveMode = false
+    updateState(render = true, forceRender = restoredSource) { s ->
+      val appliedEdit = s.edit.setCompareOriginal(false).applyActiveTool()
+      val nextSession = if (wasSessionKeyframeTool && s.videoSession != null) {
+        val committedTracks = if (wasNewLayer && draftLayerIdBeforeApply == EditState.DRAFT_LAYER_ID) {
+          val committedId = appliedEdit.layers.lastOrNull()?.id
+          if (committedId != null) {
+            s.videoSession.keyframes.map { track ->
+              if (track.layerId == EditState.DRAFT_LAYER_ID) track.copy(layerId = committedId) else track
+            }
+          } else {
+            s.videoSession.keyframes.filterNot { it.layerId == EditState.DRAFT_LAYER_ID }
+          }
+        } else {
+          s.videoSession.keyframes
+        }
+        s.videoSession.copy(keyframes = committedTracks)
+      } else {
+        s.videoSession
+      }
       s.copy(
         isScrubbing = false,
         showParamMenu = false,
@@ -1595,7 +2072,15 @@ class EditorViewModel(
         loupePosition = null,
         showSelectiveMask = false,
         showSelectivePoints = true,
-        edit = s.edit.setCompareOriginal(false).applyActiveTool(),
+        scrubFrameVersion = if (restoredSource) s.scrubFrameVersion + 1 else s.scrubFrameVersion,
+        videoIsPlaying = false,
+        videoPlayheadMs = if (wasSessionKeyframeTool && nextSession != null) {
+          nextSession.selectedFrameMs.coerceIn(0L, nextSession.durationMs.coerceAtLeast(0L))
+        } else {
+          s.videoPlayheadMs
+        },
+        videoSession = nextSession,
+        edit = appliedEdit,
       )
     }
     return true
@@ -1955,8 +2440,16 @@ class EditorViewModel(
       return
     }
     if (state.photo == null || index !in state.layers.indices) return
+    val removedId = state.layers[index].id
     updateState(render = true) { s ->
-      s.copy(edit = s.edit.deleteLayer(index)).reconcileLook()
+      val nextSession = s.videoSession?.let { vs ->
+        val filtered = vs.keyframes.filterNot { it.layerId == removedId }
+        if (filtered.size == vs.keyframes.size) vs else vs.copy(keyframes = filtered)
+      }
+      s.copy(
+        edit = s.edit.deleteLayer(index),
+        videoSession = nextSession,
+      ).reconcileLook()
     }
   }
 
@@ -3152,6 +3645,7 @@ class EditorViewModel(
     loadGeneration++
     exportJob?.cancel()
     runCatching { videoExporter?.cancel() }
+    releaseVideoScrubberSession(restoreReference = false)
     videoSnapshotHolder.set(VideoFrameSnapshot())
     videoToolUndoTracks = null
     selectiveSampleJob?.cancel()
@@ -3185,6 +3679,9 @@ class EditorViewModel(
         videoShareStarter = { uri, name ->
           app.colorcrop.editor.engine.video.VideoShare.shareExportedVideo(application, uri, name)
         },
+        videoScrubberFactory = { info ->
+          AndroidVideoFrameScrubber(application, info)
+        },
         appContext = application,
       )
       return vm as T
@@ -3210,6 +3707,14 @@ class EditorViewModel(
     private val SELECTIVE_DIFF_FIELDS = listOf(
       "x", "y", "radius", "brightness", "contrast", "saturation", "structure", "temperature", "tint",
     )
+
+    /** Vignette parameters auto-keyframed when adjusted in video mode. */
+    private val VIGNETTE_KEYFRAME_KEYS = listOf(
+      "outerBrightness", "innerBrightness", "roundness", "feather", "centerX", "centerY",
+    )
+
+    /** Playback loop step interval (~11.1 fps) for motion preview inside Selective/Vignette. */
+    const val PLAY_STEP_MS = 90L
 
     private fun defaultRenderDispatcher(): CoroutineDispatcher =
       Executors.newSingleThreadExecutor { runnable ->

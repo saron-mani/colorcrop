@@ -130,26 +130,29 @@ fun KeyframeTimelineBar(
   viewModel: EditorViewModel,
   modifier: Modifier = Modifier,
 ) {
-  val video = state.video ?: return
-  val duration = (video.video?.durationMs ?: 0L).coerceAtLeast(1L)
-  val playhead = video.playheadMs.coerceIn(0L, duration)
+  val hasVideoContext = state.videoSession != null || state.video != null
+  if (!hasVideoContext) return
+  val duration = state.activeVideoDurationMs.coerceAtLeast(1L)
+  val playhead = state.activeVideoPlayheadMs.coerceIn(0L, duration)
+  val isPlaying = state.activeVideoIsPlaying
+  val autoKeyframe = state.activeVideoAutoKeyframe
+  val tracks = state.activeVideoKeyframes
   val accent = SsTheme.accent
   val bg = SsTheme.bg
   val surface = SsTheme.surfaceCard
 
-  val activeLayerId = state.activeTool?.let { VideoModeSupport.layerIdForTool(video.layers, it.tool) }
-    ?: video.layers.firstOrNull()?.id
+  val activeLayerId = viewModel.activeVideoKeyframeLayerId(state)
   val hasKeyframeAtHead = activeLayerId != null &&
-    KeyframeEvaluator.hasKeyframeAt(video.keyframeTracks, activeLayerId, playhead)
+    KeyframeEvaluator.hasKeyframeAt(tracks, activeLayerId, playhead)
   val prevTarget = activeLayerId?.let {
-    KeyframeEvaluator.prevKeyframeMs(video.keyframeTracks, playhead, it)
+    KeyframeEvaluator.prevKeyframeMs(tracks, playhead, it)
   }
   val nextTarget = activeLayerId?.let {
-    KeyframeEvaluator.nextKeyframeMs(video.keyframeTracks, playhead, it)
+    KeyframeEvaluator.nextKeyframeMs(tracks, playhead, it)
   }
-  val markers = remember(video.keyframeTracks, activeLayerId) {
+  val markers = remember(tracks, activeLayerId) {
     val out = LinkedHashSet<Long>()
-    for (track in video.keyframeTracks) {
+    for (track in tracks) {
       if (activeLayerId != null && track.layerId != activeLayerId) continue
       for (k in track.keyframes) out.add(k.timeMs)
     }
@@ -168,8 +171,8 @@ fun KeyframeTimelineBar(
       horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
       IconButtonBox(
-        icon = if (video.isPlaying) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
-        contentDescription = if (video.isPlaying) "Pause" else "Play",
+        icon = if (isPlaying) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
+        contentDescription = if (isPlaying) "Pause" else "Play",
         onClick = viewModel::toggleVideoPlayback,
       )
       Text(
@@ -188,15 +191,15 @@ fun KeyframeTimelineBar(
       Box(
         modifier = Modifier
           .clip(RoundedCornerShape(14.dp))
-          .background(if (video.autoKeyframeEnabled) accent else surface)
+          .background(if (autoKeyframe) accent else surface)
           .clickable(role = Role.Button) {
-            viewModel.setVideoAutoKeyframe(!video.autoKeyframeEnabled)
+            viewModel.setVideoAutoKeyframe(!autoKeyframe)
           }
           .padding(horizontal = 8.dp, vertical = 5.dp),
       ) {
         Text(
           text = "Auto ◆",
-          color = if (video.autoKeyframeEnabled) SsTheme.accentContent else SsTheme.textPrimary,
+          color = if (autoKeyframe) SsTheme.accentContent else SsTheme.textPrimary,
           fontSize = 11.sp,
           maxLines = 1,
           softWrap = false,
@@ -228,48 +231,53 @@ fun KeyframeTimelineBar(
         .fillMaxWidth()
         .height(38.dp)
         .pointerInput(duration) {
+          val inset = 8.dp.toPx()
           awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false)
-            val width = size.width.toFloat().coerceAtLeast(1f)
-            fun seekTo(x: Float) {
-              val fraction = (x / width).coerceIn(0f, 1f)
-              viewModel.setVideoPlayhead((fraction * duration).roundToLong())
+            val usableW = (size.width.toFloat() - inset * 2f).coerceAtLeast(1f)
+            fun seekTo(x: Float, exact: Boolean) {
+              val fraction = ((x - inset) / usableW).coerceIn(0f, 1f)
+              viewModel.setVideoPlayhead((fraction * duration).roundToLong(), exact = exact)
             }
-            viewModel.pauseVideoPlayback()
-            seekTo(down.position.x)
+            viewModel.pauseVideoPlayback(refineExact = false)
+            var lastX = down.position.x
+            seekTo(lastX, exact = false)
             down.consume()
             while (true) {
               val event = awaitPointerEvent()
               val change = event.changes.firstOrNull { it.id == down.id } ?: break
+              lastX = change.position.x
               if (!change.pressed) {
                 change.consume()
                 break
               }
-              seekTo(change.position.x)
+              seekTo(lastX, exact = false)
               change.consume()
             }
+            seekTo(lastX, exact = true)
           }
         },
     ) {
-      val w = size.width
+      val inset = 8.dp.toPx()
+      val trackW = (size.width - inset * 2f).coerceAtLeast(1f)
       val midY = size.height / 2f
       val trackH = 4.dp.toPx()
       val progress = (playhead.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
       drawRoundRect(
         color = surface,
-        topLeft = Offset(0f, midY - trackH / 2f),
-        size = androidx.compose.ui.geometry.Size(w, trackH),
+        topLeft = Offset(inset, midY - trackH / 2f),
+        size = androidx.compose.ui.geometry.Size(trackW, trackH),
         cornerRadius = androidx.compose.ui.geometry.CornerRadius(trackH / 2f),
       )
       drawRoundRect(
         color = accent,
-        topLeft = Offset(0f, midY - trackH / 2f),
-        size = androidx.compose.ui.geometry.Size(w * progress, trackH),
+        topLeft = Offset(inset, midY - trackH / 2f),
+        size = androidx.compose.ui.geometry.Size(trackW * progress, trackH),
         cornerRadius = androidx.compose.ui.geometry.CornerRadius(trackH / 2f),
       )
       // Diamond keyframe markers.
       for (ts in markers) {
-        val x = (ts.toFloat() / duration.toFloat()).coerceIn(0f, 1f) * w
+        val x = inset + (ts.toFloat() / duration.toFloat()).coerceIn(0f, 1f) * trackW
         val r = diamondRadius
         val path = Path().apply {
           moveTo(x, midY - r)
@@ -281,7 +289,7 @@ fun KeyframeTimelineBar(
         drawPath(path, color = KeyframeGold)
       }
       // Playhead thumb.
-      val thumbX = w * progress
+      val thumbX = inset + trackW * progress
       drawCircle(color = bg, center = Offset(thumbX, midY), radius = 8.dp.toPx())
       drawCircle(color = accent, center = Offset(thumbX, midY), radius = 6.dp.toPx())
       drawCircle(color = bg, center = Offset(thumbX, midY), radius = 2.5.dp.toPx())

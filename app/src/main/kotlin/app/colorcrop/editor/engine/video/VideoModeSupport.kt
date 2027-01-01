@@ -17,6 +17,12 @@ import app.colorcrop.editor.engine.model.toJsonMap
  */
 object VideoModeSupport {
 
+    /** Tools that expose the contextual keyframe timeline inside the unified editor. */
+    val KEYFRAME_TIMELINE_TOOLS: Set<String> = setOf("selective", "vignette")
+
+    /** Whether [toolId] shows the contextual keyframe timeline in video mode. */
+    fun isKeyframeTimelineTool(toolId: String?): Boolean = toolId in KEYFRAME_TIMELINE_TOOLS
+
     /** Whether [toolId] is one of the video GLSL pipeline tools. */
     fun isVideoTool(toolId: String): Boolean = VideoShaderSource.isSupported(toolId)
 
@@ -147,6 +153,47 @@ object VideoModeSupport {
         points[index] = setPointField(points[index], parsed.second, value)
         val nextLayer = layer.copy(params = withSelectivePointMaps(layer.params, points))
         return state.copy(layers = state.layers.map { if (it.id == layer.id) nextLayer else it })
+    }
+
+    /**
+     * Re-indexes or drops `point.<index>.<field>` keyframe tracks for [layerId]
+     * after Selective points are deleted or reset.
+     */
+    fun reindexSelectivePointTracks(
+        tracks: List<KeyframeTrack>,
+        layerId: String,
+        oldPoints: List<SelectivePoint>,
+        newPoints: List<SelectivePoint>,
+    ): List<KeyframeTrack> {
+        if (tracks.isEmpty()) return tracks
+        val idToNewIndex = HashMap<String, Int>(newPoints.size)
+        for ((i, p) in newPoints.withIndex()) idToNewIndex[p.id] = i
+        var changed = false
+        val out = ArrayList<KeyframeTrack>(tracks.size)
+        for (track in tracks) {
+            if (track.layerId != layerId) {
+                out.add(track)
+                continue
+            }
+            val parsed = KeyframeEvaluator.parseSelectivePointKey(track.paramKey)
+            if (parsed == null) {
+                out.add(track)
+                continue
+            }
+            val oldId = oldPoints.getOrNull(parsed.first)?.id
+            val newIdx = if (oldId != null) idToNewIndex[oldId] else null
+            if (newIdx == null) {
+                changed = true
+                continue
+            }
+            if (newIdx != parsed.first) {
+                out.add(track.copy(paramKey = KeyframeEvaluator.selectivePointKey(newIdx, parsed.second)))
+                changed = true
+            } else {
+                out.add(track)
+            }
+        }
+        return if (changed) out else tracks
     }
 
     /**

@@ -30,7 +30,9 @@ import app.colorcrop.editor.engine.model.intOr
 import app.colorcrop.editor.engine.model.num
 import app.colorcrop.editor.engine.model.selectivePoints
 import app.colorcrop.editor.engine.model.str
+import app.colorcrop.editor.engine.video.Keyframe
 import app.colorcrop.editor.engine.video.KeyframeEvaluator
+import app.colorcrop.editor.engine.video.VideoFrameScrubber
 import app.colorcrop.editor.engine.video.VideoMediaInfo
 import app.colorcrop.editor.engine.video.VideoMediaLoader
 import app.colorcrop.editor.engine.video.VideoSnapshotHolder
@@ -159,12 +161,33 @@ class EditorViewModelTest {
       )
   }
 
+  private class FakeVideoScrubber : VideoFrameScrubber {
+    data class Call(val timeMs: Long, val exact: Boolean)
+    val calls = mutableListOf<Call>()
+    var evictCount = 0
+    var closeCount = 0
+
+    override suspend fun getFrame(timeMs: Long, exact: Boolean): Bitmap? {
+      calls += Call(timeMs, exact)
+      return null
+    }
+
+    override fun evictAll() {
+      evictCount++
+    }
+
+    override fun close() {
+      closeCount++
+    }
+  }
+
   private class Env(
     val vm: EditorViewModel,
     val loader: FakeLoader,
     val engine: RecordingPreviewEngine,
     val exportRunner: FakeExportRunner?,
     val snapshots: VideoSnapshotHolder,
+    val scrubbers: MutableList<FakeVideoScrubber>,
   )
 
   /** Commits a default-params layer through the normal tool open/apply flow. */
@@ -191,6 +214,7 @@ class EditorViewModelTest {
       val engine = RecordingPreviewEngine()
       val runner = if (withExportRunner) FakeExportRunner() else null
       val snapshots = VideoSnapshotHolder()
+      val scrubbers = mutableListOf<FakeVideoScrubber>()
       val vm = EditorViewModel(
         photoLoader = loader,
         catalog = catalog,
@@ -200,9 +224,12 @@ class EditorViewModelTest {
         exportRunner = runner,
         videoMediaLoader = videoMediaLoader,
         videoSnapshotHolder = snapshots,
+        videoScrubberFactory = {
+          FakeVideoScrubber().also { scrubbers += it }
+        },
       )
       try {
-        block(Env(vm, loader, engine, runner, snapshots))
+        block(Env(vm, loader, engine, runner, snapshots, scrubbers))
       } finally {
         vm.onCleared()
         advanceUntilIdle()
@@ -2724,5 +2751,201 @@ class EditorViewModelTest {
       assertEquals(8000L, state.videoSession!!.selectedFrameMs)
       assertTrue(state.layers.isEmpty())
       assertTrue(env.snapshots.get().layers.isEmpty())
+    }
+
+  @Test
+  fun keyframeTimelineVisibility_onlySelectiveAndVignetteInVideoMode() =
+    runEditorTest { env ->
+      val vm = env.vm
+      assertFalse(vm.uiState.value.showKeyframeTimeline)
+
+      // Photo mode: never shown, even for Selective or Vignette.
+      vm.loadSample(SamplePhotos.PORTRAIT)
+      advanceUntilIdle()
+      assertFalse(vm.uiState.value.showKeyframeTimeline)
+      assertTrue(vm.openTool("selective"))
+      assertFalse(vm.uiState.value.showKeyframeTimeline)
+      vm.cancelActiveTool()
+      assertTrue(vm.openTool("vignette"))
+      assertFalse(vm.uiState.value.showKeyframeTimeline)
+      vm.cancelActiveTool()
+
+      // Video mode: hidden in IDLE and non-keyframe tools, shown ONLY in Selective/Vignette.
+      val info = FakeVideoLoader().load("content://v/vis")
+      vm.confirmVideoFrame(info, 500L, null, ImageSource.Asset("samples/landscape.jpg"))
+      advanceUntilIdle()
+      assertFalse(vm.uiState.value.showKeyframeTimeline)
+
+      for (nonKeyframeTool in listOf("tuneImage", "crop", "curves", "details", "whiteBalance")) {
+        assertTrue(nonKeyframeTool, vm.openTool(nonKeyframeTool))
+        assertFalse(nonKeyframeTool, vm.uiState.value.showKeyframeTimeline)
+        vm.cancelActiveTool()
+      }
+
+      assertTrue(vm.openTool("selective"))
+      assertTrue(vm.uiState.value.showKeyframeTimeline)
+      vm.cancelActiveTool()
+      assertFalse(vm.uiState.value.showKeyframeTimeline)
+
+      assertTrue(vm.openTool("vignette"))
+      assertTrue(vm.uiState.value.showKeyframeTimeline)
+      vm.cancelActiveTool()
+      assertFalse(vm.uiState.value.showKeyframeTimeline)
+    }
+
+  @Test
+  fun videoSessionSelective_autoKeyframesInterpolateNavigateAndRollbackOnCancel() =
+    runEditorTest { env ->
+      val vm = env.vm
+      val info = FakeVideoLoader().load("content://v/sel")
+      vm.confirmVideoFrame(info, 1000L, null, ImageSource.Asset("samples/landscape.jpg"))
+      advanceUntilIdle()
+
+      // Opening Selective initializes playhead at selectedFrameMs with Auto ◆ ON.
+      assertTrue(vm.openTool("selective"))
+      var state = vm.uiState.value
+      assertTrue(state.showKeyframeTimeline)
+      assertEquals(1000L, state.videoPlayheadMs)
+      assertTrue(state.videoAutoKeyframeEnabled)
+
+      // Add a point at 0 ms (auto-seeds x/y/radius), set brightness, then animate at 2000 ms.
+      vm.setVideoPlayhead(0L, exact = false)
+      advanceUntilIdle()
+      vm.setVideoPlayhead(0L, exact = true)
+      advanceUntilIdle()
+      assertTrue(env.scrubbers.single().calls.any { it.timeMs == 0L && !it.exact })
+      assertTrue(env.scrubbers.single().calls.any { it.timeMs == 0L && it.exact })
+
+      vm.addSelectivePoint(0.2f, 0.3f)
+      vm.updateDraftParam("brightness", 10.0)
+      vm.setVideoPlayhead(2000L, exact = true)
+      advanceUntilIdle()
+      vm.moveActiveSelectivePointTo(0.8f, 0.7f)
+      vm.updateDraftParam("brightness", 50.0)
+      vm.setActiveSelectiveRadius(50.0)
+
+      state = vm.uiState.value
+      val draftId = EditState.DRAFT_LAYER_ID
+      val tracks = state.videoSession!!.keyframes
+      assertEquals(listOf(0L, 2000L), KeyframeEvaluator.keyframeTimestamps(tracks, draftId, "point.0.x"))
+      assertEquals(listOf(0L, 2000L), KeyframeEvaluator.keyframeTimestamps(tracks, draftId, "point.0.brightness"))
+      assertEquals(listOf(0L, 2000L), KeyframeEvaluator.keyframeTimestamps(tracks, draftId, "point.0.radius"))
+
+      // Scrubbing to midpoint evaluates interpolated values without adding stray keyframes.
+      val kfCountBefore = tracks.sumOf { it.keyframes.size }
+      vm.setVideoPlayhead(1000L, exact = true)
+      advanceUntilIdle()
+      state = vm.uiState.value
+      val midPoint = state.activeTool!!.params.selectivePoints().single()
+      assertEquals(0.5, midPoint.x, 1e-6)
+      assertEquals(0.5, midPoint.y, 1e-6)
+      assertEquals(30.0, midPoint.brightness, 1e-6)
+      assertEquals(kfCountBefore, state.videoSession!!.keyframes.sumOf { it.keyframes.size })
+
+      // Prev / Next keyframe jump strictly between 0 ms and 2000 ms with exact=true.
+      assertTrue(vm.previousVideoKeyframe())
+      advanceUntilIdle()
+      assertEquals(0L, vm.uiState.value.videoPlayheadMs)
+      assertTrue(env.scrubbers.single().calls.last().exact)
+      assertTrue(vm.nextVideoKeyframe())
+      advanceUntilIdle()
+      assertEquals(2000L, vm.uiState.value.videoPlayheadMs)
+      assertTrue(env.scrubbers.single().calls.last().exact)
+
+      // Toggle keyframe removes keyframes at 2000 ms and re-adds on second tap.
+      assertTrue(vm.toggleVideoKeyframeAtPlayhead())
+      assertFalse(KeyframeEvaluator.hasKeyframeAt(vm.uiState.value.videoSession!!.keyframes, draftId, 2000L))
+      assertTrue(vm.toggleVideoKeyframeAtPlayhead())
+      assertTrue(KeyframeEvaluator.hasKeyframeAt(vm.uiState.value.videoSession!!.keyframes, draftId, 2000L))
+
+      // Cancel rolls back keyframes, restores playhead to selectedFrameMs and closes scrubber.
+      val firstScrubber = env.scrubbers.single()
+      vm.cancelActiveTool()
+      state = vm.uiState.value
+      assertTrue(state.videoSession!!.keyframes.isEmpty())
+      assertEquals(1000L, state.videoPlayheadMs)
+      assertEquals(1, firstScrubber.closeCount)
+      assertTrue(state.layers.isEmpty())
+
+      // Reopen, animate, and Apply: DRAFT_LAYER_ID remaps to the committed layer id.
+      assertTrue(vm.openTool("selective"))
+      vm.setVideoPlayhead(0L, exact = true)
+      vm.addSelectivePoint(0.25f, 0.25f)
+      vm.setVideoPlayhead(1000L, exact = true)
+      vm.moveActiveSelectivePointTo(0.75f, 0.75f)
+      assertTrue(vm.applyActiveTool())
+      advanceUntilIdle()
+      state = vm.uiState.value
+      val committedId = state.layers.single().id
+      assertNotEquals(EditState.DRAFT_LAYER_ID, committedId)
+      assertTrue(state.videoSession!!.keyframes.isNotEmpty())
+      assertTrue(state.videoSession!!.keyframes.all { it.layerId == committedId })
+      assertEquals(1, env.scrubbers.last().closeCount)
+    }
+
+  @Test
+  fun videoSessionVignette_autoKeyframesPlayLoopAndAppStopCleanup() =
+    runEditorTest { env ->
+      val vm = env.vm
+      val info = VideoMediaInfo(
+        uri = "content://v/vig",
+        displayName = "short.mp4",
+        durationMs = 180L,
+        width = 1280,
+        height = 720,
+        frameRate = 30f,
+        rotationDegrees = 0,
+      )
+      vm.confirmVideoFrame(info, 0L, null, ImageSource.Asset("samples/sky.jpg"))
+      advanceUntilIdle()
+
+      assertTrue(vm.openTool("vignette"))
+      vm.moveFocusRingTo(0.2f, 0.3f)
+      vm.updateDraftParam("outerBrightness", -20.0)
+      vm.setVideoPlayhead(180L, exact = true)
+      advanceUntilIdle()
+      vm.moveFocusRingTo(0.8f, 0.7f)
+      vm.updateDraftParam("outerBrightness", -80.0)
+
+      val draftId = EditState.DRAFT_LAYER_ID
+      var tracks = vm.uiState.value.videoSession!!.keyframes
+      assertEquals(listOf(0L, 180L), KeyframeEvaluator.keyframeTimestamps(tracks, draftId, "centerX"))
+      assertEquals(listOf(0L, 180L), KeyframeEvaluator.keyframeTimestamps(tracks, draftId, "outerBrightness"))
+
+      // Play from end wraps to 0 ms, advances through PLAY_STEP_MS, and auto-pauses at durationMs.
+      vm.toggleVideoPlayback()
+      assertTrue(vm.uiState.value.videoIsPlaying)
+      advanceUntilIdle()
+      val afterPlay = vm.uiState.value
+      assertFalse(afterPlay.videoIsPlaying)
+      assertEquals(180L, afterPlay.videoPlayheadMs)
+      assertEquals(0.8, afterPlay.activeTool!!.params.num("centerX"), 1e-6)
+      assertEquals(-80.0, afterPlay.activeTool!!.params.num("outerBrightness"), 1e-6)
+
+      // Restarting playback and receiving ON_STOP pauses and closes the scrubber cleanly.
+      vm.setVideoPlayhead(0L, exact = true)
+      advanceUntilIdle()
+      val activeScrubber = env.scrubbers.last()
+      vm.toggleVideoPlayback()
+      assertTrue(vm.uiState.value.videoIsPlaying)
+      vm.onAppStop()
+      assertFalse(vm.uiState.value.videoIsPlaying)
+      assertEquals(1, activeScrubber.closeCount)
+
+      // Applying keeps the keyframes on the committed Vignette layer.
+      assertTrue(vm.applyActiveTool())
+      val vigLayerId = vm.uiState.value.layers.single().id
+      tracks = vm.uiState.value.videoSession!!.keyframes
+      assertTrue(tracks.isNotEmpty())
+      assertTrue(tracks.all { it.layerId == vigLayerId })
+
+      // Reopening evaluates at selectedFrameMs (0 ms); deleting the layer drops its keyframes.
+      assertTrue(vm.reopenLayer(0))
+      assertEquals(0.2, vm.uiState.value.activeTool!!.params.num("centerX"), 1e-6)
+      assertEquals(-20.0, vm.uiState.value.activeTool!!.params.num("outerBrightness"), 1e-6)
+      vm.cancelActiveTool()
+      vm.deleteLayer(0)
+      assertTrue(vm.uiState.value.layers.isEmpty())
+      assertTrue(vm.uiState.value.videoSession!!.keyframes.isEmpty())
     }
 }

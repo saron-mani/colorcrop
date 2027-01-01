@@ -1,11 +1,15 @@
 package app.colorcrop.editor.engine.video
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Matrix
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Log
 import java.io.IOException
+import kotlin.math.max
+import kotlin.math.roundToInt
 
 /**
  * Loads video media metadata from a content URI on an IO dispatcher.
@@ -161,4 +165,53 @@ internal fun MediaMetadataRetriever.setVideoDataSource(context: Context, parsed:
     val pfd = appContext.contentResolver.openFileDescriptor(parsed, "r")
         ?: throw IOException("Cannot open video: $parsed", contentError)
     pfd.use { setDataSource(it.fileDescriptor) }
+}
+
+/**
+ * Ensures a frame decoded by [MediaMetadataRetriever] is oriented upright
+ * (without double-rotating if the platform decoder already applied rotation),
+ * capped to [maxLongEdge], and stored in software [Bitmap.Config.ARGB_8888].
+ */
+internal fun normalizeVideoFrame(
+    raw: Bitmap,
+    displayWidth: Int,
+    displayHeight: Int,
+    rotationDegrees: Int,
+    maxLongEdge: Int,
+): Bitmap {
+    var current = raw
+    val rotation = ((rotationDegrees % 360) + 360) % 360
+    if ((rotation == 90 || rotation == 270) && displayWidth > 0 && displayHeight > 0) {
+        val expectPortrait = displayHeight > displayWidth
+        val expectLandscape = displayWidth > displayHeight
+        val gotPortrait = current.height > current.width
+        val gotLandscape = current.width > current.height
+        if ((expectPortrait && gotLandscape) || (expectLandscape && gotPortrait)) {
+            val matrix = Matrix().apply { postRotate(rotation.toFloat()) }
+            val rotated = Bitmap.createBitmap(current, 0, 0, current.width, current.height, matrix, true)
+            if (rotated !== current) {
+                if (!current.isRecycled) current.recycle()
+                current = rotated
+            }
+        }
+    }
+    val longEdge = max(current.width, current.height)
+    if (maxLongEdge > 0 && longEdge > maxLongEdge) {
+        val scale = maxLongEdge.toFloat() / longEdge.toFloat()
+        val dstW = (current.width * scale).roundToInt().coerceAtLeast(1)
+        val dstH = (current.height * scale).roundToInt().coerceAtLeast(1)
+        val scaled = Bitmap.createScaledBitmap(current, dstW, dstH, true)
+        if (scaled !== current) {
+            if (!current.isRecycled) current.recycle()
+            current = scaled
+        }
+    }
+    if (current.config != Bitmap.Config.ARGB_8888) {
+        val converted = current.copy(Bitmap.Config.ARGB_8888, false)
+        if (converted != null) {
+            if (!current.isRecycled) current.recycle()
+            current = converted
+        }
+    }
+    return current
 }

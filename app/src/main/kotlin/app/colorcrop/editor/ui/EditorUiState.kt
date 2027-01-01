@@ -8,8 +8,10 @@ import app.colorcrop.editor.engine.model.ActiveToolDraft
 import app.colorcrop.editor.engine.model.EditLayer
 import app.colorcrop.editor.engine.model.EditState
 import app.colorcrop.editor.engine.model.SavedLook
+import app.colorcrop.editor.engine.video.KeyframeTrack
 import app.colorcrop.editor.engine.video.VideoEditState
 import app.colorcrop.editor.engine.video.VideoMediaInfo
+import app.colorcrop.editor.engine.video.VideoModeSupport
 import app.colorcrop.editor.engine.video.VideoResolutionPreset
 import app.colorcrop.editor.engine.video.VideoSessionMeta
 
@@ -122,6 +124,14 @@ data class EditorUiState(
   val pendingVideoPickerInitialMs: Long = 0L,
   /** Active video session metadata when grading a video frame in the photo editor shell. */
   val videoSession: VideoSessionMeta? = null,
+  /** Current timeline playhead (ms) while keyframing Selective/Vignette on a video session. */
+  val videoPlayheadMs: Long = 0L,
+  /** Whether the Selective/Vignette video preview loop is playing. */
+  val videoIsPlaying: Boolean = false,
+  /** Auto-keyframe mode for Selective/Vignette inside video mode (defaults ON). */
+  val videoAutoKeyframeEnabled: Boolean = true,
+  /** Bumped when the preview source bitmap swaps during video scrubbing (keeps ZoomableCanvas alive). */
+  val scrubFrameVersion: Long = 0L,
   /** Whether the video layer/keyframe history has an undo/redo entry. */
   val videoCanUndo: Boolean = false,
   val videoCanRedo: Boolean = false,
@@ -162,6 +172,19 @@ data class EditorUiState(
   val hasPhoto: Boolean get() = photo != null
   val hasVideo: Boolean get() = video != null || videoSession != null
   val isVideoMode: Boolean get() = videoSession != null
+  /** Contextual keyframe timeline is visible ONLY for Selective and Vignette in video mode. */
+  val showKeyframeTimeline: Boolean
+    get() = videoSession != null && VideoModeSupport.isKeyframeTimelineTool(edit.activeTool?.tool)
+  val activeVideoDurationMs: Long
+    get() = videoSession?.durationMs ?: video?.video?.durationMs ?: 0L
+  val activeVideoPlayheadMs: Long
+    get() = if (videoSession != null) videoPlayheadMs else (video?.playheadMs ?: 0L)
+  val activeVideoIsPlaying: Boolean
+    get() = if (videoSession != null) videoIsPlaying else (video?.isPlaying ?: false)
+  val activeVideoAutoKeyframe: Boolean
+    get() = if (videoSession != null) videoAutoKeyframeEnabled else (video?.autoKeyframeEnabled ?: true)
+  val activeVideoKeyframes: List<KeyframeTrack>
+    get() = if (videoSession != null) videoSession.keyframes else (video?.keyframeTracks ?: emptyList())
   val isComparingOriginal: Boolean get() = edit.compareOriginal
   val layers: List<EditLayer> get() = edit.layers
   val activeTool: ActiveToolDraft? get() = edit.activeTool

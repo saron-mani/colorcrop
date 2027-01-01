@@ -94,6 +94,9 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -131,6 +134,7 @@ import app.colorcrop.editor.ui.theme.SsTheme
 import app.colorcrop.editor.ui.theme.SsType
 import app.colorcrop.editor.ui.theme.ToolIcon
 import app.colorcrop.editor.ui.theme.ThemeMode
+import app.colorcrop.editor.ui.video.KeyframeTimelineBar
 import app.colorcrop.editor.ui.video.VideoFramePickerScreen
 import kotlin.math.abs
 import kotlin.math.hypot
@@ -169,6 +173,19 @@ fun EditorScreen(
   onThemeModeChange: (ThemeMode) -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
+  // Release the video frame scrubber and its 8-frame LRU cache on ON_STOP.
+  val lifecycleOwner = LocalLifecycleOwner.current
+  DisposableEffect(lifecycleOwner, viewModel) {
+    val observer = LifecycleEventObserver { _, event ->
+      if (event == Lifecycle.Event.ON_STOP) {
+        viewModel.onAppStop()
+      }
+    }
+    lifecycleOwner.lifecycle.addObserver(observer)
+    onDispose {
+      lifecycleOwner.lifecycle.removeObserver(observer)
+    }
+  }
   BoxWithConstraints(modifier = modifier.fillMaxSize().background(UiRefColors.Bg)) {
     // Split-screen / floating windows: shrink chrome and strips so the photo
     // stage keeps room and no control is clipped or overlapping.
@@ -247,12 +264,20 @@ fun EditorScreen(
           enabled = true,
           compact = compact,
         )
-        EditorMode.ACTIVE_TOOL -> ActiveToolDock(
-          state = state,
-          viewModel = viewModel,
-          onPickSecondImage = onPickSecondImage,
-          compact = compact,
-        )
+        EditorMode.ACTIVE_TOOL -> {
+          if (state.showKeyframeTimeline) {
+            KeyframeTimelineBar(
+              state = state,
+              viewModel = viewModel,
+            )
+          }
+          ActiveToolDock(
+            state = state,
+            viewModel = viewModel,
+            onPickSecondImage = onPickSecondImage,
+            compact = compact,
+          )
+        }
       }
     }
 
@@ -476,7 +501,7 @@ private fun ZoomableCanvas(
   val imageBitmap = remember(frame) { frame?.bitmap?.asImageBitmap() }
   // Hold-to-compare original: draw the decoded source photo straight onto the
   // stage (no offscreen render round-trip), so press/release is instant.
-  val originalBitmap = remember(state.sourceVersion, state.isComparingOriginal) {
+  val originalBitmap = remember(state.sourceVersion, state.scrubFrameVersion, state.isComparingOriginal) {
     if (state.isComparingOriginal) viewModel.previewSourceBitmap()?.asImageBitmap() else null
   }
 
@@ -946,7 +971,7 @@ private fun ActiveToolOverlay(
   val densityD = density.density
 
   // Original preview source for the selective loupe (never the edited output).
-  val sourceBitmap = remember(state.sourceVersion, state.photo?.source) {
+  val sourceBitmap = remember(state.sourceVersion, state.scrubFrameVersion, state.photo?.source) {
     viewModel.previewSourceBitmap()
   }
   // Lens blur guides start visible and fade gently after finger release.

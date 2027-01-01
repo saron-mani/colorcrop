@@ -2,7 +2,6 @@ package app.colorcrop.editor.ui.video
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.Matrix
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.util.Log
@@ -65,14 +64,13 @@ import androidx.compose.ui.unit.sp
 import app.colorcrop.editor.engine.gpu.PreviewResolution
 import app.colorcrop.editor.engine.video.VideoMediaInfo
 import app.colorcrop.editor.engine.video.VideoModeSupport
+import app.colorcrop.editor.engine.video.normalizeVideoFrame
 import app.colorcrop.editor.engine.video.setVideoDataSource
 import app.colorcrop.editor.ui.theme.SsDimens
 import app.colorcrop.editor.ui.theme.SsTheme
 import app.colorcrop.editor.ui.theme.SsType
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
-import kotlin.math.max
-import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -139,7 +137,7 @@ private class FramePickerDecoder(
         val raw = runCatching {
           r.getScaledFrameAtTime(timeUs, option, maxLongEdge, maxLongEdge)
         }.getOrNull() ?: r.getFrameAtTime(timeUs, option) ?: return@withContext null
-        normalizeFrame(
+        normalizeVideoFrame(
           raw = raw,
           displayWidth = video.displayWidth,
           displayHeight = video.displayHeight,
@@ -169,50 +167,6 @@ private class FramePickerDecoder(
       }
     }
     executor.shutdown()
-  }
-
-  private fun normalizeFrame(
-    raw: Bitmap,
-    displayWidth: Int,
-    displayHeight: Int,
-    rotationDegrees: Int,
-    maxLongEdge: Int,
-  ): Bitmap {
-    var current = raw
-    val rotation = ((rotationDegrees % 360) + 360) % 360
-    if ((rotation == 90 || rotation == 270) && displayWidth > 0 && displayHeight > 0) {
-      val expectPortrait = displayHeight > displayWidth
-      val expectLandscape = displayWidth > displayHeight
-      val gotPortrait = current.height > current.width
-      val gotLandscape = current.width > current.height
-      if ((expectPortrait && gotLandscape) || (expectLandscape && gotPortrait)) {
-        val matrix = Matrix().apply { postRotate(rotation.toFloat()) }
-        val rotated = Bitmap.createBitmap(current, 0, 0, current.width, current.height, matrix, true)
-        if (rotated !== current) {
-          if (!current.isRecycled) current.recycle()
-          current = rotated
-        }
-      }
-    }
-    val longEdge = max(current.width, current.height)
-    if (maxLongEdge > 0 && longEdge > maxLongEdge) {
-      val scale = maxLongEdge.toFloat() / longEdge.toFloat()
-      val dstW = (current.width * scale).roundToInt().coerceAtLeast(1)
-      val dstH = (current.height * scale).roundToInt().coerceAtLeast(1)
-      val scaled = Bitmap.createScaledBitmap(current, dstW, dstH, true)
-      if (scaled !== current) {
-        if (!current.isRecycled) current.recycle()
-        current = scaled
-      }
-    }
-    if (current.config != Bitmap.Config.ARGB_8888) {
-      val converted = current.copy(Bitmap.Config.ARGB_8888, false)
-      if (converted != null) {
-        if (!current.isRecycled) current.recycle()
-        current = converted
-      }
-    }
-    return current
   }
 }
 
