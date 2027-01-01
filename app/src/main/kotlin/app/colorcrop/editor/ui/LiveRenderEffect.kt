@@ -330,7 +330,8 @@ class LiveRenderEffect {
         val scale = if (maxEdge > LIVE_MASK_MAX_EDGE) LIVE_MASK_MAX_EDGE.toFloat() / maxEdge.toFloat() else 1f
         val maskW = max(1, (width * scale).toInt())
         val maskH = max(1, (height * scale).toInt())
-        val sig = "$maskW x $maskH|${mask.strokes}|${mask.inverted}|${mask.offsetX}|${mask.offsetY}"
+        val sig = "$maskW x $maskH|${mask.strokes}|${mask.inverted}|${mask.offsetX}|${mask.offsetY}|" +
+            "${mask.secondaryStrokes}|${mask.secondaryOffsetX}|${mask.secondaryOffsetY}|${mask.secondaryInverted}|${(mask.blendT * 255f).toInt()}"
         val cached = maskCache
         val shader = if (cached != null && cached.first == sig) {
             cached.second
@@ -341,7 +342,8 @@ class LiveRenderEffect {
         writer.input("uMask", shader)
         writer.vec2("uMaskSize", maskW.toFloat(), maskH.toFloat())
         writer.float("uMaskEnabled", 1f)
-        writer.float("uMaskInverted", if (mask.inverted) 1f else 0f)
+        val effectiveInverted = if (mask.hasSecondaryBlend) false else mask.inverted
+        writer.float("uMaskInverted", if (effectiveInverted) 1f else 0f)
         writer.float("uMaskShowOverlay", if (mask.showOverlay) 1f else 0f)
     }
 

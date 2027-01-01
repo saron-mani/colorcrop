@@ -391,7 +391,8 @@ private fun StackSheet(
           val originalIndex = layers.lastIndex - reversedIndex
           val layerNumber = originalIndex + 1
           val keyCount = if (session != null) {
-            session.keyframes.filter { it.layerId == layer.id }.sumOf { it.keyframes.size }
+            session.keyframes.filter { it.layerId == layer.id }.sumOf { it.keyframes.size } +
+              session.maskKeyframes[layer.id].orEmpty().size
           } else {
             0
           }

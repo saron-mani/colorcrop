@@ -1411,7 +1411,7 @@ class EditorViewModelTest {
     val rPoints = vm.uiState.value.activeTool!!.params["rPoints"] as? List<*>
     val point1 = rPoints!![1] as? CurvePoint
     assertEquals(0.3, point1!!.x, 0.001)
-    assertEquals(0.7, point1!!.y, 0.001)
+    assertEquals(0.7, point1.y, 0.001)
   }
 
   @Test
@@ -1748,7 +1748,7 @@ class EditorViewModelTest {
     assertTrue(state.showSelectiveMask)
     assertTrue(state.activeTool!!.params.bool("showMask"))
     assertEquals(0.2f, state.loupePosition!!.first, 1e-4f)
-    assertEquals(0.4f, state.loupePosition!!.second, 1e-4f)
+    assertEquals(0.4f, state.loupePosition.second, 1e-4f)
     assertEquals(0.0, state.activeTool!!.params.num("brightness"), 0.0)
     assertEquals(0.0, vm.activeParamValue(brightnessSpec), 0.0)
 
@@ -1760,7 +1760,7 @@ class EditorViewModelTest {
     assertEquals(0.98, points[0].x, 1e-6)
     assertEquals(0.02, points[0].y, 1e-6)
     assertEquals(0.98f, state.loupePosition!!.first, 1e-4f)
-    assertEquals(0.02f, state.loupePosition!!.second, 1e-4f)
+    assertEquals(0.02f, state.loupePosition.second, 1e-4f)
     assertTrue(state.showSelectiveMask)
 
     // Radius handle writes clamp to 5..80 raw and stay normalized on the point.
@@ -2550,7 +2550,7 @@ class EditorViewModelTest {
       advanceUntilIdle()
       state = vm.uiState.value
       assertEquals("content://v/other", state.videoSession!!.uri)
-      assertEquals(8000L, state.videoSession!!.selectedFrameMs)
+      assertEquals(8000L, state.videoSession.selectedFrameMs)
       assertTrue(state.layers.isEmpty())
     }
 
@@ -2680,7 +2680,7 @@ class EditorViewModelTest {
       val committedId = state.layers.single().id
       assertNotEquals(EditState.DRAFT_LAYER_ID, committedId)
       assertTrue(state.videoSession!!.keyframes.isNotEmpty())
-      assertTrue(state.videoSession!!.keyframes.all { it.layerId == committedId })
+      assertTrue(state.videoSession.keyframes.all { it.layerId == committedId })
       assertEquals(1, env.scrubbers.last().closeCount)
     }
 

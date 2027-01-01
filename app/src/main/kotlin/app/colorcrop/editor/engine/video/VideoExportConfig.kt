@@ -222,6 +222,8 @@ data class VideoExportConfig(
     val layers: List<EditLayer> = emptyList(),
     /** Keyframe tracks evaluated per frame against source presentationTimeUs. */
     val keyframes: List<KeyframeTrack> = emptyList(),
+    /** Keyframed per-layer mask snapshots evaluated per frame against source presentationTimeUs. */
+    val maskKeyframes: Map<String, List<MaskStrokeKeyframe>> = emptyMap(),
 ) {
     /** Trim start clamped into the clip range. */
     val effectiveTrimStartMs: Long

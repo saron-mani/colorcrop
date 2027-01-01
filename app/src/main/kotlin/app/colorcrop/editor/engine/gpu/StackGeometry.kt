@@ -140,6 +140,11 @@ object PrefixKeys {
                         "showOverlay" to mask.showOverlay,
                         "offsetX" to mask.offsetX,
                         "offsetY" to mask.offsetY,
+                        "blendT" to mask.blendT,
+                        "secondaryInverted" to mask.secondaryInverted,
+                        "secondaryOffsetX" to mask.secondaryOffsetX,
+                        "secondaryOffsetY" to mask.secondaryOffsetY,
+                        "hasSecondary" to mask.hasSecondaryBlend,
                     )
                 },
                 "enabled" to layer.enabled,

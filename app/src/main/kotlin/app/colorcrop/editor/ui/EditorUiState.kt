@@ -210,6 +210,12 @@ data class EditorUiState(
   /** Contextual keyframe timeline is visible ONLY for Selective and Vignette in video mode. */
   val showKeyframeTimeline: Boolean
     get() = videoSession != null && maskEditor == null && VideoModeSupport.isKeyframeTimelineTool(edit.activeTool?.tool)
+  /** Contextual keyframe timeline inside Layer Mask mode (Video mode ONLY, never Photo mode). */
+  val showMaskKeyframeTimeline: Boolean
+    get() = videoSession != null && maskEditor != null
+  /** True whenever the video keyframe timeline bar should be active/visible. */
+  val showAnyKeyframeTimeline: Boolean
+    get() = showKeyframeTimeline || showMaskKeyframeTimeline
   val activeVideoDurationMs: Long get() = videoSession?.durationMs ?: 0L
   val activeVideoKeyframes: List<KeyframeTrack> get() = videoSession?.keyframes ?: emptyList()
   val isComparingOriginal: Boolean get() = edit.compareOriginal

@@ -1,5 +1,6 @@
 package app.colorcrop.editor.engine.video
 
+import app.colorcrop.editor.engine.model.BrushStroke
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -38,6 +39,15 @@ data class KeyframeTrack(
     }
 }
 
+/** One animated layer-mask snapshot at a video timeline timestamp. */
+data class MaskStrokeKeyframe(
+    val timeMs: Long,
+    val strokes: List<BrushStroke>,
+    val offsetX: Double = 0.0,
+    val offsetY: Double = 0.0,
+    val inverted: Boolean = false,
+)
+
 /** Metadata of the imported video clip. */
 data class VideoMediaInfo(
     val uri: String,
@@ -73,6 +83,8 @@ data class VideoSessionMeta(
     val rotation: Int = 0,
     val selectedFrameMs: Long = 0L,
     val keyframes: List<KeyframeTrack> = emptyList(),
+    /** Per-layer animated mask stroke/offset snapshots keyed by `layerId`. */
+    val maskKeyframes: Map<String, List<MaskStrokeKeyframe>> = emptyMap(),
     val displayName: String = "video.mp4",
 ) {
     /** Width of the upright (display) frame after applying rotation metadata. */

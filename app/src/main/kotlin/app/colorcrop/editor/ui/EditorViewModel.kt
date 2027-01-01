@@ -54,6 +54,8 @@ import app.colorcrop.editor.engine.video.AndroidVideoMediaLoader
 import app.colorcrop.editor.engine.video.Keyframe
 import app.colorcrop.editor.engine.video.KeyframeTrack
 import app.colorcrop.editor.engine.video.KeyframeEvaluator
+import app.colorcrop.editor.engine.video.MaskKeyframeEvaluator
+import app.colorcrop.editor.engine.video.MaskStrokeKeyframe
 import app.colorcrop.editor.engine.video.VideoExportConfig
 import app.colorcrop.editor.engine.video.VideoFrameScrubber
 import app.colorcrop.editor.engine.video.VideoMemoryTrim
@@ -126,6 +128,7 @@ class EditorViewModel(
   private var sourceBitmapIsCachedScrubFrame: Boolean = false
   private var videoScrubActive: Boolean = false
   private var sessionToolUndoKeyframes: List<KeyframeTrack>? = null
+  private var sessionMaskUndoKeyframes: Map<String, List<MaskStrokeKeyframe>>? = null
   private var sessionToolLayerId: String? = null
   private var applyingEvaluatedKeyframes: Boolean = false
 
@@ -722,6 +725,30 @@ class EditorViewModel(
   fun toggleVideoKeyframeAtPlayhead(): Boolean {
     val state = _uiState.value
     val session = state.videoSession ?: return false
+    if (state.showMaskKeyframeTimeline) {
+      val editor = state.maskEditor ?: return false
+      val head = state.videoPlayheadMs.coerceIn(0L, session.durationMs.coerceAtLeast(0L))
+      val nextMap = if (MaskKeyframeEvaluator.hasKeyframeAt(session.maskKeyframes, editor.layerId, head)) {
+        MaskKeyframeEvaluator.removeKeyframeAt(session.maskKeyframes, editor.layerId, head)
+      } else {
+        MaskKeyframeEvaluator.upsertKeyframe(
+          session.maskKeyframes,
+          editor.layerId,
+          MaskStrokeKeyframe(
+            timeMs = head,
+            strokes = editor.draftMask.strokes,
+            offsetX = editor.draftMask.offsetX,
+            offsetY = editor.draftMask.offsetY,
+            inverted = editor.draftMask.inverted,
+          ),
+        )
+      }
+      updateState { s ->
+        val vs = s.videoSession ?: return@updateState s
+        s.copy(videoSession = vs.copy(maskKeyframes = nextMap))
+      }
+      return true
+    }
     if (!state.showKeyframeTimeline) return false
     val layerId = activeVideoKeyframeLayerId(state) ?: return false
     val draft = state.edit.activeTool ?: return false
@@ -768,7 +795,7 @@ class EditorViewModel(
 
   fun toggleVideoPlayback() {
     val state = _uiState.value
-    if (state.videoSession == null || !state.showKeyframeTimeline) return
+    if (state.videoSession == null || !state.showAnyKeyframeTimeline) return
     if (state.videoIsPlaying) {
       pauseVideoPlayback(refineExact = true)
     } else {
@@ -785,21 +812,21 @@ class EditorViewModel(
     if (state.videoIsPlaying) {
       updateState { it.copy(videoIsPlaying = false) }
     }
-    if (refineExact && state.showKeyframeTimeline) {
+    if (refineExact && state.showAnyKeyframeTimeline) {
       requestScrubFrame(state.videoPlayheadMs, exact = true)
     }
   }
 
   /**
    * Seeks the playhead, clamped to the clip range. Evaluates
-   * [KeyframeEvaluator] immediately and fetches the frame via
+   * [KeyframeEvaluator] / [MaskKeyframeEvaluator] immediately and fetches the frame via
    * [VideoFrameScrubber] (`exact = false` while dragging for
    * `OPTION_CLOSEST_SYNC`, `exact = true` on release/keyframe jump).
    */
   fun setVideoPlayhead(ms: Long, exact: Boolean = true) {
     val state = _uiState.value
     val session = state.videoSession ?: return
-    if (!state.showKeyframeTimeline) return
+    if (!state.showAnyKeyframeTimeline) return
     val duration = session.durationMs.coerceAtLeast(0L)
     val clamped = ms.coerceIn(0L, duration)
     if (clamped != state.videoPlayheadMs) {
@@ -811,7 +838,7 @@ class EditorViewModel(
   private fun startSessionVideoPlayback() {
     val state = _uiState.value
     val session = state.videoSession ?: return
-    if (!state.showKeyframeTimeline) return
+    if (!state.showAnyKeyframeTimeline) return
     val duration = session.durationMs.coerceAtLeast(0L)
     if (duration <= 0L) return
     videoPlayJob?.cancel()
@@ -824,13 +851,13 @@ class EditorViewModel(
         while (isActive) {
           delay(PLAY_STEP_MS)
           val cur = _uiState.value
-          if (!cur.videoIsPlaying || !cur.showKeyframeTimeline || cur.videoSession == null) break
+          if (!cur.videoIsPlaying || !cur.showAnyKeyframeTimeline || cur.videoSession == null) break
           val curDur = cur.videoSession.durationMs.coerceAtLeast(0L)
           val nextMs = (cur.videoPlayheadMs + PLAY_STEP_MS).coerceAtMost(curDur)
           applyEvaluatedDraftAt(nextMs)
           val reachedEnd = nextMs >= curDur
           val frame = ensureVideoFrameScrubber(cur.videoSession)?.getFrame(nextMs, exact = reachedEnd)
-          if (!isActive || !_uiState.value.showKeyframeTimeline) break
+          if (!isActive || !_uiState.value.showAnyKeyframeTimeline) break
           if (frame != null) {
             swapScrubSourceBitmap(frame, scrubbing = !reachedEnd)
           }
@@ -850,6 +877,28 @@ class EditorViewModel(
   private fun applyEvaluatedDraftAt(timeMs: Long) {
     val state = _uiState.value
     val session = state.videoSession ?: return
+    val maskEditor = state.maskEditor
+    if (maskEditor != null) {
+      val kfs = session.maskKeyframes[maskEditor.layerId].orEmpty()
+      val evaluated = if (kfs.isNotEmpty()) {
+        MaskKeyframeEvaluator.evaluateMask(maskEditor.draftMask, kfs, timeMs)
+      } else {
+        maskEditor.draftMask
+      }
+      // Render live GPU mask preview immediately without re-queuing offscreen renders on live tools.
+      updateState(render = !LiveToolSupport.isLiveActive(state)) { s ->
+        val cur = s.maskEditor ?: return@updateState s
+        s.copy(
+          videoPlayheadMs = timeMs,
+          maskEditor = if (evaluated != null && evaluated != cur.draftMask) {
+            cur.copy(draftMask = evaluated, activeStroke = null)
+          } else {
+            cur
+          },
+        )
+      }
+      return
+    }
     val draft = state.edit.activeTool ?: return
     val layerId = activeVideoKeyframeLayerId(state)
     val evaluatedDraft = if (layerId != null) {
@@ -884,7 +933,7 @@ class EditorViewModel(
   private fun requestScrubFrame(timeMs: Long, exact: Boolean) {
     val state = _uiState.value
     val session = state.videoSession ?: return
-    if (!state.showKeyframeTimeline) return
+    if (!state.showAnyKeyframeTimeline) return
     if (videoScrubberFactory == null && videoFrameScrubber == null) return
     val channel = videoScrubChannel ?: Channel<ScrubRequest>(Channel.CONFLATED).also { ch ->
       videoScrubChannel = ch
@@ -892,7 +941,7 @@ class EditorViewModel(
         for (req in ch) {
           val cur = _uiState.value
           val vs = cur.videoSession ?: break
-          if (!cur.showKeyframeTimeline) break
+          if (!cur.showAnyKeyframeTimeline) break
           val scrubber = ensureVideoFrameScrubber(vs) ?: continue
           val frame = try {
             scrubber.getFrame(req.timeMs, req.exact)
@@ -901,7 +950,7 @@ class EditorViewModel(
           } catch (_: Throwable) {
             null
           }
-          if (frame != null && _uiState.value.showKeyframeTimeline) {
+          if (frame != null && _uiState.value.showAnyKeyframeTimeline) {
             swapScrubSourceBitmap(frame, scrubbing = !req.exact)
           }
         }
@@ -916,7 +965,7 @@ class EditorViewModel(
     sourceBitmapIsCachedScrubFrame = true
     videoScrubActive = scrubbing
     updateState(render = true, forceRender = true) { s ->
-      if (!s.showKeyframeTimeline) s
+      if (!s.showAnyKeyframeTimeline) s
       else s.copy(scrubFrameVersion = s.scrubFrameVersion + 1)
     }
   }
@@ -936,6 +985,7 @@ class EditorViewModel(
     videoFrameScrubber?.close()
     videoFrameScrubber = null
     sessionToolUndoKeyframes = null
+    sessionMaskUndoKeyframes = null
     sessionToolLayerId = null
     val ref = videoReferenceBitmap
     videoReferenceBitmap = null
@@ -969,6 +1019,18 @@ class EditorViewModel(
 
   fun previousVideoKeyframe(): Boolean {
     val state = _uiState.value
+    if (state.showMaskKeyframeTimeline) {
+      val editor = state.maskEditor ?: return false
+      val session = state.videoSession ?: return false
+      val prev = MaskKeyframeEvaluator.prevKeyframeMs(
+        session.maskKeyframes,
+        editor.layerId,
+        state.videoPlayheadMs,
+      ) ?: return false
+      pauseVideoPlayback(refineExact = false)
+      setVideoPlayhead(prev, exact = true)
+      return true
+    }
     val layerId = activeVideoKeyframeLayerId(state) ?: return false
     val prev = KeyframeEvaluator.prevKeyframeMs(
       state.activeVideoKeyframes,
@@ -982,6 +1044,18 @@ class EditorViewModel(
 
   fun nextVideoKeyframe(): Boolean {
     val state = _uiState.value
+    if (state.showMaskKeyframeTimeline) {
+      val editor = state.maskEditor ?: return false
+      val session = state.videoSession ?: return false
+      val next = MaskKeyframeEvaluator.nextKeyframeMs(
+        session.maskKeyframes,
+        editor.layerId,
+        state.videoPlayheadMs,
+      ) ?: return false
+      pauseVideoPlayback(refineExact = false)
+      setVideoPlayhead(next, exact = true)
+      return true
+    }
     val layerId = activeVideoKeyframeLayerId(state) ?: return false
     val next = KeyframeEvaluator.nextKeyframeMs(
       state.activeVideoKeyframes,
@@ -1013,6 +1087,7 @@ class EditorViewModel(
       fps = session.fps,
       layers = state.edit.layers,
       keyframes = session.keyframes,
+      maskKeyframes = session.maskKeyframes,
     )
     exportJob?.cancel()
     updateState { it.copy(videoExport = VideoExportUiState.Progress("Exporting video…")) }
@@ -1876,7 +1951,12 @@ class EditorViewModel(
     updateState(render = true) { s ->
       val nextSession = s.videoSession?.let { vs ->
         val filtered = vs.keyframes.filterNot { it.layerId == removedId }
-        if (filtered.size == vs.keyframes.size) vs else vs.copy(keyframes = filtered)
+        val filteredMasks = MaskKeyframeEvaluator.removeLayer(vs.maskKeyframes, removedId)
+        if (filtered.size == vs.keyframes.size && filteredMasks === vs.maskKeyframes) {
+          vs
+        } else {
+          vs.copy(keyframes = filtered, maskKeyframes = filteredMasks)
+        }
       }
       s.copy(
         edit = s.edit.deleteLayer(index),
@@ -1896,7 +1976,27 @@ class EditorViewModel(
     if (state.photo == null || index !in state.layers.indices) return false
     val layer = state.layers[index]
     if (!LayerMaskSupport.isMaskableTool(layer.tool)) return false
-    val initialMask = layer.mask?.copy(showOverlay = false) ?: LayerMask(showOverlay = false)
+    val session = state.videoSession
+    val startMs = session?.selectedFrameMs?.coerceIn(0L, session.durationMs.coerceAtLeast(0L)) ?: state.videoPlayheadMs
+    val initialBaseMask = layer.mask?.copy(showOverlay = false) ?: LayerMask(showOverlay = false)
+    val initialMask = if (session != null) {
+      val kfs = session.maskKeyframes[layer.id].orEmpty()
+      if (kfs.isNotEmpty()) {
+        MaskKeyframeEvaluator.evaluateMask(initialBaseMask, kfs, startMs)?.copy(showOverlay = false)
+          ?: initialBaseMask
+      } else {
+        initialBaseMask
+      }
+    } else {
+      initialBaseMask
+    }
+    if (session != null) {
+      releaseVideoScrubberSession(restoreReference = true)
+      videoReferenceBitmap = sourceBitmap
+      sourceBitmapIsCachedScrubFrame = false
+      sessionMaskUndoKeyframes = session.maskKeyframes
+      sessionToolLayerId = layer.id
+    }
     val maskState = LayerMaskEditorState(
       layerIndex = index,
       layerId = layer.id,
@@ -1916,11 +2016,83 @@ class EditorViewModel(
         splitCompareEnabled = false,
         eyedropperActive = false,
         loupePosition = null,
+        videoPlayheadMs = if (session != null) startMs else s.videoPlayheadMs,
+        videoIsPlaying = false,
+        videoAutoKeyframeEnabled = if (session != null) true else s.videoAutoKeyframeEnabled,
         edit = s.edit.setCompareOriginal(false).cancelActiveTool(),
         maskEditor = maskState,
       )
     }
     return true
+  }
+
+  private fun autoRecordMaskKeyframe(s: EditorUiState, layerId: String, mask: LayerMask): VideoSessionMeta? {
+    val vs = s.videoSession ?: return null
+    if (!s.videoAutoKeyframeEnabled) return vs
+    val head = s.videoPlayheadMs.coerceIn(0L, vs.durationMs.coerceAtLeast(0L))
+    val snapshot = MaskStrokeKeyframe(
+      timeMs = head,
+      strokes = mask.strokes,
+      offsetX = mask.offsetX,
+      offsetY = mask.offsetY,
+      inverted = mask.inverted,
+    )
+    return vs.copy(maskKeyframes = MaskKeyframeEvaluator.upsertKeyframe(vs.maskKeyframes, layerId, snapshot))
+  }
+
+  /** Clears secondary cross-blend state before mutating a keyframed mask at the playhead. */
+  private fun flattenedForEdit(mask: LayerMask): LayerMask =
+    if (mask.hasSecondaryBlend) {
+      mask.copy(
+        secondaryStrokes = null,
+        secondaryOffsetX = 0.0,
+        secondaryOffsetY = 0.0,
+        secondaryInverted = false,
+        blendT = 0f,
+      )
+    } else {
+      mask
+    }
+
+  /** Starts a Move-mode offset drag (captures one undo snapshot for the entire drag). */
+  fun beginMaskOffsetDrag() {
+    val editor = _uiState.value.maskEditor ?: return
+    if (editor.mode != MaskBrushMode.MOVE) return
+    val base = flattenedForEdit(editor.draftMask)
+    updateState(render = true) { s ->
+      val cur = s.maskEditor ?: return@updateState s
+      s.copy(maskEditor = cur.pushUndo(base))
+    }
+  }
+
+  /** Translates the active layer mask by normalized ([dx], [dy]) (Move mode, video only). */
+  fun dragMaskOffsetBy(dx: Double, dy: Double) {
+    val editor = _uiState.value.maskEditor ?: return
+    if (editor.mode != MaskBrushMode.MOVE) return
+    updateState(render = true) { s ->
+      val cur = s.maskEditor ?: return@updateState s
+      val base = flattenedForEdit(cur.draftMask)
+      val next = base.copy(
+        offsetX = (base.offsetX + dx).coerceIn(-1.0, 1.0),
+        offsetY = (base.offsetY + dy).coerceIn(-1.0, 1.0),
+      )
+      s.copy(maskEditor = cur.copy(draftMask = next))
+    }
+  }
+
+  /** Finishes a Move-mode offset drag and auto-keyframes at the playhead if Auto is ON. */
+  fun finishMaskOffsetDrag() {
+    val editor = _uiState.value.maskEditor ?: return
+    if (editor.mode != MaskBrushMode.MOVE) return
+    updateState { s ->
+      val cur = s.maskEditor ?: return@updateState s
+      val nextSession = autoRecordMaskKeyframe(s, cur.layerId, cur.draftMask)
+      if (nextSession != null && nextSession !== s.videoSession) {
+        s.copy(videoSession = nextSession)
+      } else {
+        s
+      }
+    }
   }
 
   private fun buildMaskStroke(
@@ -1950,7 +2122,8 @@ class EditorViewModel(
     val stroke = buildMaskStroke(listOf(pt), editor)
     updateState(render = true) { s ->
       val cur = s.maskEditor ?: return@updateState s
-      s.copy(maskEditor = cur.copy(activeStroke = stroke))
+      val base = flattenedForEdit(cur.draftMask)
+      s.copy(maskEditor = cur.copy(draftMask = base, activeStroke = stroke))
     }
   }
 
@@ -1986,14 +2159,16 @@ class EditorViewModel(
     }
   }
 
-  /** Appends [stroke] to the draft mask as a single undoable edit. */
+  /** Appends [stroke] to the draft mask as a single undoable edit (auto-keys in video mode). */
   fun addMaskStroke(stroke: BrushStroke) {
     val state = _uiState.value
     if (state.maskEditor == null) return
     updateState(render = true) { s ->
       val cur = s.maskEditor ?: return@updateState s
-      val nextMask = cur.draftMask.copy(strokes = cur.draftMask.strokes + stroke)
-      s.copy(maskEditor = cur.pushUndo(nextMask))
+      val base = flattenedForEdit(cur.draftMask)
+      val nextMask = base.copy(strokes = base.strokes + stroke)
+      val nextSession = autoRecordMaskKeyframe(s, cur.layerId, nextMask) ?: s.videoSession
+      s.copy(maskEditor = cur.pushUndo(nextMask), videoSession = nextSession)
     }
   }
 
@@ -2005,6 +2180,7 @@ class EditorViewModel(
       val cur = s.maskEditor ?: return@updateState s
       if (cur.undoStack.isEmpty()) return@updateState s
       val prev = cur.undoStack.last()
+      val nextSession = autoRecordMaskKeyframe(s, cur.layerId, prev) ?: s.videoSession
       s.copy(
         maskEditor = cur.copy(
           draftMask = prev,
@@ -2012,6 +2188,7 @@ class EditorViewModel(
           undoStack = cur.undoStack.dropLast(1),
           redoStack = (cur.redoStack.takeLast(CanonicalSpecs.HISTORY_LIMIT - 1) + cur.draftMask),
         ),
+        videoSession = nextSession,
       )
     }
   }
@@ -2024,6 +2201,7 @@ class EditorViewModel(
       val cur = s.maskEditor ?: return@updateState s
       if (cur.redoStack.isEmpty()) return@updateState s
       val next = cur.redoStack.last()
+      val nextSession = autoRecordMaskKeyframe(s, cur.layerId, next) ?: s.videoSession
       s.copy(
         maskEditor = cur.copy(
           draftMask = next,
@@ -2031,6 +2209,7 @@ class EditorViewModel(
           undoStack = (cur.undoStack.takeLast(CanonicalSpecs.HISTORY_LIMIT - 1) + cur.draftMask),
           redoStack = cur.redoStack.dropLast(1),
         ),
+        videoSession = nextSession,
       )
     }
   }
@@ -2047,16 +2226,25 @@ class EditorViewModel(
     if (_uiState.value.maskEditor == null) return
     updateState(render = true) { s ->
       val cur = s.maskEditor ?: return@updateState s
-      val nextMask = cur.draftMask.copy(inverted = !cur.draftMask.inverted)
-      s.copy(maskEditor = cur.pushUndo(nextMask))
+      val base = flattenedForEdit(cur.draftMask)
+      val nextMask = base.copy(inverted = !base.inverted)
+      val nextSession = autoRecordMaskKeyframe(s, cur.layerId, nextMask) ?: s.videoSession
+      s.copy(maskEditor = cur.pushUndo(nextMask), videoSession = nextSession)
     }
   }
 
   fun setMaskBrushMode(mode: MaskBrushMode) {
-    if (_uiState.value.maskEditor == null) return
+    val state = _uiState.value
+    if (state.maskEditor == null) return
+    // Move mode is available in video mode only.
+    val resolved = if (mode == MaskBrushMode.MOVE && !state.showMaskKeyframeTimeline) {
+      MaskBrushMode.BRUSH
+    } else {
+      mode
+    }
     updateState { s ->
       val cur = s.maskEditor ?: return@updateState s
-      s.copy(maskEditor = cur.copy(mode = mode, activeStroke = null))
+      s.copy(maskEditor = cur.copy(mode = resolved, activeStroke = null))
     }
   }
 
@@ -2078,18 +2266,36 @@ class EditorViewModel(
     }
   }
 
-  /** Discards all draft mask edits and re-renders the full committed stack. */
+  /** Discards all draft mask edits (and mask keyframes in video mode) and re-renders. */
   fun cancelLayerMask() {
-    if (_uiState.value.maskEditor == null) return
+    val state = _uiState.value
+    if (state.maskEditor == null) return
+    val wasVideoMask = state.showMaskKeyframeTimeline
+    val undoMaskKeyframes = sessionMaskUndoKeyframes
+    val restoredSource = if (wasVideoMask) releaseVideoScrubberSession(restoreReference = true) else false
+    if (restoredSource) liveMode = false
     updateState(render = true, forceRender = true) { s ->
+      val nextSession = if (wasVideoMask && undoMaskKeyframes != null && s.videoSession != null) {
+        s.videoSession.copy(maskKeyframes = undoMaskKeyframes)
+      } else {
+        s.videoSession
+      }
       s.copy(
         maskEditor = null,
+        scrubFrameVersion = if (restoredSource) s.scrubFrameVersion + 1 else s.scrubFrameVersion,
+        videoIsPlaying = false,
+        videoPlayheadMs = if (wasVideoMask && nextSession != null) {
+          nextSession.selectedFrameMs.coerceIn(0L, nextSession.durationMs.coerceAtLeast(0L))
+        } else {
+          s.videoPlayheadMs
+        },
+        videoSession = nextSession,
         edit = s.edit.setCompareOriginal(false),
       )
     }
   }
 
-  /** Commits the draft mask onto its layer and re-renders downstream layers. */
+  /** Commits the draft mask (and mask keyframes in video mode) and re-renders downstream layers. */
   fun applyLayerMask(): Boolean {
     val state = _uiState.value
     val editor = state.maskEditor ?: return false
@@ -2099,11 +2305,11 @@ class EditorViewModel(
       cancelLayerMask()
       return false
     }
-    val finalMask = if (editor.draftMask.isActive) {
-      editor.draftMask.copy(showOverlay = false)
-    } else {
-      null
-    }
+    val wasVideoMask = state.showMaskKeyframeTimeline
+    val restoredSource = if (wasVideoMask) releaseVideoScrubberSession(restoreReference = true) else false
+    if (restoredSource) liveMode = false
+    val cleanedDraft = flattenedForEdit(editor.draftMask).copy(showOverlay = false)
+    val finalMask = if (cleanedDraft.isActive) cleanedDraft else null
     updateState(render = true, forceRender = true) { s ->
       val target = s.layers.getOrNull(idx)
       val nextEdit = if (target != null && target.mask != finalMask) {
@@ -2116,6 +2322,13 @@ class EditorViewModel(
       }
       s.copy(
         maskEditor = null,
+        scrubFrameVersion = if (restoredSource) s.scrubFrameVersion + 1 else s.scrubFrameVersion,
+        videoIsPlaying = false,
+        videoPlayheadMs = if (wasVideoMask && s.videoSession != null) {
+          s.videoSession.selectedFrameMs.coerceIn(0L, s.videoSession.durationMs.coerceAtLeast(0L))
+        } else {
+          s.videoPlayheadMs
+        },
         edit = nextEdit,
       )
     }

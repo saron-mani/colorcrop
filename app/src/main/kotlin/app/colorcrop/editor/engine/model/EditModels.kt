@@ -85,13 +85,26 @@ data class LayerMask(
     /** Normalized frame offset applied to [strokes] (used for video mask tracking). */
     val offsetX: Double = 0.0,
     val offsetY: Double = 0.0,
+    /** Secondary keyframe mask cross-blended with primary during video playback/export. */
+    val secondaryStrokes: List<BrushStroke>? = null,
+    val secondaryOffsetX: Double = 0.0,
+    val secondaryOffsetY: Double = 0.0,
+    val secondaryInverted: Boolean = false,
+    val blendT: Float = 0f,
 ) {
-    /** True when the mask changes rendered pixels (strokes present or inverted). */
+    /** True when blending between two adjacent stroke keyframes. */
+    val hasSecondaryBlend: Boolean
+        get() = secondaryStrokes != null && blendT > 0.001f
+
+    /** True when the mask changes rendered pixels (strokes present, inverted, or blended). */
     val isActive: Boolean
-        get() = type == "brush" && (strokes.isNotEmpty() || inverted)
+        get() = type == "brush" && (
+            strokes.isNotEmpty() || inverted ||
+                (hasSecondaryBlend && (secondaryStrokes!!.isNotEmpty() || secondaryInverted))
+            )
 
     val hasContent: Boolean
-        get() = type == "brush" && (strokes.isNotEmpty() || inverted || showOverlay)
+        get() = type == "brush" && (isActive || showOverlay)
 }
 
 /** Pure helpers for Layer Mask tool gating, stroke conversion, and offsets. */

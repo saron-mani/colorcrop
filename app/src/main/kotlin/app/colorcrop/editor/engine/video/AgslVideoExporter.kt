@@ -539,10 +539,15 @@ class AgslVideoExporter(private val context: Context) {
 
                             checkAlive()
                             val timeMs = KeyframeEvaluator.frameTimeMs(rawPtsUs, 0L)
-                            val frameLayers = if (config.keyframes.isEmpty()) {
+                            val paramLayers = if (config.keyframes.isEmpty()) {
                                 enabledLayers
                             } else {
                                 KeyframeEvaluator.evaluateLayers(enabledLayers, config.keyframes, timeMs)
+                            }
+                            val frameLayers = if (config.maskKeyframes.isEmpty()) {
+                                paramLayers
+                            } else {
+                                MaskKeyframeEvaluator.evaluateLayers(paramLayers, config.maskKeyframes, timeMs)
                             }
                             val monoPtsUs = if (lastVideoPtsUs == Long.MIN_VALUE || rawPtsUs > lastVideoPtsUs) {
                                 rawPtsUs

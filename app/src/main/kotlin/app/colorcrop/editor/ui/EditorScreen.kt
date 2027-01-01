@@ -257,9 +257,15 @@ fun EditorScreen(
 
       val maskEditor = state.maskEditor
       if (maskEditor != null) {
+        if (state.showMaskKeyframeTimeline) {
+          KeyframeTimelineBar(
+            state = state,
+            viewModel = viewModel,
+          )
+        }
         LayerMaskDock(
           editor = maskEditor,
-          showMoveMode = false,
+          showMoveMode = state.showMaskKeyframeTimeline,
           onStrengthChange = viewModel::setMaskBrushStrength,
           onSizeChange = viewModel::setMaskBrushSize,
           onModeChange = viewModel::setMaskBrushMode,
@@ -974,6 +980,9 @@ private fun ZoomableCanvas(
           onStrokeMove = viewModel::appendMaskStrokePoint,
           onStrokeEnd = viewModel::finishMaskStroke,
           onStrokeCancel = viewModel::cancelActiveMaskStroke,
+          onMaskOffsetStart = viewModel::beginMaskOffsetDrag,
+          onMaskOffsetDelta = viewModel::dragMaskOffsetBy,
+          onMaskOffsetEnd = viewModel::finishMaskOffsetDrag,
           modifier = Modifier.fillMaxSize(),
         )
       } else {

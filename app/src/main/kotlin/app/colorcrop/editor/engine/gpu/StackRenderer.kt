@@ -127,7 +127,8 @@ class StackRenderer(
                     writer.input("uMask", shaderFor(maskBitmap))
                     writer.vec2("uMaskSize", maskW.toFloat(), maskH.toFloat())
                     writer.float("uMaskEnabled", 1f)
-                    writer.float("uMaskInverted", if (mask.inverted) 1f else 0f)
+                    val effectiveInverted = if (mask.hasSecondaryBlend) false else mask.inverted
+                    writer.float("uMaskInverted", if (effectiveInverted) 1f else 0f)
                     writer.float("uMaskShowOverlay", if (mask.showOverlay) 1f else 0f)
                 }
 

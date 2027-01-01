@@ -25,7 +25,10 @@ import kotlin.math.min
 object MaskRaster {
     /**
      * Rasterizes a [LayerMask] with its normalized offset and optional tile
-     * [auxFrame] mapping applied in full-frame UV space.
+     * [auxFrame] mapping applied in full-frame UV space. When
+     * [LayerMask.hasSecondaryBlend] is true, cross-blends primary and secondary
+     * effective alpha (`mix(effA, effB, blendT)`) row-by-row with minimal heap
+     * usage and recycles the temporary secondary bitmap immediately.
      */
     fun renderLayerMaskBitmap(
         width: Int,
@@ -33,7 +36,52 @@ object MaskRaster {
         mask: LayerMask,
         auxFrame: AuxFrame? = null,
     ): Bitmap {
-        val shifted = LayerMaskSupport.offsetStrokes(mask.strokes, mask.offsetX, mask.offsetY)
+        val w = max(1, width)
+        val h = max(1, height)
+        val primary = renderShiftedMask(w, h, mask.strokes, mask.offsetX, mask.offsetY, auxFrame)
+        val secondaryStrokes = mask.secondaryStrokes
+        if (!mask.hasSecondaryBlend || secondaryStrokes == null) {
+            return primary
+        }
+        val secondary = renderShiftedMask(w, h, secondaryStrokes, mask.secondaryOffsetX, mask.secondaryOffsetY, auxFrame)
+        try {
+            val ti = (mask.blendT.coerceIn(0f, 1f) * 255f + 0.5f).toInt().coerceIn(0, 255)
+            val invT = 255 - ti
+            val rowA = IntArray(w)
+            val rowB = IntArray(w)
+            val invA = mask.inverted
+            val invB = mask.secondaryInverted
+            for (y in 0 until h) {
+                primary.getPixels(rowA, 0, w, 0, y, w, 1)
+                secondary.getPixels(rowB, 0, w, 0, y, w, 1)
+                for (x in 0 until w) {
+                    val rawA = rowA[x] ushr 24
+                    val rawB = rowB[x] ushr 24
+                    val effA = if (invA) 255 - rawA else rawA
+                    val effB = if (invB) 255 - rawB else rawB
+                    val mixed = (effA * invT + effB * ti + 127) / 255
+                    rowA[x] = (mixed shl 24) or 0x00FFFFFF
+                }
+                primary.setPixels(rowA, 0, w, 0, y, w, 1)
+            }
+            return primary
+        } catch (t: Throwable) {
+            if (!primary.isRecycled) primary.recycle()
+            throw t
+        } finally {
+            if (!secondary.isRecycled) secondary.recycle()
+        }
+    }
+
+    private fun renderShiftedMask(
+        width: Int,
+        height: Int,
+        strokes: List<BrushStroke>,
+        offsetX: Double,
+        offsetY: Double,
+        auxFrame: AuxFrame?,
+    ): Bitmap {
+        val shifted = LayerMaskSupport.offsetStrokes(strokes, offsetX, offsetY)
         val mapped = if (auxFrame != null) auxFrame.transformStrokes(shifted) else shifted
         return renderBrushMaskBitmap(width, height, mapped)
     }

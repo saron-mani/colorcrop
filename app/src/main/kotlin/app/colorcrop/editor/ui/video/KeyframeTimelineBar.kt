@@ -40,6 +40,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.colorcrop.editor.engine.video.KeyframeEvaluator
+import app.colorcrop.editor.engine.video.MaskKeyframeEvaluator
 import app.colorcrop.editor.engine.video.VideoModeSupport
 import app.colorcrop.editor.ui.EditorUiState
 import app.colorcrop.editor.ui.EditorViewModel
@@ -70,23 +71,48 @@ fun KeyframeTimelineBar(
   val bg = SsTheme.bg
   val surface = SsTheme.surfaceCard
 
-  val activeLayerId = viewModel.activeVideoKeyframeLayerId(state)
-  val hasKeyframeAtHead = remember(tracks, activeLayerId, playhead) {
-    activeLayerId != null && KeyframeEvaluator.hasKeyframeAt(tracks, activeLayerId, playhead)
-  }
-  val prevTarget = remember(tracks, activeLayerId, playhead) {
-    activeLayerId?.let { KeyframeEvaluator.prevKeyframeMs(tracks, playhead, it) }
-  }
-  val nextTarget = remember(tracks, activeLayerId, playhead) {
-    activeLayerId?.let { KeyframeEvaluator.nextKeyframeMs(tracks, playhead, it) }
-  }
-  val markers = remember(tracks, activeLayerId) {
-    val out = LinkedHashSet<Long>()
-    for (track in tracks) {
-      if (activeLayerId != null && track.layerId != activeLayerId) continue
-      for (k in track.keyframes) out.add(k.timeMs)
+  val maskMode = state.showMaskKeyframeTimeline
+  val maskEditor = state.maskEditor
+  val maskKeyframes = state.videoSession.maskKeyframes
+  val activeLayerId = if (maskMode) maskEditor?.layerId else viewModel.activeVideoKeyframeLayerId(state)
+  val hasKeyframeAtHead = remember(maskMode, maskKeyframes, tracks, activeLayerId, playhead) {
+    if (activeLayerId == null) {
+      false
+    } else if (maskMode) {
+      MaskKeyframeEvaluator.hasKeyframeAt(maskKeyframes, activeLayerId, playhead)
+    } else {
+      KeyframeEvaluator.hasKeyframeAt(tracks, activeLayerId, playhead)
     }
-    out.sorted()
+  }
+  val prevTarget = remember(maskMode, maskKeyframes, tracks, activeLayerId, playhead) {
+    if (activeLayerId == null) {
+      null
+    } else if (maskMode) {
+      MaskKeyframeEvaluator.prevKeyframeMs(maskKeyframes, activeLayerId, playhead)
+    } else {
+      KeyframeEvaluator.prevKeyframeMs(tracks, playhead, activeLayerId)
+    }
+  }
+  val nextTarget = remember(maskMode, maskKeyframes, tracks, activeLayerId, playhead) {
+    if (activeLayerId == null) {
+      null
+    } else if (maskMode) {
+      MaskKeyframeEvaluator.nextKeyframeMs(maskKeyframes, activeLayerId, playhead)
+    } else {
+      KeyframeEvaluator.nextKeyframeMs(tracks, playhead, activeLayerId)
+    }
+  }
+  val markers = remember(maskMode, maskKeyframes, tracks, activeLayerId) {
+    if (maskMode && activeLayerId != null) {
+      MaskKeyframeEvaluator.timestampsForLayer(maskKeyframes, activeLayerId)
+    } else {
+      val out = LinkedHashSet<Long>()
+      for (track in tracks) {
+        if (activeLayerId != null && track.layerId != activeLayerId) continue
+        for (k in track.keyframes) out.add(k.timeMs)
+      }
+      out.sorted()
+    }
   }
   val diamondPath = remember { Path() }
 
