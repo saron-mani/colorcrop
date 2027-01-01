@@ -10,7 +10,7 @@ class ToolIconsTest {
   @Test
   fun mapsEveryCatalogToolToAnIcon() {
     val catalog = TestFixtures.catalog()
-    assertEquals(33, catalog.tools.size)
+    assertEquals(34, catalog.tools.size)
     assertEquals(catalog.ids.toSet(), ToolIcons.mappedToolIds)
     catalog.tools.forEach { spec ->
       assertNotNull("missing icon for ${spec.id}", ToolIcons.forTool(spec.id))

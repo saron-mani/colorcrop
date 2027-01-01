@@ -8,7 +8,10 @@ import android.graphics.Shader
 import android.net.Uri
 import android.util.Base64
 import app.colorcrop.editor.engine.gpu.AuxTexture
+import app.colorcrop.editor.engine.gpu.Lut3dTexture
 import app.colorcrop.editor.engine.gpu.StackRenderer
+import app.colorcrop.editor.engine.lut.BuiltInLuts
+import app.colorcrop.editor.engine.lut.LutLibrary
 import app.colorcrop.editor.engine.model.JsonMap
 import app.colorcrop.editor.engine.model.str
 import java.io.InputStream
@@ -25,6 +28,7 @@ class ExportAuxProvider(context: Context) : StackRenderer.AuxProvider {
 
     private val appContext = context.applicationContext
     private val cache = LinkedHashMap<String, Cached>()
+    private val lutLibrary = LutLibrary.get(appContext)
 
     private class Cached(
         val bitmap: Bitmap,
@@ -41,6 +45,11 @@ class ExportAuxProvider(context: Context) : StackRenderer.AuxProvider {
         val texture = AuxTexture(shader, bitmap.width, bitmap.height)
         cache[url] = Cached(bitmap, shader, texture)
         return texture
+    }
+
+    override fun lut3d(params: JsonMap): Lut3dTexture? {
+        val lutId = params.str("lutId", BuiltInLuts.NONE_ID).trim().ifEmpty { BuiltInLuts.NONE_ID }
+        return lutLibrary.textureFor(lutId)
     }
 
     private fun decodeSecondImage(url: String): Bitmap? {

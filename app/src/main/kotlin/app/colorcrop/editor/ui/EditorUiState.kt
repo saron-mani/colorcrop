@@ -4,6 +4,8 @@ import app.colorcrop.editor.engine.export.ExportFormat
 import app.colorcrop.editor.engine.gpu.PreviewFrame
 import app.colorcrop.editor.engine.io.DecodedImage
 import app.colorcrop.editor.engine.io.ImageSource
+import app.colorcrop.editor.engine.lut.BuiltInLuts
+import app.colorcrop.editor.engine.lut.LutPreset
 import app.colorcrop.editor.engine.model.ActiveToolDraft
 import app.colorcrop.editor.engine.model.BrushStroke
 import app.colorcrop.editor.engine.model.CanonicalSpecs
@@ -202,6 +204,12 @@ data class EditorUiState(
   val activeLookLayerIds: Set<String> = emptySet(),
   /** Active Layer Mask brush editor session, or null outside mask mode. */
   val maskEditor: LayerMaskEditorState? = null,
+  /** Available LUT presets (`None`, 8 built-in looks, and user-imported `.cube` LUTs). */
+  val lutPresets: List<LutPreset> = BuiltInLuts.PRESETS,
+  /** Error message shown when `.cube` LUT import fails validation. */
+  val lutError: String? = null,
+  /** Monotonic bump on LUT library delete/import so live caches refresh cleanly. */
+  val lutLibraryVersion: Long = 0L,
 ) {
   val hasPhoto: Boolean get() = photo != null
   val hasVideo: Boolean get() = videoSession != null

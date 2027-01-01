@@ -662,6 +662,83 @@ object ToolShadersBatchC {
     }
 
     // ========================================================================
+    // 3D LUT (.cube) — exact 8-corner trilinear lookup over 2D tiled slices
+    // ========================================================================
+
+    object Lut {
+        const val SHADER_KEY = "tool:lut"
+
+        const val EXTRA_UNIFORMS = """
+        uniform shader uLut3dTex;
+        uniform float uHasLut3d;
+        uniform float uLutSize;
+        uniform float uLutCols;
+        uniform float uLutIntensity;
+        uniform vec3 uDomainMin;
+        uniform vec3 uDomainMax;
+        """
+
+        const val EXTRA_FUNCTIONS = """
+        float3 sampleLutSlice(float rIdx, float gIdx, float bSlice, float n, float cols) {
+            float col = bSlice - cols * floor(bSlice / cols);
+            float row = floor(bSlice / cols);
+            float px = col * n + clamp(rIdx, 0.0, n - 1.0) + 0.5;
+            float py = row * n + clamp(gIdx, 0.0, n - 1.0) + 0.5;
+            return float3(uLut3dTex.eval(float2(px, py)).rgb);
+        }
+
+        float3 evalLut3dTrilinear(float3 srcRgb, float n, float cols, float3 domMin, float3 domMax) {
+            float3 span = max(domMax - domMin, float3(1e-5));
+            float3 t = clamp((srcRgb - domMin) / span, 0.0, 1.0) * (n - 1.0);
+            float3 i0 = floor(t);
+            float3 i1 = min(i0 + 1.0, float3(n - 1.0));
+            float3 f = t - i0;
+
+            float3 c000 = sampleLutSlice(i0.r, i0.g, i0.b, n, cols);
+            float3 c100 = sampleLutSlice(i1.r, i0.g, i0.b, n, cols);
+            float3 c010 = sampleLutSlice(i0.r, i1.g, i0.b, n, cols);
+            float3 c110 = sampleLutSlice(i1.r, i1.g, i0.b, n, cols);
+            float3 c001 = sampleLutSlice(i0.r, i0.g, i1.b, n, cols);
+            float3 c101 = sampleLutSlice(i1.r, i0.g, i1.b, n, cols);
+            float3 c011 = sampleLutSlice(i0.r, i1.g, i1.b, n, cols);
+            float3 c111 = sampleLutSlice(i1.r, i1.g, i1.b, n, cols);
+
+            float3 c00 = mix(c000, c100, f.r);
+            float3 c10 = mix(c010, c110, f.r);
+            float3 c01 = mix(c001, c101, f.r);
+            float3 c11 = mix(c011, c111, f.r);
+            float3 c0 = mix(c00, c10, f.g);
+            float3 c1 = mix(c01, c11, f.g);
+            return mix(c0, c1, f.b);
+        }
+        """
+
+        const val BODY = """
+        float4 edited = base;
+        if (uHasLut3d > 0.5 && uLutIntensity > 0.0001) {
+            float3 mapped = evalLut3dTrilinear(
+                clamp(base.rgb, 0.0, 1.0),
+                max(uLutSize, 2.0),
+                max(uLutCols, 1.0),
+                uDomainMin,
+                uDomainMax
+            );
+            edited = float4(mix(base.rgb, clamp(mapped, 0.0, 1.0), clamp(uLutIntensity, 0.0, 1.0)), base.a);
+        }
+        """
+
+        fun bindUniforms(writer: UniformSink, params: JsonMap) {
+            val intensity = (params.num("intensity", 100.0) / 100.0).coerceIn(0.0, 1.0).toFloat()
+            writer.float("uHasLut3d", 0f)
+            writer.float("uLutSize", 17f)
+            writer.float("uLutCols", 5f)
+            writer.float("uLutIntensity", intensity)
+            writer.vec3("uDomainMin", 0f, 0f, 0f)
+            writer.vec3("uDomainMax", 1f, 1f, 1f)
+        }
+    }
+
+    // ========================================================================
     // Registry
     // ========================================================================
 
@@ -675,6 +752,7 @@ object ToolShadersBatchC {
         ToolShaders.ToolShaderSpec("headPose", HeadPose.SHADER_KEY, HeadPose.EXTRA_UNIFORMS, HeadPose.EXTRA_FUNCTIONS, HeadPose.BODY) { w, p, c, _ -> HeadPose.bindUniforms(w, p, c) },
         ToolShaders.ToolShaderSpec("text", Text.SHADER_KEY, Text.EXTRA_UNIFORMS, Text.EXTRA_FUNCTIONS, Text.BODY) { w, p, c, _ -> Text.bindUniforms(w, p, c) },
         ToolShaders.ToolShaderSpec("doubleExposure", DoubleExposure.SHADER_KEY, DoubleExposure.EXTRA_UNIFORMS, DoubleExposure.EXTRA_FUNCTIONS, DoubleExposure.BODY) { w, p, c, _ -> DoubleExposure.bindUniforms(w, p, c) },
+        ToolShaders.ToolShaderSpec("lut", Lut.SHADER_KEY, Lut.EXTRA_UNIFORMS, Lut.EXTRA_FUNCTIONS, Lut.BODY) { w, p, _, _ -> Lut.bindUniforms(w, p) },
     )
 
     val BATCH_C_BY_ID: Map<String, ToolShaders.ToolShaderSpec> = BATCH_C_SPECS.associateBy { it.toolId }

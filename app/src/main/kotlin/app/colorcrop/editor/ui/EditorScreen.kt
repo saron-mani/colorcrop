@@ -171,6 +171,7 @@ fun EditorScreen(
   catalog: ToolCatalog,
   onOpenPhoto: () -> Unit,
   onPickSecondImage: (() -> Unit)? = null,
+  onImportLut: (() -> Unit)? = null,
   onOpenSample: (SamplePhoto) -> Unit,
   viewModel: EditorViewModel,
   themeMode: ThemeMode = ThemeMode.SYSTEM,
@@ -229,7 +230,7 @@ fun EditorScreen(
           )
         }
 
-        val error = state.photoError ?: state.previewError
+        val error = state.lutError ?: state.photoError ?: state.previewError
         if (error != null) {
           ErrorHud(
             message = error,
@@ -298,6 +299,7 @@ fun EditorScreen(
             state = state,
             viewModel = viewModel,
             onPickSecondImage = onPickSecondImage,
+            onImportLut = onImportLut,
             compact = compact,
           )
         }
@@ -537,7 +539,14 @@ private fun ZoomableCanvas(
 
   // Live zero-copy RenderEffect host (Step 2): cached RuntimeShader per tool
   // id; uniform-only param updates while a live tool draft is active.
-  val liveHost = remember { LiveRenderEffect() }
+  val liveHost = remember(viewModel) {
+    LiveRenderEffect().apply {
+      setAuxProvider(viewModel.previewAuxProvider, owns = false)
+    }
+  }
+  LaunchedEffect(state.lutLibraryVersion) {
+    if (state.lutLibraryVersion > 0L) liveHost.invalidateLutCache()
+  }
   // Release cached shaders/aux textures when the stage leaves composition (photo
   // switch via key(sourceVersion) or editor teardown).
   DisposableEffect(liveHost) {

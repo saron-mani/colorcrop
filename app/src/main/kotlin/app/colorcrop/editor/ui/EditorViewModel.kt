@@ -16,6 +16,11 @@ import app.colorcrop.editor.engine.gpu.PreviewRequest
 import app.colorcrop.editor.engine.gpu.StackGeometry
 import app.colorcrop.editor.engine.io.ImageSource
 import app.colorcrop.editor.engine.io.SamplePhoto
+import app.colorcrop.editor.engine.lut.BuiltInLuts
+import app.colorcrop.editor.engine.lut.CubeLutException
+import app.colorcrop.editor.engine.lut.LutCatalogStore
+import app.colorcrop.editor.engine.lut.LutLibrary
+import app.colorcrop.editor.engine.gpu.StackRenderer
 import app.colorcrop.editor.engine.math.CropMath
 import app.colorcrop.editor.engine.math.CropRect
 import app.colorcrop.editor.engine.math.Homography
@@ -116,6 +121,9 @@ class EditorViewModel(
   private val videoShareStarter: ((Uri, String) -> Unit)? = null,
   private val videoScrubberFactory: ((VideoMediaInfo) -> VideoFrameScrubber)? = null,
   private val appContext: Context? = null,
+  internal val previewAuxProvider: StackRenderer.AuxProvider = StackRenderer.DefaultAuxProvider(),
+  private val lutLibrary: LutLibrary? = null,
+  private val lutStore: LutCatalogStore? = null,
 ) : ViewModel() {
 
   // -- R2: Contextual keyframe timeline state (Selective / Vignette) --
@@ -135,7 +143,12 @@ class EditorViewModel(
   private val ownsRenderDispatcher = renderDispatcher is ExecutorCoroutineDispatcher
   private val toolNames: Map<String, String> = catalog.tools.associate { it.id to it.name }
 
-  private val _uiState = MutableStateFlow(EditorUiState(toolNames = toolNames))
+  private val _uiState = MutableStateFlow(
+    EditorUiState(
+      toolNames = toolNames,
+      lutPresets = lutLibrary?.listAllPresets() ?: lutStore?.listAllPresets() ?: BuiltInLuts.PRESETS,
+    ),
+  )
   val uiState: StateFlow<EditorUiState> = _uiState.asStateFlow()
 
   // ------------------------------------------------------------------
@@ -436,8 +449,85 @@ class EditorViewModel(
 
   fun dismissError() {
     updateState {
-      it.copy(photoError = null, previewError = null, videoError = null)
+      it.copy(photoError = null, previewError = null, videoError = null, lutError = null)
     }
+  }
+
+  /** Selects a built-in or user-imported 3D `.cube` LUT on the active `lut` draft. */
+  fun setLutPreset(lutId: String) {
+    val draft = _uiState.value.edit.activeTool ?: return
+    if (draft.tool != "lut") return
+    val normalized = lutId.trim().ifEmpty { BuiltInLuts.NONE_ID }
+    updateDraftParams(linkedMapOf("lutId" to normalized))
+  }
+
+  /** Imports a `.cube` 3D LUT from a Storage Access Framework URI on IO dispatcher. */
+  fun importLutUri(uri: Uri) {
+    val lib = lutLibrary
+    if (lib == null) {
+      updateState { it.copy(lutError = "LUT import is unavailable") }
+      return
+    }
+    viewModelScope.launch {
+      try {
+        val preset = withContext(ioDispatcher) { lib.importFromUri(uri) }
+        val allPresets = withContext(ioDispatcher) { lib.listAllPresets() }
+        updateState(render = true) { s ->
+          val activeDraft = s.edit.activeTool
+          val nextEdit = if (activeDraft?.tool == "lut") {
+            s.edit.updateDraftParams(linkedMapOf("lutId" to preset.id))
+          } else {
+            s.edit
+          }
+          s.copy(
+            lutPresets = allPresets,
+            lutError = null,
+            lutLibraryVersion = s.lutLibraryVersion + 1,
+            edit = nextEdit,
+          )
+        }
+        showHud("Imported ${preset.name}")
+      } catch (c: CancellationException) {
+        throw c
+      } catch (e: CubeLutException) {
+        updateState { it.copy(lutError = e.message ?: "Invalid .cube LUT file") }
+      } catch (t: Throwable) {
+        updateState { it.copy(lutError = t.message ?: "Could not import LUT file") }
+      }
+    }
+  }
+
+  /** Deletes a user-imported custom LUT; falls back to `None` if active on the draft. */
+  fun deleteCustomLut(id: String): Boolean {
+    if (!id.startsWith("custom_")) return false
+    val lib = lutLibrary
+    val store = lutStore
+    val deleted = when {
+      lib != null -> lib.deleteCustomLut(id)
+      store != null -> store.deleteCustomLut(id)
+      else -> false
+    }
+    if (!deleted) return false
+    val allPresets = lib?.listAllPresets() ?: store?.listAllPresets() ?: BuiltInLuts.PRESETS
+    updateState(render = true) { s ->
+      val activeDraft = s.edit.activeTool
+      val nextEdit = if (activeDraft?.tool == "lut" && activeDraft.params.str("lutId") == id) {
+        s.edit.updateDraftParams(linkedMapOf("lutId" to BuiltInLuts.NONE_ID))
+      } else {
+        s.edit
+      }
+      s.copy(
+        lutPresets = allPresets,
+        lutLibraryVersion = s.lutLibraryVersion + 1,
+        edit = nextEdit,
+      )
+    }
+    showHud("Deleted custom LUT")
+    return true
+  }
+
+  fun dismissLutError() {
+    updateState { it.copy(lutError = null) }
   }
 
   /** Shows a photo-level error banner (for example a failed share import). */
@@ -3444,8 +3534,9 @@ class EditorViewModel(
    */
   fun onTrimMemory(level: Int) {
     if (!VideoMemoryTrim.shouldTrimCaches(level)) return
-    // Evict cached scrub frames safely (does not recycle bitmaps Compose may draw).
+    // Evict cached scrub frames and 3D LUT textures safely (no recycled bitmaps Compose may draw).
     videoFrameScrubber?.evictAll()
+    lutLibrary?.trimCache()
     val ctx = appContext ?: return
     val exportBusy = _uiState.value.videoExport is VideoExportUiState.Progress
     viewModelScope.launch(ioDispatcher) {
@@ -3469,6 +3560,7 @@ class EditorViewModel(
     exportJob?.cancel()
     runCatching { videoExporter?.cancel() }
     releaseVideoScrubberSession(restoreReference = false)
+    lutLibrary?.trimCache()
     hudJob?.cancel()
     renderChannel.close()
     // The render loop's finally block closes the preview engine, recycles the
@@ -3487,10 +3579,12 @@ class EditorViewModel(
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
       val application = appContext.applicationContext
       val catalog = loadCatalog(application)
+      val sharedAuxProvider = ExportAuxProvider(application)
+      val lutLib = LutLibrary.get(application)
       val vm = EditorViewModel(
         photoLoader = AndroidPhotoLoader(application),
         catalog = catalog,
-        previewEngine = HardwarePreviewEngine(provider = ExportAuxProvider(application)),
+        previewEngine = HardwarePreviewEngine(provider = sharedAuxProvider),
         exportRunner = AndroidExportRunner(application),
         videoMediaLoader = AndroidVideoMediaLoader(application),
         videoExporter = AgslVideoExporter(application),
@@ -3501,6 +3595,8 @@ class EditorViewModel(
           AndroidVideoFrameScrubber(application, info)
         },
         appContext = application,
+        previewAuxProvider = sharedAuxProvider,
+        lutLibrary = lutLib,
       )
       return vm as T
     }

@@ -13,11 +13,21 @@ data class AuxTexture(
     val aspect: Float get() = width.toFloat() / max(1, height).toFloat()
 }
 
+/** Packed 2D tiled 3D LUT texture plus its lattice layout and input domain. */
+data class Lut3dTexture(
+    val texture: AuxTexture,
+    val size: Int,
+    val cols: Int,
+    val domainMin: FloatArray = floatArrayOf(0f, 0f, 0f),
+    val domainMax: FloatArray = floatArrayOf(1f, 1f, 1f),
+)
+
 /**
  * Auxiliary bitmap inputs for a layer pass. The renderer builds these on
  * device: brush strokes via `MaskRaster`, healing via `HealingPatch`, the
  * portrait mask via `PortraitMask`, text via `TextOverlayRaster`, the second
- * exposure image from the picker and the curves LUT via [CurvesLut].
+ * exposure image from the picker, the curves LUT via [CurvesLut], and 3D `.cube`
+ * LUTs via `LutLibrary`.
  */
 data class ToolAuxInputs(
     val brushMask: AuxTexture? = null,
@@ -27,12 +37,13 @@ data class ToolAuxInputs(
     val secondImage: AuxTexture? = null,
     val secondMask: AuxTexture? = null,
     val lut: AuxTexture? = null,
+    val lut3d: Lut3dTexture? = null,
     val blurNear: AuxTexture? = null,
     val blurFar: AuxTexture? = null,
 )
 
 /**
- * The single 33-tool AGSL registry: Batch A (11) + Batch B (13) + Batch C (9).
+ * The single 34-tool AGSL registry: Batch A (11) + Batch B (13) + Batch C (10).
  *
  * `bind` writes the tool's scalar/vector uniforms and then binds the auxiliary
  * bitmap inputs for the tools that need them. Presence flags are always driven
@@ -47,7 +58,7 @@ object ToolShaderRegistry {
         "retrolux", "drama", "noir", "grunge", "dehaze", "tonalContrast", "hdrScape",
         "bloom", "halation", "glamourGlow", "vintage", "lensBlur", "selective",
         "crop", "perspective", "expand", "brush", "healing", "portrait",
-        "headPose", "text", "doubleExposure",
+        "headPose", "text", "doubleExposure", "lut",
     )
 
     val ALL_SPECS: List<ToolShaders.ToolShaderSpec> =
@@ -125,6 +136,18 @@ object ToolShaderRegistry {
                 val lut = aux?.lut
                 writer.float("uHasLut", if (lut != null) 1f else 0f)
                 if (lut != null) writer.input("uLutTex", lut.shader)
+            }
+
+            "lut" -> {
+                val lut3d = aux?.lut3d
+                writer.float("uHasLut3d", if (lut3d != null) 1f else 0f)
+                if (lut3d != null) {
+                    writer.input("uLut3dTex", lut3d.texture.shader)
+                    writer.float("uLutSize", lut3d.size.toFloat())
+                    writer.float("uLutCols", lut3d.cols.toFloat())
+                    writer.vec3("uDomainMin", lut3d.domainMin[0], lut3d.domainMin[1], lut3d.domainMin[2])
+                    writer.vec3("uDomainMax", lut3d.domainMax[0], lut3d.domainMax[1], lut3d.domainMax[2])
+                }
             }
 
             "lensBlur" -> {

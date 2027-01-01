@@ -91,6 +91,11 @@ class MainActivity : ComponentActivity() {
         ) { uri ->
           if (uri != null) viewModel.setSecondImageRef(uri.toString())
         }
+        val lutPicker = rememberLauncherForActivityResult(
+          contract = ActivityResultContracts.OpenDocument(),
+        ) { uri ->
+          if (uri != null) viewModel.importLutUri(uri)
+        }
         // Copy a shared image into app cache, then open it straight in the editor.
         // Shared videos open directly (no cache copy).
         val pendingShare by incomingShareUri
@@ -132,6 +137,9 @@ class MainActivity : ComponentActivity() {
               secondImagePicker.launch(
                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
               )
+            },
+            onImportLut = {
+              lutPicker.launch(arrayOf("*/*"))
             },
             onOpenSample = viewModel::loadSample,
             viewModel = viewModel,

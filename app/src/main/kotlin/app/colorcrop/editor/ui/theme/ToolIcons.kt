@@ -17,6 +17,7 @@ import androidx.compose.material.icons.outlined.Crop
 import androidx.compose.material.icons.outlined.CropFree
 import androidx.compose.material.icons.outlined.Face
 import androidx.compose.material.icons.outlined.FilterNone
+import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Healing
 import androidx.compose.material.icons.outlined.Landscape
 import androidx.compose.material.icons.outlined.Movie
@@ -83,6 +84,7 @@ object ToolIcons {
     "drama" to Icons.Outlined.Bolt, // Lucide Zap
     "noir" to Icons.Outlined.Contrast, // Lucide MoonStar
     "grunge" to Icons.Outlined.AutoAwesome, // Lucide Hammer
+    "lut" to Icons.Outlined.GridView,
   )
 
   /** Fallback keeps unknown/new tool ids renderable instead of crashing. */

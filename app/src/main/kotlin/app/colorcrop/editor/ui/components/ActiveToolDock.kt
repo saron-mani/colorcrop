@@ -75,6 +75,8 @@ import app.colorcrop.editor.engine.model.CanonicalSpecs
 import app.colorcrop.editor.engine.model.CurvePresets
 import app.colorcrop.editor.engine.model.JsonMap
 import app.colorcrop.editor.engine.model.AutoEnhance
+import app.colorcrop.editor.engine.lut.BuiltInLuts
+import app.colorcrop.editor.engine.lut.LutPreset
 import app.colorcrop.editor.engine.model.bool
 import app.colorcrop.editor.engine.model.intOr
 import app.colorcrop.editor.engine.model.num
@@ -456,6 +458,7 @@ private fun OptionStrips(
   state: EditorUiState,
   viewModel: EditorViewModel,
   onPickSecondImage: (() -> Unit)?,
+  onImportLut: (() -> Unit)?,
 ) {
   val activeTool = state.activeTool ?: return
   val toolId = activeTool.tool
@@ -550,6 +553,7 @@ private fun OptionStrips(
     "healing" -> HealingStrips(state, viewModel, params)
     "text" -> TextStrips(state, viewModel, params)
     "doubleExposure" -> DoubleExposureStrips(state, viewModel, params, onPickSecondImage)
+    "lut" -> LutPresetStrips(state, viewModel, params, onImportLut)
     else -> Unit
   }
 }
@@ -1204,10 +1208,110 @@ private fun DoubleExposureStrips(
 // ===========================================================================
 
 @Composable
+private fun LutPresetStrips(
+  state: EditorUiState,
+  viewModel: EditorViewModel,
+  params: JsonMap,
+  onImportLut: (() -> Unit)?,
+) {
+  val selectedId = params.str("lutId", BuiltInLuts.NONE_ID).ifBlank { BuiltInLuts.NONE_ID }
+  val presets = state.lutPresets
+  val custom = presets.filter { it.isCustom }
+  val builtIn = presets.filterNot { it.isCustom }
+  val ordered: List<LutPreset> = custom + builtIn
+
+  Row(
+    modifier = Modifier
+      .fillMaxWidth()
+      .horizontalScroll(rememberScrollState())
+      .padding(horizontal = SsDimens.Space10, vertical = SsDimens.Space6),
+    horizontalArrangement = Arrangement.spacedBy(SsDimens.Space6),
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    Row(
+      modifier = Modifier
+        .heightIn(min = 38.dp)
+        .clip(RoundedCornerShape(SsDimens.RadiusPill))
+        .background(SsTheme.accentDim)
+        .border(1.dp, SsTheme.accent, RoundedCornerShape(SsDimens.RadiusPill))
+        .clickable(enabled = onImportLut != null, role = Role.Button) {
+          onImportLut?.invoke()
+        }
+        .padding(horizontal = SsDimens.Space12, vertical = SsDimens.Space6),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+      Icon(
+        imageVector = Icons.Outlined.Add,
+        contentDescription = "Import .cube LUT",
+        tint = SsTheme.accent,
+        modifier = Modifier.size(16.dp),
+      )
+      Text(
+        text = "Import",
+        style = SsType.BodyStrong,
+        color = SsTheme.accent,
+        maxLines = 1,
+        softWrap = false,
+      )
+    }
+
+    ordered.forEach { preset ->
+      val isSelected = preset.id == selectedId
+      Row(
+        modifier = Modifier
+          .heightIn(min = 38.dp)
+          .clip(RoundedCornerShape(SsDimens.RadiusPill))
+          .background(if (isSelected) SsTheme.accent else SsTheme.surfaceChip)
+          .border(
+            1.dp,
+            if (isSelected) SsTheme.accent else SsTheme.borderSoft,
+            RoundedCornerShape(SsDimens.RadiusPill),
+          )
+          .clickable(role = Role.Button) { viewModel.setLutPreset(preset.id) }
+          .padding(
+            start = SsDimens.Space12,
+            end = if (preset.isCustom) SsDimens.Space6 else SsDimens.Space12,
+            top = SsDimens.Space6,
+            bottom = SsDimens.Space6,
+          ),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+      ) {
+        Text(
+          text = preset.name,
+          style = SsType.BodyStrong,
+          color = if (isSelected) SsTheme.accentContent else SsTheme.textLabel,
+          maxLines = 1,
+          softWrap = false,
+        )
+        if (preset.isCustom) {
+          Box(
+            modifier = Modifier
+              .size(22.dp)
+              .clip(CircleShape)
+              .clickable(role = Role.Button) { viewModel.deleteCustomLut(preset.id) },
+            contentAlignment = Alignment.Center,
+          ) {
+            Icon(
+              imageVector = Icons.Outlined.Close,
+              contentDescription = "Delete ${preset.name}",
+              tint = if (isSelected) SsTheme.accentContent else SsTheme.textMuted,
+              modifier = Modifier.size(14.dp),
+            )
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
 fun ActiveToolDock(
   state: EditorUiState,
   viewModel: EditorViewModel,
   onPickSecondImage: (() -> Unit)? = null,
+  onImportLut: (() -> Unit)? = null,
   compact: Boolean = false,
 ) {
   val activeTool = state.activeTool ?: return
@@ -1236,10 +1340,20 @@ fun ActiveToolDock(
           .heightIn(max = 92.dp)
           .verticalScroll(rememberScrollState()),
       ) {
-        OptionStrips(state = state, viewModel = viewModel, onPickSecondImage = onPickSecondImage)
+        OptionStrips(
+          state = state,
+          viewModel = viewModel,
+          onPickSecondImage = onPickSecondImage,
+          onImportLut = onImportLut,
+        )
       }
     } else {
-      OptionStrips(state = state, viewModel = viewModel, onPickSecondImage = onPickSecondImage)
+      OptionStrips(
+        state = state,
+        viewModel = viewModel,
+        onPickSecondImage = onPickSecondImage,
+        onImportLut = onImportLut,
+      )
     }
 
     // Action bar — 56 dp, cancel #9E9E9E left, tool controls center, apply amber right.

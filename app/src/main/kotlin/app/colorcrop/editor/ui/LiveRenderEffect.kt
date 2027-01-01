@@ -20,6 +20,7 @@ import app.colorcrop.editor.engine.model.BrushStroke
 import app.colorcrop.editor.engine.model.EditLayer
 import app.colorcrop.editor.engine.model.FacePose
 import app.colorcrop.editor.engine.model.mapList
+import app.colorcrop.editor.engine.model.str
 import app.colorcrop.editor.engine.raster.MaskRaster
 import app.colorcrop.editor.engine.raster.PortraitMask
 import kotlin.math.max
@@ -68,6 +69,7 @@ class LiveRenderEffect {
     @Volatile
     private var blurPyramid: BlurPyramid.Result? = null
     private var auxProvider: StackRenderer.AuxProvider = StackRenderer.DefaultAuxProvider()
+    private var ownsAuxProvider: Boolean = true
     private var fallbackShader: BitmapShader? = null
 
     /** Base (prefix) bitmap; required for tools whose aux needs input pixels (portrait, lensBlur). */
@@ -93,8 +95,18 @@ class LiveRenderEffect {
     fun hasBlurPyramidFor(base: Bitmap?): Boolean =
         base != null && blurPyramidBase === base && blurPyramid != null
 
-    fun setAuxProvider(provider: StackRenderer.AuxProvider) {
+    fun setAuxProvider(provider: StackRenderer.AuxProvider, owns: Boolean = true) {
+        if (auxProvider === provider) return
+        if (ownsAuxProvider) {
+            runCatching { auxProvider.close() }
+        }
         auxProvider = provider
+        ownsAuxProvider = owns
+        auxCache.remove("lut")
+    }
+
+    fun invalidateLutCache() {
+        auxCache.remove("lut")
     }
 
     /**
@@ -137,12 +149,15 @@ class LiveRenderEffect {
         baseBitmap = null
         blurPyramidBase = null
         blurPyramid = null
-        try {
-            auxProvider.close()
-        } catch (_: Throwable) {
-            // Best-effort provider cleanup.
+        if (ownsAuxProvider) {
+            try {
+                auxProvider.close()
+            } catch (_: Throwable) {
+                // Best-effort provider cleanup.
+            }
         }
         auxProvider = StackRenderer.DefaultAuxProvider()
+        ownsAuxProvider = true
     }
 
     /**
@@ -263,6 +278,10 @@ class LiveRenderEffect {
         val specific = when (layer.tool) {
             "portrait" -> "base=${System.identityHashCode(baseBitmap)}|face=${layer.params["facePose"]}"
             "curves" -> CurvesLut.key(layer.params)
+            "lut" -> {
+                // Key solely by lutId (+ provider identity) so intensity drags never re-upload the LUT texture.
+                return "lut|${System.identityHashCode(auxProvider)}|${layer.params.str("lutId", "none")}"
+            }
             "brush" -> "strokes=${layer.params["strokes"]}"
             "doubleExposure" -> "second=${layer.params["secondImageDataUrl"]}|mask=${layer.params["maskStrokes"]}"
             else -> layer.params.toString()
@@ -288,6 +307,8 @@ class LiveRenderEffect {
                 val lut = curvesCache.textureFor(layer.params)
                 ToolAuxInputs(lut = lut)
             }
+
+            "lut" -> ToolAuxInputs(lut3d = auxProvider.lut3d(layer.params))
 
             "portrait" -> {
                 val input = baseBitmap

@@ -2091,6 +2091,41 @@
           "role": "main"
         }
       ]
+    },
+    {
+      "id": "lut",
+      "name": "LUT",
+      "tab": "style",
+      "category": "STYLE",
+      "icon": "grid-view",
+      "description": "3D .cube color lookup tables with curated looks and custom import",
+      "experimental": false,
+      "milestone": 4,
+      "params": [
+        {
+          "id": "intensity",
+          "label": "Intensity",
+          "min": 0,
+          "max": 100,
+          "step": 1,
+          "default": 100
+        }
+      ],
+      "defaultParams": {
+        "intensity": 100,
+        "lutId": "none"
+      },
+      "mask": {
+        "layerMask": true,
+        "nativeMask": null
+      },
+      "videoCompatible": true,
+      "pipeline": [
+        {
+          "shader": "lut",
+          "role": "main"
+        }
+      ]
     }
   ]
 }
