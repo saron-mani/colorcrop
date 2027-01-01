@@ -160,9 +160,12 @@ class AndroidVideoFrameScrubber(
                     }
                 }
                 val r = ensureRetriever() ?: return@withContext null
-                val raw = runCatching {
-                    r.getScaledFrameAtTime(timeUs, option, maxLongEdge, maxLongEdge)
-                }.getOrNull() ?: r.getFrameAtTime(timeUs, option) ?: return@withContext null
+                val raw = decodeScaledVideoFrame(
+                    retriever = r,
+                    timeUs = timeUs,
+                    option = option,
+                    maxLongEdge = maxLongEdge,
+                ) ?: return@withContext null
                 val normalized = normalizeVideoFrame(
                     raw = raw,
                     displayWidth = video.displayWidth,

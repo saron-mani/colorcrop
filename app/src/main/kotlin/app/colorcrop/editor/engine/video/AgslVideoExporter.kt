@@ -122,21 +122,99 @@ class AgslVideoExporter(private val context: Context) {
         val uri = Uri.parse(config.inputUri)
         val probe = probeSource(appContext, uri, config)
         val enabledLayers = config.layers.filter { it.enabled }
-        val (outW, outH) = VideoExportMath.exportOutputSize(
+        val resolved = VideoCodecCapabilities.resolveExportSize(
             srcDisplayWidth = probe.displayWidth,
             srcDisplayHeight = probe.displayHeight,
             layers = enabledLayers,
             preset = config.resolution,
+            fps = probe.fps,
+            mime = MediaFormat.MIMETYPE_VIDEO_AVC,
         )
-        val (decodeW, decodeH) = VideoExportMath.decodeTargetSize(
+        val outW = resolved.width
+        val outH = resolved.height
+        val (decodeW, decodeH) = VideoExportMath.decodeTargetSizeForOutput(
             srcDisplayWidth = probe.displayWidth,
             srcDisplayHeight = probe.displayHeight,
             layers = enabledLayers,
-            preset = config.resolution,
+            outW = outW,
+            outH = outH,
         )
         if (outW <= 0 || outH <= 0 || decodeW <= 0 || decodeH <= 0) {
             throw IOException("Invalid video export dimensions (${outW}x$outH)")
         }
+        if (resolved.cappedFrom4kTo1080p) {
+            Log.i(
+                TAG,
+                "Device lacks 4K H.264 encode for ${probe.displayWidth}x${probe.displayHeight}; " +
+                    "exporting at ${outW}x$outH (${resolved.fallbackNote})",
+            )
+        }
+        val videoMime = probe.videoFormat.getString(MediaFormat.KEY_MIME)
+            ?: throw IOException("Video track missing MIME type")
+        val decoderChoices = VideoCodecCapabilities.decoderCandidates(
+            mime = videoMime,
+            encodedWidth = probe.encodedWidth,
+            encodedHeight = probe.encodedHeight,
+            fps = probe.fps,
+        ).ifEmpty { listOf(VideoCodecCapabilities.DecoderChoice(name = "", isSoftware = false)) }
+
+        var lastError: Throwable? = null
+        for ((attemptIdx, choice) in decoderChoices.withIndex()) {
+            if (!isAlive()) throw CancellationException("Export cancelled")
+            if (tempFile.exists()) runCatching { tempFile.delete() }
+            try {
+                runExportAttempt(
+                    appContext = appContext,
+                    uri = uri,
+                    probe = probe,
+                    videoMime = videoMime,
+                    decoderName = choice.name.takeIf { it.isNotEmpty() },
+                    config = config,
+                    enabledLayers = enabledLayers,
+                    outW = outW,
+                    outH = outH,
+                    decodeW = decodeW,
+                    decodeH = decodeH,
+                    tempFile = tempFile,
+                    isAlive = isAlive,
+                    onProgress = onProgress,
+                )
+                return
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                lastError = t
+                val hasFallback = attemptIdx < decoderChoices.lastIndex
+                if (hasFallback) {
+                    Log.w(
+                        TAG,
+                        "Decoder '${choice.name.ifEmpty { "default" }}' failed for " +
+                            "${probe.encodedWidth}x${probe.encodedHeight} $videoMime; " +
+                            "retrying with '${decoderChoices[attemptIdx + 1].name}'",
+                        t,
+                    )
+                }
+            }
+        }
+        throw lastError ?: IOException("Video export failed")
+    }
+
+    private fun runExportAttempt(
+        appContext: Context,
+        uri: Uri,
+        probe: SourceProbe,
+        videoMime: String,
+        decoderName: String?,
+        config: VideoExportConfig,
+        enabledLayers: List<EditLayer>,
+        outW: Int,
+        outH: Int,
+        decodeW: Int,
+        decodeH: Int,
+        tempFile: File,
+        isAlive: () -> Boolean,
+        onProgress: (Float) -> Unit,
+    ) {
         val bitrate = VideoExportMath.bitrateBps(outW, outH, probe.fps)
         val fpsInt = probe.fps.roundToInt().coerceIn(15, 120)
 
@@ -169,7 +247,17 @@ class AgslVideoExporter(private val context: Context) {
                 setInteger(MediaFormat.KEY_FRAME_RATE, fpsInt)
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
             }
-            encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC).apply {
+            val preferredEnc = VideoCodecCapabilities.preferredEncoderName(
+                mime = MediaFormat.MIMETYPE_VIDEO_AVC,
+                width = outW,
+                height = outH,
+                fps = probe.fps,
+            )
+            encoder = (if (preferredEnc != null) {
+                MediaCodec.createByCodecName(preferredEnc)
+            } else {
+                MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+            }).apply {
                 configure(encFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
                 encoderSurface = createInputSurface()
                 start()
@@ -201,9 +289,11 @@ class AgslVideoExporter(private val context: Context) {
 
             // Ask decoder not to auto-rotate so our OES shader applies rotation deterministically.
             val decFormat = cloneVideoFormatForDecode(probe.videoFormat)
-            val videoMime = decFormat.getString(MediaFormat.KEY_MIME)
-                ?: throw IOException("Video track missing MIME type")
-            decoder = MediaCodec.createDecoderByType(videoMime).apply {
+            decoder = (if (decoderName != null) {
+                MediaCodec.createByCodecName(decoderName)
+            } else {
+                MediaCodec.createDecoderByType(videoMime)
+            }).apply {
                 configure(decFormat, decoderSurface, null, 0)
                 start()
             }
@@ -743,6 +833,16 @@ class AgslVideoExporter(private val context: Context) {
         }
         if (src.containsKey(MediaFormat.KEY_FRAME_RATE)) {
             src.optFloat(MediaFormat.KEY_FRAME_RATE)?.let { out.setFloat(MediaFormat.KEY_FRAME_RATE, it) }
+        }
+        // Preserve HDR/10-bit color metadata so SurfaceTexture tone-maps accurately.
+        for (colorKey in listOf(
+            MediaFormat.KEY_COLOR_STANDARD,
+            MediaFormat.KEY_COLOR_TRANSFER,
+            MediaFormat.KEY_COLOR_RANGE,
+        )) {
+            if (src.containsKey(colorKey)) {
+                runCatching { out.setInteger(colorKey, src.getInteger(colorKey)) }
+            }
         }
         return out
     }

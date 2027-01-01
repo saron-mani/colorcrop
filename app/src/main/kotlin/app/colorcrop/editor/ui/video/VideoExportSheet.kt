@@ -32,7 +32,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import app.colorcrop.editor.engine.video.VideoExportMath
+import app.colorcrop.editor.engine.video.VideoCodecCapabilities
 import app.colorcrop.editor.engine.video.VideoModeSupport
 import app.colorcrop.editor.engine.video.VideoResolutionPreset
 import app.colorcrop.editor.ui.EditorUiState
@@ -53,16 +53,23 @@ fun VideoExportSheet(
 ) {
   val session = state.videoSession ?: return
   val clipDisplayName = session.displayName
-  val (outW, outH) = remember(session.displayWidth, session.displayHeight, state.edit.layers, state.videoResolution) {
-    VideoExportMath.exportOutputSize(
+  val resolvedExport = remember(
+    session.displayWidth,
+    session.displayHeight,
+    state.edit.layers,
+    state.videoResolution,
+    session.fps,
+  ) {
+    VideoCodecCapabilities.resolveExportSize(
       srcDisplayWidth = session.displayWidth,
       srcDisplayHeight = session.displayHeight,
       layers = state.edit.layers,
       preset = state.videoResolution,
+      fps = session.fps,
     )
   }
-  val outputMeta = remember(outW, outH, session.fps) {
-    VideoModeSupport.formatResolutionFps(outW, outH, session.fps)
+  val outputMeta = remember(resolvedExport.width, resolvedExport.height, session.fps) {
+    VideoModeSupport.formatResolutionFps(resolvedExport.width, resolvedExport.height, session.fps)
   }
   val exportState = state.videoExport
   val busy = exportState is VideoExportUiState.Progress
@@ -140,6 +147,15 @@ fun VideoExportSheet(
             )
           }
         }
+      }
+      if (resolvedExport.fallbackNote != null) {
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+          text = resolvedExport.fallbackNote,
+          color = SsTheme.textSecondary,
+          fontSize = 11.sp,
+          maxLines = 2,
+        )
       }
       Spacer(modifier = Modifier.height(14.dp))
 

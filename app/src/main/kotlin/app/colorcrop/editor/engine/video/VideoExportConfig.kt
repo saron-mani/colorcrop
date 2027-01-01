@@ -129,12 +129,28 @@ object VideoExportMath {
         preset: VideoResolutionPreset,
     ): Pair<Int, Int> {
         if (srcDisplayWidth <= 0 || srcDisplayHeight <= 0) return 0 to 0
+        val (outW, outH) = exportOutputSize(srcDisplayWidth, srcDisplayHeight, layers, preset)
+        return decodeTargetSizeForOutput(srcDisplayWidth, srcDisplayHeight, layers, outW, outH)
+    }
+
+    /**
+     * Computes decode target dimensions scaled to match an explicit resolved
+     * `(outW, outH)` (e.g. after 4K -> 1080p hardware capability fallback) so
+     * the offscreen FBO never allocates full 4K pixels when exporting 1080p.
+     */
+    fun decodeTargetSizeForOutput(
+        srcDisplayWidth: Int,
+        srcDisplayHeight: Int,
+        layers: List<EditLayer>,
+        outW: Int,
+        outH: Int,
+    ): Pair<Int, Int> {
+        if (srcDisplayWidth <= 0 || srcDisplayHeight <= 0 || outW <= 0 || outH <= 0) return 0 to 0
         val stackOut = StackGeometry.computeOutputDimensions(
             srcDisplayWidth,
             srcDisplayHeight,
             layers.filter { it.enabled },
         )
-        val (outW, outH) = exportOutputSize(srcDisplayWidth, srcDisplayHeight, layers, preset)
         val scaleX = outW.toDouble() / stackOut.width.coerceAtLeast(1)
         val scaleY = outH.toDouble() / stackOut.height.coerceAtLeast(1)
         val decW = toEvenDim((srcDisplayWidth * scaleX).roundToInt())

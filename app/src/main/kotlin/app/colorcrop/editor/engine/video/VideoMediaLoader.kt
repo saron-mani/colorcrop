@@ -79,16 +79,11 @@ class AndroidVideoMediaLoader(private val context: Context) : VideoMediaLoader {
             val timeUs = (timeMs * 1000L).coerceAtLeast(0L)
             // Decode the exact paused frame at a bounded resolution so a 4K
             // source never allocates a full-size bitmap just to read one pixel.
-            val frame = runCatching {
-                retriever.getScaledFrameAtTime(
-                    timeUs,
-                    MediaMetadataRetriever.OPTION_CLOSEST,
-                    960,
-                    960,
-                )
-            }.getOrNull() ?: retriever.getFrameAtTime(
-                timeUs,
-                MediaMetadataRetriever.OPTION_CLOSEST,
+            val frame = decodeScaledVideoFrame(
+                retriever = retriever,
+                timeUs = timeUs,
+                option = MediaMetadataRetriever.OPTION_CLOSEST,
+                maxLongEdge = 960,
             ) ?: return null
             try {
                 val w = frame.width
@@ -165,6 +160,59 @@ internal fun MediaMetadataRetriever.setVideoDataSource(context: Context, parsed:
     val pfd = appContext.contentResolver.openFileDescriptor(parsed, "r")
         ?: throw IOException("Cannot open video: $parsed", contentError)
     pfd.use { setDataSource(it.fileDescriptor) }
+}
+
+/**
+ * Safely decodes a bounded video frame on API 33+ without allocating full 4K
+ * bitmaps when `getScaledFrameAtTime` is supported. If exact scaling fails on
+ * high-resolution/10-bit HEVC clips, retries `OPTION_CLOSEST_SYNC` scaled before
+ * falling back to `getFrameAtTime` (and guards against `OutOfMemoryError`).
+ */
+internal fun decodeScaledVideoFrame(
+    retriever: MediaMetadataRetriever,
+    timeUs: Long,
+    option: Int,
+    maxLongEdge: Int,
+): Bitmap? {
+    val safeTimeUs = timeUs.coerceAtLeast(0L)
+    val safeEdge = maxLongEdge.coerceAtLeast(64)
+    val scaled = try {
+        retriever.getScaledFrameAtTime(safeTimeUs, option, safeEdge, safeEdge)
+    } catch (t: Throwable) {
+        runCatching { Log.w("ColorCropVideo", "getScaledFrameAtTime failed (opt=$option, edge=$safeEdge)", t) }
+        null
+    }
+    if (scaled != null) return scaled
+
+    if (option != MediaMetadataRetriever.OPTION_CLOSEST_SYNC) {
+        val syncScaled = try {
+            retriever.getScaledFrameAtTime(
+                safeTimeUs,
+                MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                safeEdge,
+                safeEdge,
+            )
+        } catch (_: Throwable) {
+            null
+        }
+        if (syncScaled != null) return syncScaled
+    }
+
+    return try {
+        retriever.getFrameAtTime(safeTimeUs, option)
+    } catch (_: OutOfMemoryError) {
+        runCatching {
+            Log.w("ColorCropVideo", "OOM on full getFrameAtTime; retrying 960px sync decode")
+            retriever.getScaledFrameAtTime(
+                safeTimeUs,
+                MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                minOf(safeEdge, 960),
+                minOf(safeEdge, 960),
+            )
+        }.getOrNull()
+    } catch (_: Throwable) {
+        null
+    }
 }
 
 /**

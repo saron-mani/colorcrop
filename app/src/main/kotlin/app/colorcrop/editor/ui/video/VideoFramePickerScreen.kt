@@ -64,6 +64,7 @@ import androidx.compose.ui.unit.sp
 import app.colorcrop.editor.engine.gpu.PreviewResolution
 import app.colorcrop.editor.engine.video.VideoMediaInfo
 import app.colorcrop.editor.engine.video.VideoModeSupport
+import app.colorcrop.editor.engine.video.decodeScaledVideoFrame
 import app.colorcrop.editor.engine.video.normalizeVideoFrame
 import app.colorcrop.editor.engine.video.setVideoDataSource
 import app.colorcrop.editor.ui.theme.SsDimens
@@ -134,9 +135,12 @@ private class FramePickerDecoder(
     return try {
       withContext(dispatcher) {
         val r = ensureRetriever() ?: return@withContext null
-        val raw = runCatching {
-          r.getScaledFrameAtTime(timeUs, option, maxLongEdge, maxLongEdge)
-        }.getOrNull() ?: r.getFrameAtTime(timeUs, option) ?: return@withContext null
+        val raw = decodeScaledVideoFrame(
+          retriever = r,
+          timeUs = timeUs,
+          option = option,
+          maxLongEdge = maxLongEdge,
+        ) ?: return@withContext null
         normalizeVideoFrame(
           raw = raw,
           displayWidth = video.displayWidth,
