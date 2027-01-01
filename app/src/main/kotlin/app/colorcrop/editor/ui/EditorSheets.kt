@@ -647,9 +647,10 @@ private fun StackInlineAction(
 ) {
   Row(
     modifier = Modifier
+      .heightIn(min = 48.dp)
       .clip(RoundedCornerShape(SsDimens.Radius8))
       .clickable(role = Role.Button, onClick = onClick)
-      .padding(horizontal = SsDimens.Space12, vertical = SsDimens.Space6),
+      .padding(horizontal = SsDimens.Space12, vertical = SsDimens.Space8),
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.spacedBy(SsDimens.Space6),
   ) {
@@ -677,7 +678,7 @@ private fun StackIconButton(
 ) {
   Box(
     modifier = Modifier
-      .size(SsDimens.TopIconHit)
+      .size(48.dp)
       .clip(CircleShape)
       .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
     contentAlignment = Alignment.Center,

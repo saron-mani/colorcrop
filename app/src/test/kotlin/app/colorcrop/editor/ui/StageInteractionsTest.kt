@@ -18,13 +18,41 @@ class StageInteractionsTest {
   // ---- Fix 4: axis lock + scrub sensitivity -------------------------------
 
   @Test
-  fun lockAxis_waitsForSlopThenPicksDominantAxis() {
-    assertEquals(DragAxis.UNDECIDED, StageInteractions.lockAxis(3f, 9f, 10f))
-    assertEquals(DragAxis.UNDECIDED, StageInteractions.lockAxis(-9f, -9f, 10f))
-    assertEquals(DragAxis.HORIZONTAL, StageInteractions.lockAxis(10f, 2f, 10f))
-    assertEquals(DragAxis.HORIZONTAL, StageInteractions.lockAxis(-30f, 12f, 10f))
-    assertEquals(DragAxis.VERTICAL, StageInteractions.lockAxis(4f, -10f, 10f))
-    assertEquals(DragAxis.VERTICAL, StageInteractions.lockAxis(10f, 10f, 10f))
+  fun lockAxis_waitsFor18DpSlopAndRequires16xDirectionalBias() {
+    assertEquals(18f, StageInteractions.TOUCH_SLOP_DP, 0f)
+    assertEquals(1.6f, StageInteractions.AXIS_BIAS_RATIO, 0f)
+    assertEquals(8f, StageInteractions.HOLD_SLOP_DP, 0f)
+    assertEquals(20f, StageInteractions.SLIDER_SAFE_MARGIN_DP, 0f)
+
+    // Under 18 dp slop stays undecided.
+    assertEquals(DragAxis.UNDECIDED, StageInteractions.lockAxis(3f, 17f, 18f))
+    assertEquals(DragAxis.UNDECIDED, StageInteractions.lockAxis(-17f, -5f, 18f))
+    // Diagonal drags without 1.6x directional dominance stay undecided (no accidental param menu).
+    assertEquals(DragAxis.UNDECIDED, StageInteractions.lockAxis(20f, 18f, 18f))
+    assertEquals(DragAxis.UNDECIDED, StageInteractions.lockAxis(18f, 18f, 18f))
+    assertEquals(DragAxis.UNDECIDED, StageInteractions.lockAxis(20f, 14f, 18f))
+    // Clear >= 1.6x horizontal or vertical locks decisively.
+    assertEquals(DragAxis.HORIZONTAL, StageInteractions.lockAxis(20f, 10f, 18f))
+    assertEquals(DragAxis.HORIZONTAL, StageInteractions.lockAxis(-32f, 20f, 18f))
+    assertEquals(DragAxis.VERTICAL, StageInteractions.lockAxis(10f, -20f, 18f))
+    assertEquals(DragAxis.VERTICAL, StageInteractions.lockAxis(12f, 24f, 18f))
+  }
+
+  @Test
+  fun snapWithZeroDetent_andKeyframeProximity() {
+    // Bipolar -100..+100 snaps gently within +/-1.5.
+    assertEquals(0.0 to true, StageInteractions.snapWithZeroDetent(1.4, -100.0, 100.0, 1.0))
+    assertEquals(0.0 to true, StageInteractions.snapWithZeroDetent(-1.5, -100.0, 100.0, 1.0))
+    assertEquals(2.0 to false, StageInteractions.snapWithZeroDetent(1.6, -100.0, 100.0, 1.0))
+    assertEquals(-3.0 to false, StageInteractions.snapWithZeroDetent(-2.6, -100.0, 100.0, 1.0))
+    // Unipolar 0..100 does not claim zero-detent snap.
+    assertEquals(1.0 to false, StageInteractions.snapWithZeroDetent(1.2, 0.0, 100.0, 1.0))
+    assertEquals(0.0 to false, StageInteractions.snapWithZeroDetent(0.2, 0.0, 100.0, 1.0))
+    // Keyframe proximity detection.
+    val markers = listOf(500L, 1500L, 3000L)
+    assertTrue(StageInteractions.isNearKeyframe(540L, markers))
+    assertTrue(StageInteractions.isNearKeyframe(1420L, markers))
+    assertFalse(StageInteractions.isNearKeyframe(900L, markers))
   }
 
   @Test
@@ -404,30 +432,30 @@ class StageInteractionsTest {
   // ---- Hold-anywhere original preview ------------------------------------
 
   @Test
-  fun canvasHold_allowedOnIdleAndParamTools_butNotDrawingOrHandles() {
+  fun canvasHold_allowedOnlyInIdleMode() {
     assertTrue(StageInteractions.allowCanvasHold(null, false, false))
-    assertTrue(StageInteractions.allowCanvasHold("tuneImage", false, false))
-    assertTrue(StageInteractions.allowCanvasHold("lensBlur", false, false))
-    assertTrue(StageInteractions.allowCanvasHold("vignette", false, false))
-    assertTrue(StageInteractions.allowCanvasHold("whiteBalance", false, false))
+    // Active tools use the dedicated top-bar Compare button instead of canvas long-press.
+    assertFalse(StageInteractions.allowCanvasHold("tuneImage", false, false))
+    assertFalse(StageInteractions.allowCanvasHold("lensBlur", false, false))
+    assertFalse(StageInteractions.allowCanvasHold("vignette", false, false))
+    assertFalse(StageInteractions.allowCanvasHold("whiteBalance", false, false))
     assertFalse(StageInteractions.allowCanvasHold("crop", false, false))
     assertFalse(StageInteractions.allowCanvasHold("selective", false, false))
     assertFalse(StageInteractions.allowCanvasHold("brush", false, false))
     assertFalse(StageInteractions.allowCanvasHold("healing", false, false))
     assertFalse(StageInteractions.allowCanvasHold("text", false, false))
     assertFalse(StageInteractions.allowCanvasHold("doubleExposure", false, false))
-    // Armed neutral eyedropper owns the press.
+    assertFalse(StageInteractions.allowCanvasHold("overlay", false, false))
     assertFalse(StageInteractions.allowCanvasHold("whiteBalance", true, false))
-    // Split compare owns horizontal drags on the stage.
     assertFalse(StageInteractions.allowCanvasHold(null, false, true))
     assertFalse(StageInteractions.allowCanvasHold("tuneImage", false, true))
   }
 
   @Test
-  fun withinHoldSlop_allowsOnlySmallMovement() {
-    assertTrue(StageInteractions.withinHoldSlop(100f, 100f, 100f, 100f, 30f))
-    assertTrue(StageInteractions.withinHoldSlop(100f, 100f, 120f, 120f, 30f))
-    assertFalse(StageInteractions.withinHoldSlop(100f, 100f, 131f, 100f, 30f))
-    assertFalse(StageInteractions.withinHoldSlop(100f, 100f, 100f, 69f, 30f))
+  fun withinHoldSlop_allowsOnlyStrictSmallMovement() {
+    assertTrue(StageInteractions.withinHoldSlop(100f, 100f, 100f, 100f, 8f))
+    assertTrue(StageInteractions.withinHoldSlop(100f, 100f, 105f, 105f, 8f))
+    assertFalse(StageInteractions.withinHoldSlop(100f, 100f, 108f, 100f, 8f))
+    assertFalse(StageInteractions.withinHoldSlop(100f, 100f, 100f, 91f, 8f))
   }
 }

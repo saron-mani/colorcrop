@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -448,7 +449,7 @@ fun VideoFramePickerScreen(
         modifier = Modifier
           .fillMaxWidth()
           .height(48.dp)
-          .padding(horizontal = 16.dp)
+          .padding(horizontal = 20.dp)
           .pointerInput(duration, isConfirming) {
             if (isConfirming) return@pointerInput
             val inset = 10.dp.toPx()
@@ -508,7 +509,7 @@ fun VideoFramePickerScreen(
         drawCircle(color = bg, center = Offset(thumbX, midY), radius = outerR * 0.28f)
       }
 
-      Spacer(modifier = Modifier.height(6.dp))
+      Spacer(modifier = Modifier.height(12.dp))
 
       // Actions: Cancel + Grade This Frame
       Row(
@@ -520,11 +521,12 @@ fun VideoFramePickerScreen(
       ) {
         Box(
           modifier = Modifier
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(SsDimens.RadiusPill))
             .background(SsTheme.surfaceCard)
             .border(1.dp, SsTheme.border, RoundedCornerShape(SsDimens.RadiusPill))
             .clickable(enabled = !isConfirming, role = Role.Button, onClick = onCancel)
-            .padding(horizontal = 22.dp, vertical = 13.dp),
+            .padding(horizontal = 22.dp, vertical = 12.dp),
           contentAlignment = Alignment.Center,
         ) {
           Text(
@@ -539,6 +541,7 @@ fun VideoFramePickerScreen(
         Box(
           modifier = Modifier
             .weight(1f)
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(SsDimens.RadiusPill))
             .background(if (canConfirm) SsTheme.accent else SsTheme.surfaceCard)
             .clickable(enabled = canConfirm, role = Role.Button) {

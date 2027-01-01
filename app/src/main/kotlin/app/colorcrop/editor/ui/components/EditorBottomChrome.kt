@@ -199,7 +199,7 @@ private fun QuickToolsStrip(
   compact: Boolean = false,
 ) {
   val scrollState = rememberScrollState()
-  val iconBox = if (compact) 40.dp else 48.dp
+  val iconBox = 48.dp
   val iconSize = if (compact) 20.dp else 22.dp
   Row(
     modifier = Modifier

@@ -880,9 +880,11 @@ class EditorViewModelTest {
     advanceUntilIdle()
     assertEquals(0.0, vm.uiState.value.activeTool!!.params.num("brightness"), 0.0)
 
-    // A tiny touch near the default never jumps and magnet-snaps to 0.
-    vm.scrubActiveParamBy(dxPx = 2.8f, density = 1f)
+    // Gentle +/-1.5 magnetic zero detent: 2.0 px (1.43 units) snaps to 0; 2.8 px (2.0 units) moves cleanly.
+    vm.scrubActiveParamBy(dxPx = 2.0f, density = 1f)
     assertEquals(0.0, vm.uiState.value.activeTool!!.params.num("brightness"), 0.0)
+    vm.scrubActiveParamBy(dxPx = 2.8f, density = 1f)
+    assertEquals(2.0, vm.uiState.value.activeTool!!.params.num("brightness"), 0.0)
 
     // Density scales the track: 140 px at density 2 is the same +25% = +50.
     vm.scrubActiveParamBy(dxPx = 140f, density = 2f)

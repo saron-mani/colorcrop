@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -140,8 +141,8 @@ fun VideoExportSheet(
         Spacer(modifier = Modifier.weight(1f))
         Box(
           modifier = Modifier
-            .size(36.dp)
-            .clip(RoundedCornerShape(10.dp))
+            .size(48.dp)
+            .clip(RoundedCornerShape(12.dp))
             .clickable(role = Role.Button) { if (!busy) viewModel.closeSheet() },
           contentAlignment = Alignment.Center,
         ) {
@@ -170,10 +171,12 @@ fun VideoExportSheet(
           }
           Box(
             modifier = Modifier
+              .heightIn(min = 48.dp)
               .clip(RoundedCornerShape(18.dp))
               .background(if (selected) SsTheme.accent else SsTheme.surfaceCard)
               .clickable(enabled = !busy, role = Role.Button) { viewModel.setVideoResolution(preset) }
-              .padding(horizontal = 16.dp, vertical = 8.dp),
+              .padding(horizontal = 16.dp, vertical = 10.dp),
+            contentAlignment = Alignment.Center,
           ) {
             Text(
               text = label,

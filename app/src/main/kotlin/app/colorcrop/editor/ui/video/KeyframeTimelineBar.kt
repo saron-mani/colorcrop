@@ -32,8 +32,15 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.input.pointer.pointerInput
+import android.view.HapticFeedbackConstants
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
+import app.colorcrop.editor.ui.StageInteractions
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
@@ -115,17 +122,21 @@ fun KeyframeTimelineBar(
     }
   }
   val diamondPath = remember { Path() }
+  val view = LocalView.current
+  var lastSnappedKeyframe by remember(activeLayerId) { mutableStateOf(false) }
 
   Column(
     modifier = modifier
       .fillMaxWidth()
       .background(bg)
-      .padding(horizontal = 8.dp, vertical = 4.dp),
+      .padding(top = 4.dp, bottom = 10.dp),
   ) {
     Row(
-      modifier = Modifier.fillMaxWidth(),
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 4.dp),
       verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(4.dp),
+      horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
       IconButtonBox(
         icon = if (isPlaying) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
@@ -147,54 +158,79 @@ fun KeyframeTimelineBar(
       )
       Box(
         modifier = Modifier
+          .heightIn(min = 48.dp)
           .clip(RoundedCornerShape(14.dp))
-          .background(if (autoKeyframe) accent else surface)
           .clickable(role = Role.Button) {
+            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
             viewModel.setVideoAutoKeyframe(!autoKeyframe)
           }
-          .padding(horizontal = 8.dp, vertical = 5.dp),
+          .padding(horizontal = 2.dp),
+        contentAlignment = Alignment.Center,
       ) {
-        Text(
-          text = "Auto ◆",
-          color = if (autoKeyframe) SsTheme.accentContent else SsTheme.textPrimary,
-          fontSize = 11.sp,
-          maxLines = 1,
-          softWrap = false,
-        )
+        Box(
+          modifier = Modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (autoKeyframe) accent else surface)
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        ) {
+          Text(
+            text = "Auto ◆",
+            color = if (autoKeyframe) SsTheme.accentContent else SsTheme.textPrimary,
+            fontSize = 11.sp,
+            maxLines = 1,
+            softWrap = false,
+          )
+        }
       }
       IconButtonBox(
         icon = Icons.Outlined.SkipPrevious,
         contentDescription = "Previous keyframe",
         enabled = prevTarget != null,
-        onClick = { viewModel.previousVideoKeyframe() },
+        onClick = {
+          view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+          viewModel.previousVideoKeyframe()
+        },
       )
       IconButtonBox(
         icon = if (hasKeyframeAtHead) Icons.Outlined.Remove else Icons.Outlined.Add,
         contentDescription = if (hasKeyframeAtHead) "Remove keyframe" else "Add keyframe",
-        onClick = { viewModel.toggleVideoKeyframeAtPlayhead() },
+        onClick = {
+          view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+          viewModel.toggleVideoKeyframeAtPlayhead()
+        },
       )
       IconButtonBox(
         icon = Icons.Outlined.SkipNext,
         contentDescription = "Next keyframe",
         enabled = nextTarget != null,
-        onClick = { viewModel.nextVideoKeyframe() },
+        onClick = {
+          view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+          viewModel.nextVideoKeyframe()
+        },
       )
     }
 
     val density = LocalDensity.current
-    val diamondRadius = with(density) { 4.dp.toPx() }
+    val diamondRadius = with(density) { 4.5.dp.toPx() }
     Canvas(
       modifier = Modifier
         .fillMaxWidth()
-        .height(38.dp)
-        .pointerInput(duration) {
+        .height(44.dp)
+        .padding(horizontal = StageInteractions.SLIDER_SAFE_MARGIN_DP.dp)
+        .pointerInput(duration, markers) {
           val inset = 8.dp.toPx()
           awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false)
             val usableW = (size.width.toFloat() - inset * 2f).coerceAtLeast(1f)
             fun seekTo(x: Float, exact: Boolean) {
               val fraction = ((x - inset) / usableW).coerceIn(0f, 1f)
-              viewModel.setVideoPlayhead((fraction * duration).roundToLong(), exact = exact)
+              val ms = (fraction * duration).roundToLong()
+              val nearKf = StageInteractions.isNearKeyframe(ms, markers)
+              if (nearKf && !lastSnappedKeyframe) {
+                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+              }
+              lastSnappedKeyframe = nearKf
+              viewModel.setVideoPlayhead(ms, exact = exact)
             }
             viewModel.pauseVideoPlayback(refineExact = false)
             var lastX = down.position.x
@@ -260,7 +296,7 @@ private fun IconButtonBox(
 ) {
   Box(
     modifier = Modifier
-      .size(34.dp)
+      .size(48.dp)
       .clip(RoundedCornerShape(10.dp))
       .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
     contentAlignment = Alignment.Center,

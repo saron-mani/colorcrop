@@ -26,14 +26,21 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Compare
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Layers
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.Opacity
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.RemoveRedEye
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -77,16 +84,17 @@ fun EditorTopBar(
   val activeTool = state.activeTool
   val hasPhoto = state.photo != null
   val hasVideoSession = state.videoSession != null
-  val tight = compact || hasVideoSession
   val canUndo = hasPhoto && state.canUndo
   val canRedo = hasPhoto && state.canRedo
   val layerCount = if (hasPhoto) state.layers.size else 0
+  var overflowExpanded by remember { mutableStateOf(false) }
+
   Row(
     modifier = Modifier
       .fillMaxWidth()
       .background(UiRefColors.Bg)
       .statusBarsPadding()
-      .height(if (compact) 48.dp else 56.dp)
+      .height(56.dp)
       .padding(horizontal = 4.dp),
     verticalAlignment = Alignment.CenterVertically,
   ) {
@@ -106,21 +114,18 @@ fun EditorTopBar(
         active = maskEditor.showOverlay,
         activeTint = Color(0xFFF2332E),
         onClick = viewModel::toggleMaskOverlay,
-        compact = tight,
       )
       TopBarAction(
         icon = Icons.AutoMirrored.Outlined.Undo,
         contentDescription = "Undo mask stroke",
         enabled = maskEditor.canUndo,
         onClick = viewModel::undoMaskStroke,
-        compact = tight,
       )
       TopBarAction(
         icon = Icons.AutoMirrored.Outlined.Redo,
         contentDescription = "Redo mask stroke",
         enabled = maskEditor.canRedo,
         onClick = viewModel::redoMaskStroke,
-        compact = tight,
       )
       HoldIconButton(
         icon = Icons.Outlined.RemoveRedEye,
@@ -129,12 +134,11 @@ fun EditorTopBar(
         active = state.isComparingOriginal,
         onStart = { viewModel.setCompareOriginal(true) },
         onEnd = { viewModel.setCompareOriginal(false) },
-        compact = tight,
       )
     } else if (activeTool == null) {
       Box(
         modifier = Modifier
-          .size(if (tight) 44.dp else 48.dp)
+          .size(48.dp)
           .clip(RoundedCornerShape(12.dp))
           .clickable(role = Role.Button, onClick = onOpenPhoto),
         contentAlignment = Alignment.Center,
@@ -143,7 +147,7 @@ fun EditorTopBar(
           imageVector = Icons.Outlined.AddPhotoAlternate,
           contentDescription = "Open photo or video",
           tint = UiRefColors.IconInactive,
-          modifier = Modifier.size(if (tight) 22.dp else 24.dp),
+          modifier = Modifier.size(24.dp),
         )
       }
       Row(
@@ -151,52 +155,23 @@ fun EditorTopBar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.End,
       ) {
-        if (hasVideoSession) {
-          TopBarAction(
-            icon = Icons.Outlined.Movie,
-            contentDescription = "Change frame",
-            enabled = true,
-            onClick = viewModel::openVideoFramePicker,
-            compact = tight,
-          )
-        }
-        TopBarAction(
-          icon = Icons.Outlined.Palette,
-          contentDescription = "Appearance",
-          enabled = true,
-          onClick = viewModel::openAppearanceSheet,
-          compact = tight,
-        )
         TopBarAction(
           icon = Icons.AutoMirrored.Outlined.Undo,
           contentDescription = "Undo",
           enabled = canUndo,
           onClick = viewModel::undo,
-          compact = tight,
         )
         LayersButton(
           count = layerCount,
           enabled = hasPhoto,
           onClick = viewModel::openStackSheet,
-          compact = tight,
         )
         TopBarAction(
           icon = Icons.AutoMirrored.Outlined.Redo,
           contentDescription = "Redo",
           enabled = canRedo,
           onClick = viewModel::redo,
-          compact = tight,
         )
-        if (hasPhoto) {
-          TopBarAction(
-            icon = Icons.Outlined.Compare,
-            contentDescription = "Split compare",
-            enabled = hasPhoto,
-            active = state.splitCompareEnabled,
-            onClick = viewModel::toggleSplitCompare,
-            compact = tight,
-          )
-        }
         HoldIconButton(
           icon = Icons.Outlined.RemoveRedEye,
           contentDescription = "Hold to compare original",
@@ -204,8 +179,64 @@ fun EditorTopBar(
           active = state.isComparingOriginal,
           onStart = { viewModel.setCompareOriginal(true) },
           onEnd = { viewModel.setCompareOriginal(false) },
-          compact = tight,
         )
+        Box {
+          TopBarAction(
+            icon = Icons.Outlined.MoreVert,
+            contentDescription = "More actions",
+            enabled = true,
+            onClick = { overflowExpanded = true },
+          )
+          DropdownMenu(
+            expanded = overflowExpanded,
+            onDismissRequest = { overflowExpanded = false },
+            containerColor = SsTheme.panel,
+          ) {
+            if (hasVideoSession) {
+              DropdownMenuItem(
+                text = { Text("Change Frame", color = SsTheme.textPrimary) },
+                leadingIcon = {
+                  Icon(Icons.Outlined.Movie, contentDescription = null, tint = SsTheme.iconInactive)
+                },
+                onClick = {
+                  overflowExpanded = false
+                  viewModel.openVideoFramePicker()
+                },
+              )
+            }
+            if (hasPhoto) {
+              DropdownMenuItem(
+                text = {
+                  Text(
+                    if (state.splitCompareEnabled) "Hide Split Compare" else "Split Compare",
+                    color = if (state.splitCompareEnabled) SsTheme.accent else SsTheme.textPrimary,
+                  )
+                },
+                leadingIcon = {
+                  Icon(
+                    Icons.Outlined.Compare,
+                    contentDescription = null,
+                    tint = if (state.splitCompareEnabled) SsTheme.accent else SsTheme.iconInactive,
+                  )
+                },
+                onClick = {
+                  overflowExpanded = false
+                  viewModel.toggleSplitCompare()
+                },
+              )
+            }
+            DropdownMenuItem(
+              text = { Text("Appearance", color = SsTheme.textPrimary) },
+              leadingIcon = {
+                Icon(Icons.Outlined.Palette, contentDescription = null, tint = SsTheme.iconInactive)
+              },
+              onClick = {
+                overflowExpanded = false
+                viewModel.openAppearanceSheet()
+              },
+            )
+          }
+        }
       }
     } else {
       Box(
@@ -230,6 +261,14 @@ fun EditorTopBar(
         overflow = TextOverflow.Ellipsis,
         textAlign = TextAlign.Center,
         modifier = Modifier.weight(1f).padding(horizontal = 4.dp),
+      )
+      HoldIconButton(
+        icon = Icons.Outlined.RemoveRedEye,
+        contentDescription = "Hold to compare original",
+        enabled = hasPhoto,
+        active = state.isComparingOriginal,
+        onStart = { viewModel.setCompareOriginal(true) },
+        onEnd = { viewModel.setCompareOriginal(false) },
       )
       Box(
         modifier = Modifier
@@ -259,7 +298,6 @@ private fun TopBarAction(
   onClick: () -> Unit,
   active: Boolean = false,
   activeTint: Color = UiRefColors.Accent,
-  compact: Boolean = false,
 ) {
   val tint = when {
     !enabled -> UiRefColors.Disabled
@@ -268,7 +306,7 @@ private fun TopBarAction(
   }
   Box(
     modifier = Modifier
-      .size(if (compact) 40.dp else 48.dp)
+      .size(48.dp)
       .clip(RoundedCornerShape(12.dp))
       .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
     contentAlignment = Alignment.Center,
@@ -277,7 +315,7 @@ private fun TopBarAction(
       imageVector = icon,
       contentDescription = contentDescription,
       tint = tint,
-      modifier = Modifier.size(if (compact) 22.dp else 24.dp),
+      modifier = Modifier.size(22.dp),
     )
   }
 }
@@ -290,7 +328,6 @@ private fun HoldIconButton(
   active: Boolean,
   onStart: () -> Unit,
   onEnd: () -> Unit,
-  compact: Boolean = false,
 ) {
   val tint = when {
     !enabled -> UiRefColors.Disabled
@@ -323,7 +360,7 @@ private fun HoldIconButton(
   }
   Box(
     modifier = Modifier
-      .size(if (compact) 40.dp else 48.dp)
+      .size(48.dp)
       .clip(RoundedCornerShape(12.dp))
       .then(holdModifier),
     contentAlignment = Alignment.Center,
@@ -332,7 +369,7 @@ private fun HoldIconButton(
       imageVector = icon,
       contentDescription = contentDescription,
       tint = tint,
-      modifier = Modifier.size(if (compact) 22.dp else 24.dp),
+      modifier = Modifier.size(22.dp),
     )
   }
 }
@@ -342,11 +379,10 @@ private fun LayersButton(
   count: Int,
   enabled: Boolean,
   onClick: () -> Unit,
-  compact: Boolean = false,
 ) {
   Box(
     modifier = Modifier
-      .size(if (compact) 40.dp else 48.dp)
+      .size(48.dp)
       .clip(RoundedCornerShape(12.dp))
       .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
     contentAlignment = Alignment.Center,
@@ -355,7 +391,7 @@ private fun LayersButton(
       imageVector = Icons.Outlined.Layers,
       contentDescription = "Layers",
       tint = if (enabled) UiRefColors.IconInactive else UiRefColors.Disabled,
-      modifier = Modifier.size(if (compact) 22.dp else 24.dp),
+      modifier = Modifier.size(22.dp),
     )
     if (count > 0) {
       Box(

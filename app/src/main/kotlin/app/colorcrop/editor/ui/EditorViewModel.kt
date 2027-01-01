@@ -1827,10 +1827,10 @@ class EditorViewModel(
       paramScrubStartValue = it
     }
     val raw = StageInteractions.scrubRaw(start, dxPx, density, param.min, param.max)
-    val snapped = param.snap(raw)
-    setActiveParamValue(param.id, snapped.value)
+    val (snappedValue, _) = StageInteractions.snapWithZeroDetent(raw, param.min, param.max, param.step)
+    setActiveParamValue(param.id, snappedValue)
     if (!(draft.tool == "curves" && param.id == "preset")) {
-      showHud("${param.label}  ${snapped.value.toInt()}")
+      showHud("${param.label}  ${snappedValue.toInt()}")
     }
   }
 

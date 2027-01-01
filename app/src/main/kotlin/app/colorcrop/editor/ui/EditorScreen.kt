@@ -93,7 +93,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
+import android.view.HapticFeedbackConstants
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -697,7 +698,7 @@ private fun ZoomableCanvas(
   // across 52 dp rows without lifting, committing and dismissing on release.
   // Tool overlays (selective points, lens-blur handles, crop) consume their
   // own touches first.
-  val haptic = LocalHapticFeedback.current
+  val view = LocalView.current
   val activeToolGestureModifier = if (state.mode == EditorMode.ACTIVE_TOOL && !state.isEditingMask) {
     Modifier.pointerInput(density) {
       val slopPx = StageInteractions.TOUCH_SLOP_DP * density.density
@@ -712,8 +713,28 @@ private fun ZoomableCanvas(
         var startIndex = 0
         var lastIndex = 0
         var canceled = false
+        var multiTouchLocked = false
         do {
           val event = awaitPointerEvent()
+          // Strict 2-finger lock: cancel any 1-finger scrub/menu immediately and
+          // stay locked until ALL fingers lift so pinches never cause stray jumps.
+          if (event.changes.count { it.pressed } > 1) {
+            if (!multiTouchLocked) {
+              multiTouchLocked = true
+              canceled = true
+              if (isScrubbing) {
+                viewModel.setScrubbing(false)
+                viewModel.endActiveParamScrub()
+                isScrubbing = false
+              }
+              if (lockedAxis == DragAxis.VERTICAL) {
+                viewModel.closeParamMenu()
+                lockedAxis = DragAxis.UNDECIDED
+              }
+            }
+            continue
+          }
+          if (multiTouchLocked) continue
           val change = event.changes.firstOrNull { it.id == down.id } ?: break
           if (change.isConsumed) {
             canceled = true
@@ -721,11 +742,6 @@ private fun ZoomableCanvas(
           }
           if (!change.pressed) {
             change.consume()
-            break
-          }
-          // Second finger: cancel single-pointer scrub/menu so overlays can pinch.
-          if (event.changes.count { it.pressed } > 1) {
-            canceled = true
             break
           }
           val dx = change.position.x - startPos.x
@@ -777,7 +793,7 @@ private fun ZoomableCanvas(
                 if (nextPos != lastIndex) {
                   lastIndex = nextPos
                   viewModel.selectActiveParam(menuIndices[nextPos])
-                  haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                  view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                 }
               }
               change.consume()
@@ -798,11 +814,8 @@ private fun ZoomableCanvas(
     Modifier
   }
 
-  // Hold anywhere on the photo to show the original (outside drawing/handle
-  // tools). Waits for the long-press timeout with no movement/consumption, then
-  // shows the original until the finger lifts, moves into a scrub/pan, or a
-  // second finger starts a pinch. Never consumes events, so zoom/pan/scrub
-  // gestures keep working unchanged.
+  // Hold anywhere on the photo to show the original in IDLE mode ONLY (< 8 dp slop).
+  // Active tools use the dedicated top-bar Compare button so drags never trigger compare.
   val holdAllowed = !state.isEditingMask && StageInteractions.allowCanvasHold(
     toolId = state.activeTool?.tool,
     eyedropperActive = state.eyedropperActive,
@@ -810,7 +823,7 @@ private fun ZoomableCanvas(
   )
   val holdCompareModifier = if (holdAllowed) {
     Modifier.pointerInput(density) {
-      val slopPx = StageInteractions.TOUCH_SLOP_DP * density.density
+      val slopPx = StageInteractions.HOLD_SLOP_DP * density.density
       awaitEachGesture {
         val down = awaitFirstDown(requireUnconsumed = false)
         if (down.isConsumed) return@awaitEachGesture

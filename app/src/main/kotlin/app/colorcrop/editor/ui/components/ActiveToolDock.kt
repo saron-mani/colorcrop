@@ -62,8 +62,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import android.view.HapticFeedbackConstants
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
+import app.colorcrop.editor.ui.StageInteractions
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -258,12 +261,14 @@ private fun DialSlider(
   val pct = if (span > 0.0) ((current - param.min) / span).coerceIn(0.0, 1.0) else 0.0
   val density = LocalDensity.current
   val densityScale = density.density
+  val view = LocalView.current
+  var lastZeroSnapped by remember(activeTool.tool, param.id) { mutableStateOf(current == 0.0 && param.min < 0.0 && param.max > 0.0) }
 
   Column(modifier = Modifier.fillMaxWidth()) {
     Box(
       modifier = Modifier
         .fillMaxWidth()
-        .padding(horizontal = 16.dp, vertical = 2.dp),
+        .padding(horizontal = StageInteractions.SLIDER_SAFE_MARGIN_DP.dp, vertical = 2.dp),
       contentAlignment = Alignment.Center,
     ) {
       val ssDivider = UiRefColors.Divider
@@ -273,9 +278,9 @@ private fun DialSlider(
       val ssThumb = UiRefColors.TextPrimary
       Canvas(
         modifier = Modifier
-          .widthIn(max = 280.dp)
+          .widthIn(max = 320.dp)
           .fillMaxWidth()
-          .height(if (compact) 24.dp else 32.dp)
+          .height(44.dp)
           .pointerInput(activeTool.tool, param.id, index, densityScale) {
             val insetPx = 8.dp.toPx()
             val trackWidthPx = size.width.toFloat()
@@ -290,6 +295,7 @@ private fun DialSlider(
               try {
                 while (true) {
                   val event = awaitPointerEvent()
+                  if (event.changes.count { it.pressed } > 1) break
                   val change = event.changes.firstOrNull { it.id == down.id } ?: break
                   if (!change.pressed) {
                     change.consume()
@@ -297,7 +303,15 @@ private fun DialSlider(
                   }
                   val dx = change.position.x - down.position.x
                   if (kotlin.math.abs(dx) > 2f * densityScale) moved = true
-                  if (dx != 0f) viewModel.scrubActiveParamBy(dx, densityScale, activeParamSpec.id)
+                  if (dx != 0f) {
+                    viewModel.scrubActiveParamBy(dx, densityScale, activeParamSpec.id)
+                    val nowVal = viewModel.activeParamValue(activeParamSpec, viewModel.uiState.value.edit.activeTool)
+                    val atZero = activeParamSpec.min < 0.0 && activeParamSpec.max > 0.0 && nowVal == 0.0
+                    if (atZero && !lastZeroSnapped) {
+                      view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    }
+                    lastZeroSnapped = atZero
+                  }
                   change.consume()
                 }
               } finally {
@@ -307,8 +321,15 @@ private fun DialSlider(
               if (!moved && trackWidthPx > 2f * insetPx) {
                 val localPct = ((down.position.x - insetPx) / (trackWidthPx - 2f * insetPx)).coerceIn(0f, 1f)
                 val raw = activeParamSpec.min + localPct * (activeParamSpec.max - activeParamSpec.min)
-                val snapped = activeParamSpec.snap(raw)
-                viewModel.setActiveParamValue(activeParamSpec.id, snapped.value)
+                val (snappedValue, atZero) = StageInteractions.snapWithZeroDetent(
+                  raw,
+                  activeParamSpec.min,
+                  activeParamSpec.max,
+                  activeParamSpec.step,
+                )
+                if (atZero) view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                lastZeroSnapped = atZero
+                viewModel.setActiveParamValue(activeParamSpec.id, snappedValue)
               }
             }
           },
@@ -1315,7 +1336,6 @@ fun ActiveToolDock(
   compact: Boolean = false,
 ) {
   val activeTool = state.activeTool ?: return
-  val actionHit = if (compact) 44.dp else 48.dp
   val actionIcon = if (compact) 22.dp else 24.dp
 
   Column(
@@ -1356,18 +1376,22 @@ fun ActiveToolDock(
       )
     }
 
-    // Action bar — 56 dp, cancel #9E9E9E left, tool controls center, apply amber right.
+    // Generous breathing room between slider/options and action buttons prevents misclicks.
+    Spacer(modifier = Modifier.height(10.dp))
+
+    // Action bar — 56 dp, 48 dp min hit targets on cancel / apply / center buttons.
+    val dockView = LocalView.current
     Row(
       modifier = Modifier
         .fillMaxWidth()
-        .height(if (compact) 48.dp else 56.dp)
-        .padding(horizontal = 12.dp),
+        .height(56.dp)
+        .padding(horizontal = 8.dp),
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.SpaceBetween,
     ) {
       Box(
         modifier = Modifier
-          .size(actionHit)
+          .size(48.dp)
           .clip(CircleShape)
           .clickable(role = Role.Button, onClick = viewModel::cancelActiveTool),
         contentAlignment = Alignment.Center,
@@ -1538,9 +1562,12 @@ fun ActiveToolDock(
       }
       Box(
         modifier = Modifier
-          .size(actionHit)
+          .size(48.dp)
           .clip(CircleShape)
-          .clickable(role = Role.Button) { viewModel.applyActiveTool() },
+          .clickable(role = Role.Button) {
+            dockView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            viewModel.applyActiveTool()
+          },
         contentAlignment = Alignment.Center,
       ) {
         Icon(
@@ -1561,23 +1588,35 @@ private fun ActionCircleButton(
   background: Color,
   tint: Color,
   onClick: () -> Unit,
-  size: Dp = SsDimens.ActionCircle,
+  size: Dp = 48.dp,
   iconSize: Dp = SsDimens.ActionIconSize,
   iconRotation: Float = 0f,
 ) {
+  val view = LocalView.current
+  val hitSize = if (size < 48.dp) 48.dp else size
   Box(
     modifier = Modifier
-      .size(size)
+      .size(hitSize)
       .clip(CircleShape)
-      .background(background)
-      .clickable(role = Role.Button, onClick = onClick),
+      .clickable(role = Role.Button) {
+        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        onClick()
+      },
     contentAlignment = Alignment.Center,
   ) {
-    Icon(
-      imageVector = icon,
-      contentDescription = contentDescription,
-      tint = tint,
-      modifier = Modifier.size(iconSize).rotate(iconRotation),
-    )
+    Box(
+      modifier = Modifier
+        .size(size)
+        .clip(CircleShape)
+        .background(background),
+      contentAlignment = Alignment.Center,
+    ) {
+      Icon(
+        imageVector = icon,
+        contentDescription = contentDescription,
+        tint = tint,
+        modifier = Modifier.size(iconSize).rotate(iconRotation),
+      )
+    }
   }
 }

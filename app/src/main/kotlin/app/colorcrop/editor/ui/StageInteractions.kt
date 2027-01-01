@@ -23,8 +23,20 @@ enum class DragAxis { UNDECIDED, HORIZONTAL, VERTICAL }
  * dp-based constants so the feel is identical on every screen.
  */
 object StageInteractions {
-    /** Axis lock slop (~10 dp). */
-    const val TOUCH_SLOP_DP = 10f
+    /** Axis lock slop (18 dp) so slight jitters never lock prematurely. */
+    const val TOUCH_SLOP_DP = 18f
+
+    /** Clear directional bias (1.6x) required before locking horizontal vs vertical. */
+    const val AXIS_BIAS_RATIO = 1.6f
+
+    /** Strict movement slop (< 8 dp) for idle canvas hold-to-compare. */
+    const val HOLD_SLOP_DP = 8f
+
+    /** Horizontal system-gesture safe inset (20 dp) for full-width sliders. */
+    const val SLIDER_SAFE_MARGIN_DP = 20f
+
+    /** Gentle magnetic zero-detent radius (±1.5 units) on bipolar sliders. */
+    const val ZERO_DETENT_RADIUS = 1.5
 
     /** One vertical parameter-menu row per ~44 dp of finger travel. */
     const val PARAM_ROW_DP = 44f
@@ -35,8 +47,8 @@ object StageInteractions {
     const val SELECTIVE_MIN_UV = 0.02
     const val SELECTIVE_MAX_UV = 0.98
 
-    /** 44 dp diameter touch target for selective points and the radius handle. */
-    const val SELECTIVE_HIT_ZONE_DP = 44f
+    /** 48 dp minimum diameter touch target for selective points and the radius handle. */
+    const val SELECTIVE_HIT_ZONE_DP = 48f
     const val SELECTIVE_HIT_RADIUS_DP = SELECTIVE_HIT_ZONE_DP * 0.5f
 
     /** Loupe is centred this many dp above the finger so the point stays visible. */
@@ -49,37 +61,71 @@ object StageInteractions {
 
     /** Tools whose stage overlay consumes presses for drawing/handles: no hold-compare. */
     val NO_HOLD_COMPARE_TOOLS: Set<String> = setOf(
-        "crop", "selective", "brush", "healing", "text", "doubleExposure",
+        "crop", "selective", "brush", "healing", "text", "doubleExposure", "overlay",
     )
 
     /**
      * Whether pressing and holding on the photo canvas may show the original
-     * photo. Always off during split compare, while the white-balance
-     * eyedropper is armed, and for tools whose overlay owns stage presses.
+     * photo. Idle mode ONLY (never during split compare or active tools;
+     * active tools use the dedicated top-bar Compare button).
      */
     fun allowCanvasHold(toolId: String?, eyedropperActive: Boolean, splitEnabled: Boolean): Boolean {
         if (splitEnabled) return false
-        if (toolId == null) return true
-        if (eyedropperActive && toolId == "whiteBalance") return false
-        return toolId !in NO_HOLD_COMPARE_TOOLS
+        if (eyedropperActive) return false
+        return toolId == null
     }
 
-    /** True when a held finger stayed inside the axis-lock slop (no drag/pinch). */
+    /** True when a held finger stayed strictly inside [slopPx] (no drag/pinch). */
     fun withinHoldSlop(
         startX: Float,
         startY: Float,
         x: Float,
         y: Float,
         slopPx: Float,
-    ): Boolean = hypot(x - startX, y - startY) <= slopPx
+    ): Boolean = hypot(x - startX, y - startY) < slopPx
 
-    /** Locks the drag axis after [slopPx] of travel; the dominant axis wins. */
+    /**
+     * Locks the drag axis after [slopPx] of travel only when one axis exceeds
+     * the other by [AXIS_BIAS_RATIO] (1.6x). Slightly diagonal drags stay
+     * [DragAxis.UNDECIDED] so accidental vertical slips never pop the param menu.
+     */
     fun lockAxis(dxPx: Float, dyPx: Float, slopPx: Float): DragAxis {
         val ax = abs(dxPx)
         val ay = abs(dyPx)
         if (max(ax, ay) < slopPx) return DragAxis.UNDECIDED
-        return if (ax > ay) DragAxis.HORIZONTAL else DragAxis.VERTICAL
+        return when {
+            ax >= ay * AXIS_BIAS_RATIO -> DragAxis.HORIZONTAL
+            ay >= ax * AXIS_BIAS_RATIO -> DragAxis.VERTICAL
+            else -> DragAxis.UNDECIDED
+        }
     }
+
+    /**
+     * Snaps a slider value to step increments with a gentle magnetic zero
+     * detent (±[zeroRadius], default `1.5` units) on bipolar ranges (`min < 0 < max`).
+     * Returns `(value, snappedToZero)`.
+     */
+    fun snapWithZeroDetent(
+        raw: Double,
+        min: Double,
+        max: Double,
+        step: Double,
+        zeroRadius: Double = ZERO_DETENT_RADIUS,
+    ): Pair<Double, Boolean> {
+        val clamped = raw.coerceIn(min, max)
+        if (min < 0.0 && max > 0.0 && abs(clamped) <= zeroRadius) {
+            return 0.0 to true
+        }
+        val safeStep = if (step > 0.0) step else 1.0
+        val stepped = Math.round((clamped - min) / safeStep) * safeStep + min
+        val rounded = Math.round(stepped * 1000.0) / 1000.0
+        val finalVal = (if (rounded == 0.0) 0.0 else rounded).coerceIn(min, max)
+        return finalVal to (min < 0.0 && max > 0.0 && finalVal == 0.0)
+    }
+
+    /** True when [timeMs] is within [toleranceMs] of any keyframe timestamp in [markers]. */
+    fun isNearKeyframe(timeMs: Long, markers: List<Long>, toleranceMs: Long = 80L): Boolean =
+        markers.any { abs(it - timeMs) <= toleranceMs }
 
     /** Maps a canvas touch delta to a raw parameter value from a captured start value. */
     fun scrubRaw(

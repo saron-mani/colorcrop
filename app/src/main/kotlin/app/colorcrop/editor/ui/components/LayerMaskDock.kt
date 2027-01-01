@@ -10,10 +10,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import android.view.HapticFeedbackConstants
+import androidx.compose.ui.platform.LocalView
+import app.colorcrop.editor.ui.StageInteractions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.Brush
@@ -88,8 +92,8 @@ fun LayerMaskDock(
     Column(
       modifier = Modifier
         .fillMaxWidth()
-        .padding(horizontal = 16.dp, vertical = if (compact) 4.dp else 8.dp),
-      verticalArrangement = Arrangement.spacedBy(if (compact) 2.dp else 4.dp),
+        .padding(horizontal = StageInteractions.SLIDER_SAFE_MARGIN_DP.dp, vertical = if (compact) 4.dp else 8.dp),
+      verticalArrangement = Arrangement.spacedBy(if (compact) 2.dp else 6.dp),
     ) {
       Row(
         modifier = Modifier.fillMaxWidth(),
@@ -150,17 +154,20 @@ fun LayerMaskDock(
         valueRange = 5f..100f,
         enabled = editor.mode != MaskBrushMode.MOVE,
         colors = sliderColors,
-        modifier = Modifier.fillMaxWidth().height(if (compact) 26.dp else 30.dp),
+        modifier = Modifier.fillMaxWidth().height(if (compact) 32.dp else 36.dp),
       )
     }
 
+    Spacer(modifier = Modifier.height(10.dp))
+
+    val view = LocalView.current
     Row(
       modifier = Modifier
         .fillMaxWidth()
-        .height(if (compact) 48.dp else 56.dp)
-        .padding(horizontal = 6.dp),
+        .height(56.dp)
+        .padding(horizontal = 4.dp),
       verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(4.dp),
+      horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
       DockIconAction(
         icon = Icons.Outlined.Close,
@@ -219,7 +226,10 @@ fun LayerMaskDock(
         icon = Icons.Outlined.Check,
         contentDescription = "Apply mask",
         tint = SsTheme.accent,
-        onClick = onApply,
+        onClick = {
+          view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+          onApply()
+        },
       )
     }
   }
@@ -235,10 +245,11 @@ private fun ModeSegment(
   val shape = RoundedCornerShape(8.dp)
   Row(
     modifier = Modifier
+      .heightIn(min = 48.dp)
       .clip(shape)
       .background(if (selected) SsTheme.accent else Color.Transparent)
       .clickable(role = Role.Tab, onClick = onClick)
-      .padding(horizontal = 10.dp, vertical = 7.dp),
+      .padding(horizontal = 10.dp, vertical = 8.dp),
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.spacedBy(4.dp),
   ) {
@@ -268,7 +279,7 @@ private fun DockIconAction(
 ) {
   Box(
     modifier = Modifier
-      .size(44.dp)
+      .size(48.dp)
       .clip(RoundedCornerShape(12.dp))
       .clickable(role = Role.Button, onClick = onClick),
     contentAlignment = Alignment.Center,
