@@ -39,6 +39,10 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.Condition
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 import kotlin.coroutines.coroutineContext
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -273,15 +277,16 @@ class AgslVideoExporter(private val context: Context) {
 
             stThread = HandlerThread("colorcrop-video-st").apply { start() }
             val stHandler = Handler(stThread.looper)
-            val frameLock = Object()
+            val frameLock = ReentrantLock()
+            val frameCondition = frameLock.newCondition()
             var frameAvailable = false
 
             surfaceTexture = SurfaceTexture(egl.oesTexId).apply {
                 setDefaultBufferSize(probe.encodedWidth.coerceAtLeast(1), probe.encodedHeight.coerceAtLeast(1))
                 setOnFrameAvailableListener({
-                    synchronized(frameLock) {
+                    frameLock.withLock {
                         frameAvailable = true
-                        frameLock.notifyAll()
+                        frameCondition.signalAll()
                     }
                 }, stHandler)
             }
@@ -323,8 +328,8 @@ class AgslVideoExporter(private val context: Context) {
             }
 
             fun drainEncoder(endOfStream: Boolean) {
-                val enc = encoder ?: return
-                val mx = muxer ?: return
+                val enc = encoder
+                val mx = muxer
                 var emptyEosPolls = 0
                 while (true) {
                     val outIdx = enc.dequeueOutputBuffer(encInfo, if (endOfStream) 10_000L else 0L)
@@ -416,13 +421,13 @@ class AgslVideoExporter(private val context: Context) {
                         val isEos = (decInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
                         val doRender = decInfo.size > 0 && !isEos
                         if (doRender) {
-                            synchronized(frameLock) { frameAvailable = false }
+                            frameLock.withLock { frameAvailable = false }
                         }
                         val rawPtsUs = decInfo.presentationTimeUs.coerceAtLeast(0L)
                         decoder.releaseOutputBuffer(outIdx, doRender)
 
                         if (doRender) {
-                            awaitFrameAvailable(frameLock, { frameAvailable }, isAlive)
+                            awaitFrameAvailable(frameLock, frameCondition, { frameAvailable }, isAlive)
                             egl.makeDecodeCurrent()
                             surfaceTexture.updateTexImage()
                             surfaceTexture.getTransformMatrix(stMatrix)
@@ -666,19 +671,20 @@ class AgslVideoExporter(private val context: Context) {
     }
 
     private fun awaitFrameAvailable(
-        lock: Object,
+        lock: ReentrantLock,
+        condition: Condition,
         isReady: () -> Boolean,
         isAlive: () -> Boolean,
     ) {
         val deadlineNs = System.nanoTime() + FRAME_WAIT_TIMEOUT_NS
-        synchronized(lock) {
+        lock.withLock {
             while (!isReady()) {
                 if (!isAlive()) throw CancellationException("Export cancelled")
-                val remainingMs = (deadlineNs - System.nanoTime()) / 1_000_000L
-                if (remainingMs <= 0L) {
+                val remainingNs = deadlineNs - System.nanoTime()
+                if (remainingNs <= 0L) {
                     throw IOException("Timed out waiting for decoded video frame")
                 }
-                lock.wait(minOf(remainingMs, 100L))
+                condition.await(minOf(remainingNs, 100_000_000L), TimeUnit.NANOSECONDS)
             }
         }
     }

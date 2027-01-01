@@ -393,3 +393,27 @@ Compose + Material 3 + AGSL `RuntimeShader`/`RenderEffect`, no NDK).
 9. **Automated shader/instrumentation coverage**: on-device shader compile smoke
    test for all 33 tools, frame-time metrics in benchmark builds, and a real
    large-image export regression test on a constrained test device.
+
+## 8. Deep Optimization Pass (O1) — 2027-01-01
+
+Static audit across `app/src/main/kotlin` (`engine/gpu/`, `engine/video/`, `engine/export/`, `engine/math/`, `ui/`, `EditorViewModel`, `MainActivity`). Exact leaks, wasted allocations, and compiler warnings found & fixed:
+
+| File | Finding | Fix |
+|---|---|---|
+| `ui/EditorScreen.kt` (`ZoomableCanvas`) | `BlurPyramid.build(bmp)` ran on shared `Dispatchers.Default` workers without calling `GpuStageRenderer.closeCurrentThread()`, permanently leaking an `ImageReader` + `HardwareRenderer` + `RenderNode` `StagePool` per worker thread, and could install a pyramid after coroutine cancellation. | Added `finally { GpuStageRenderer.closeCurrentThread() }`, guarded `setBlurPyramid` with `isActive`, and called `liveHost.retainOnlyTool(activeToolId)` on tool switches/close. |
+| `ui/LiveRenderEffect.kt` | (1) `auxSignature` serialized full `layer.params`, so dragging any `portrait` slider ran `PortraitMask.render` on the full preview bitmap (~24 MB transient arrays per tick) on the UI thread, and `brush`/`doubleExposure`/`curves` rebuilt aux textures on unrelated param ticks. (2) `auxCache`/`curvesCache`/`blurPyramid` retained dead bitmaps after switching away from a tool. | Keyed `auxSignature` strictly on texture inputs (`portrait`: `base` identity + `facePose`; `curves`: `CurvesLut.key`; `brush`: `strokes`; `doubleExposure`: `secondImageDataUrl` + `maskStrokes`). Added `retainOnlyTool(activeToolId)` dropping dead tool caches without recycling bitmaps mid-frame. |
+| `ui/EditorScreen.kt` (`ActiveToolOverlay`) | `lensBlur` allocated `PathEffect.dashPathEffect` + `Stroke` objects inside `Canvas` every frame; `brush`/`healing` parsed JSON stroke lists and allocated a **dead unused `Path()`** per stroke every draw frame; `curves` re-parsed spline points inside `Canvas`. | Hoisted `lensDash`/`lensInnerStroke`/`lensOuterStroke` via `remember(densityD)` and hoisted `parsedStrokes`/`parsedCurvePoints` via `remember(...)`; removed dead `Path()`. |
+| `ui/overlays/SelectiveOverlay.kt` | Allocated a new `Path()` for loupe clipping, `Stroke(2f * d)`, and re-parsed `params.selectivePoints()` inside `Canvas` on every drag frame. | Hoisted `loupeClipPath` (reused with `reset()`/`addOval`), `guideStroke`, and `parsedPoints = remember(params)`. |
+| `ui/video/KeyframeTimelineBar.kt` | Allocated a new `Path()` per keyframe diamond inside `Canvas` on every scrub/playback tick; recomputed `hasKeyframeAtHead`/`prevTarget`/`nextTarget` on every recomposition. | Hoisted a single reused `diamondPath` (`reset()`) and memoized keyframe queries with `remember(tracks, activeLayerId, playhead)`. |
+| `ui/components/ActiveToolDock.kt` | Recreated `names`, `swatches`, zone/channel/size `listOf(...)` on every recomposition. | Hoisted to top-level `private val` constants. |
+| `engine/video/VideoShare.kt` | Deleted previous `video_share_*` cache files *before* the new copy succeeded, left partial files on failure, and spawned an unnamed non-daemon `Thread`. | Prune older share files only after copy succeeds, delete partial output on throw, and name/mark worker thread `isDaemon = true`. |
+| `ui/EditorViewModel.kt` + `MainActivity.kt` + `VideoMemoryTrim.kt` | `onTrimMemory` did not evict the `VideoFrameScrubber` 8-frame LRU cache under system pressure; `onLowMemory` referenced deprecated `ComponentCallbacks2.TRIM_MEMORY_COMPLETE`. | Call `videoFrameScrubber?.evictAll()` safely in `onTrimMemory` (never recycles bitmaps Compose may draw); replaced deprecated constant with `VideoMemoryTrim.LEVEL_LOW_MEMORY = 80`. |
+| `engine/math/CropMath.kt` | Redundant `else -> Unit` warning on exhaustive `when`. | Removed dead branch. |
+| `engine/video/AgslVideoExporter.kt` | Kotlin warnings for `java.lang.Object()` monitor lock and redundant `?: return` on non-null local `encoder`/`muxer`. | Replaced `Object()`/`wait`/`notifyAll` with `ReentrantLock` + `Condition` (`awaitNanos`) and removed redundant elvis operators. |
+
+**Notes / verified already clean:**
+- `VideoFrameScrubber` uses a bounded 8-frame 100 ms `FrameLruCache` with safe drop-on-evict, `OPTION_CLOSEST_SYNC` / `OPTION_CLOSEST`, and serialized `retriever.release()`.
+- `VideoFramePickerScreen` serializes `MediaMetadataRetriever` on one daemon executor and safely retires/releases superseded scrub frames.
+- `EditorViewModel.updateState` skips redundant `HardwarePreviewEngine` renders while `LiveToolSupport.isLiveActive` stays true (`if (!forceRender && nowLive && wasLive) return`).
+- `EditorViewModel.Factory.loadCatalog` reads the small bundled `tools.json` synchronously on ViewModel creation so initial composition has the catalog immediately (documented tradeoff; zero disk decoding of images/videos on the main thread).
+- `ExportPipeline`, `ExportSaver`, `ExportAuxProvider`, `MediaUriClassifier`, and `VideoMediaLoader` close all streams/cursors/descriptors/retrievers and recycle transient bitmaps on every path.

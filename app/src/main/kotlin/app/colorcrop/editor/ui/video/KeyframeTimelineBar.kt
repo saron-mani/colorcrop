@@ -71,13 +71,14 @@ fun KeyframeTimelineBar(
   val surface = SsTheme.surfaceCard
 
   val activeLayerId = viewModel.activeVideoKeyframeLayerId(state)
-  val hasKeyframeAtHead = activeLayerId != null &&
-    KeyframeEvaluator.hasKeyframeAt(tracks, activeLayerId, playhead)
-  val prevTarget = activeLayerId?.let {
-    KeyframeEvaluator.prevKeyframeMs(tracks, playhead, it)
+  val hasKeyframeAtHead = remember(tracks, activeLayerId, playhead) {
+    activeLayerId != null && KeyframeEvaluator.hasKeyframeAt(tracks, activeLayerId, playhead)
   }
-  val nextTarget = activeLayerId?.let {
-    KeyframeEvaluator.nextKeyframeMs(tracks, playhead, it)
+  val prevTarget = remember(tracks, activeLayerId, playhead) {
+    activeLayerId?.let { KeyframeEvaluator.prevKeyframeMs(tracks, playhead, it) }
+  }
+  val nextTarget = remember(tracks, activeLayerId, playhead) {
+    activeLayerId?.let { KeyframeEvaluator.nextKeyframeMs(tracks, playhead, it) }
   }
   val markers = remember(tracks, activeLayerId) {
     val out = LinkedHashSet<Long>()
@@ -87,6 +88,7 @@ fun KeyframeTimelineBar(
     }
     out.sorted()
   }
+  val diamondPath = remember { Path() }
 
   Column(
     modifier = modifier
@@ -207,14 +209,13 @@ fun KeyframeTimelineBar(
       for (ts in markers) {
         val x = inset + (ts.toFloat() / duration.toFloat()).coerceIn(0f, 1f) * trackW
         val r = diamondRadius
-        val path = Path().apply {
-          moveTo(x, midY - r)
-          lineTo(x + r, midY)
-          lineTo(x, midY + r)
-          lineTo(x - r, midY)
-          close()
-        }
-        drawPath(path, color = KeyframeGold)
+        diamondPath.reset()
+        diamondPath.moveTo(x, midY - r)
+        diamondPath.lineTo(x + r, midY)
+        diamondPath.lineTo(x, midY + r)
+        diamondPath.lineTo(x - r, midY)
+        diamondPath.close()
+        drawPath(diamondPath, color = KeyframeGold)
       }
       val thumbX = inset + trackW * progress
       drawCircle(color = bg, center = Offset(thumbX, midY), radius = 8.dp.toPx())

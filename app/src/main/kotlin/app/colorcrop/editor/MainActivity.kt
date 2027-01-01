@@ -1,6 +1,5 @@
 package app.colorcrop.editor
 
-import android.content.ComponentCallbacks2
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -28,6 +27,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.colorcrop.editor.engine.io.SharedImageImporter
 import app.colorcrop.editor.engine.video.MediaUriClassifier
+import app.colorcrop.editor.engine.video.VideoMemoryTrim
 import app.colorcrop.editor.ui.EditorScreen
 import app.colorcrop.editor.ui.EditorViewModel
 import app.colorcrop.editor.ui.theme.ColorCropTheme
@@ -161,7 +161,7 @@ class MainActivity : ComponentActivity() {
   /** Older low-memory callback: treat it as the strongest trim level. */
   override fun onLowMemory() {
     super.onLowMemory()
-    editorViewModel?.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_COMPLETE)
+    editorViewModel?.onTrimMemory(VideoMemoryTrim.LEVEL_LOW_MEMORY)
   }
 
   /** Accepts image/video shares (ACTION_SEND) and edits (ACTION_EDIT) via EXTRA_STREAM or data. */

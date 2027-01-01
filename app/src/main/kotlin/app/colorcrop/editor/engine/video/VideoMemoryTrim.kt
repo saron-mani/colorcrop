@@ -11,6 +11,9 @@ object VideoMemoryTrim {
     /** `ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN` (level 20). */
     const val LEVEL_UI_HIDDEN: Int = 20
 
+    /** Equivalent to legacy severe low-memory pressure (level 80, avoids deprecated API constant). */
+    const val LEVEL_LOW_MEMORY: Int = 80
+
     /** Whether non-essential temporary caches should be deleted. */
     fun shouldTrimCaches(level: Int): Boolean = level >= LEVEL_RUNNING_LOW
 

@@ -2960,6 +2960,8 @@ class EditorViewModel(
    */
   fun onTrimMemory(level: Int) {
     if (!VideoMemoryTrim.shouldTrimCaches(level)) return
+    // Evict cached scrub frames safely (does not recycle bitmaps Compose may draw).
+    videoFrameScrubber?.evictAll()
     val ctx = appContext ?: return
     val exportBusy = _uiState.value.videoExport is VideoExportUiState.Progress
     viewModelScope.launch(ioDispatcher) {

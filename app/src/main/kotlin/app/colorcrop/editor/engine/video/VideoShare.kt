@@ -24,20 +24,24 @@ object VideoShare {
     /** Share caption matching the photo export, with the output file name. */
     fun message(name: String): String = "Edited with colorCrop ($name)"
 
-    /** Cheap deterministic share file in `cacheDir/shared` (keeps only the newest). */
+    /** Deterministic destination path in `cacheDir/shared` for a share copy. */
     fun shareFile(context: Context, name: String): File {
         val dir = File(context.cacheDir, "shared")
         if (!dir.exists()) dir.mkdirs()
-        // Remove older video share files so the cache does not grow.
-        runCatching {
-            dir.listFiles()?.forEach { f ->
-                if (f.name.startsWith("video_share_")) f.delete()
-            }
-        }
         val safe = name.map { ch ->
             if (ch.isLetterOrDigit() || ch == '_' || ch == '-' || ch == '.') ch else '_'
         }.joinToString("").ifEmpty { "video.mp4" }
         return File(dir, "video_share_$safe")
+    }
+
+    private fun pruneOldShareFiles(dir: File, keep: File) {
+        runCatching {
+            dir.listFiles()?.forEach { f ->
+                if (f.name.startsWith("video_share_") && f.absolutePath != keep.absolutePath) {
+                    f.delete()
+                }
+            }
+        }
     }
 
     /** Builds the `ACTION_SEND` chooser for an exported MP4 file. */
@@ -63,22 +67,26 @@ object VideoShare {
     fun shareExportedVideo(context: Context, exportedUri: Uri, name: String) {
         val appContext = context.applicationContext
         val mainHandler = Handler(Looper.getMainLooper())
-        Thread {
+        Thread({
+            var target: File? = null
             try {
                 val file = shareFile(appContext, name)
+                target = file
                 val input = appContext.contentResolver.openInputStream(exportedUri)
                     ?: throw IllegalStateException("Cannot open exported video")
                 input.use { source ->
                     file.outputStream().use { out -> source.copyTo(out) }
                 }
+                file.parentFile?.let { pruneOldShareFiles(it, file) }
                 mainHandler.post {
                     runCatching {
                         appContext.startActivity(buildShareIntent(appContext, file, name))
                     }
                 }
             } catch (_: Throwable) {
+                target?.let { runCatching { if (it.exists()) it.delete() } }
                 // Sharing is best-effort; the export itself already succeeded.
             }
-        }.start()
+        }, "colorcrop-video-share").apply { isDaemon = true }.start()
     }
 }

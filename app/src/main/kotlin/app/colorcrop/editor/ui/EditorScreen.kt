@@ -141,9 +141,11 @@ import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import app.colorcrop.editor.engine.export.GpuStageRenderer
 import app.colorcrop.editor.engine.gpu.BlurPyramid
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -520,6 +522,7 @@ private fun ZoomableCanvas(
   val activeToolId = state.activeTool?.tool
   LaunchedEffect(baseFrame?.bitmap, activeToolId) {
     val bmp = baseFrame?.bitmap
+    liveHost.retainOnlyTool(activeToolId)
     liveHost.setBaseBitmap(bmp)
     if (activeToolId == "lensBlur" && bmp != null && !bmp.isRecycled && !liveHost.hasBlurPyramidFor(bmp)) {
       val pyramid = withContext(Dispatchers.Default) {
@@ -528,9 +531,13 @@ private fun ZoomableCanvas(
         } catch (t: Throwable) {
           android.util.Log.e("LiveRenderEffect", "LensBlur pyramid build failed", t)
           null
+        } finally {
+          // Close the ImageReader/HardwareRenderer pool on shared Default workers
+          // so opening Lens Blur never leaks native GPU surfaces per worker thread.
+          GpuStageRenderer.closeCurrentThread()
         }
       }
-      if (pyramid != null) {
+      if (pyramid != null && isActive) {
         liveHost.setBlurPyramid(bmp, pyramid)
         blurPyramidVersion += 1
       }
@@ -1332,6 +1339,39 @@ private fun ActiveToolOverlay(
   val ssDanger = SsTheme.danger
   val ssSelectPoint = SsTheme.selectPoint
   val ssBorderSoft = SsTheme.borderSoft
+  // Hoist draw objects & parsed overlay lists outside Canvas draw blocks.
+  val lensDash = remember(densityD) {
+    PathEffect.dashPathEffect(floatArrayOf(10f * densityD, 8f * densityD), 0f)
+  }
+  val lensInnerStroke = remember(densityD) { Stroke(width = 2f * densityD) }
+  val lensOuterStroke = remember(densityD, lensDash) { Stroke(width = 1.5f * densityD, pathEffect = lensDash) }
+  val parsedStrokes = remember(toolId, params) {
+    if (toolId == "brush" || toolId == "healing") {
+      val rawStrokes = params["strokes"] as? List<*> ?: emptyList<Any?>()
+      rawStrokes.mapNotNull { item ->
+        when (item) {
+          is BrushStroke -> item
+          is Map<*, *> -> BrushStroke.fromJson(item)
+          else -> null
+        }
+      }
+    } else {
+      emptyList()
+    }
+  }
+  val parsedCurvePoints = remember(toolId, state.curvesChannel, params) {
+    if (toolId == "curves") {
+      val key = when (state.curvesChannel) {
+        "r" -> "rPoints"
+        "g" -> "gPoints"
+        "b" -> "bPoints"
+        else -> "rgbPoints"
+      }
+      CurvePresets.parseCurvePoints(params[key]) ?: emptyList()
+    } else {
+      emptyList()
+    }
+  }
   Canvas(modifier = Modifier.fillMaxSize().then(overlayPointerModifier)) {
     when (toolId) {
       "lensBlur" -> {
@@ -1350,7 +1390,6 @@ private fun ActiveToolOverlay(
         )
         val center = Offset(geom.centerPxX, geom.centerPxY)
         if (guideA > 0.01f) {
-          val dash = PathEffect.dashPathEffect(floatArrayOf(10f * densityD, 8f * densityD), 0f)
           if (linear) {
             LensBlurGuides.linearLines(geom).forEach { line ->
               drawLine(
@@ -1362,7 +1401,7 @@ private fun ActiveToolOverlay(
                 start = Offset(line.startX, line.startY),
                 end = Offset(line.endX, line.endY),
                 strokeWidth = (if (line.dashed) 1.5f else 2f) * densityD,
-                pathEffect = if (line.dashed) dash else null,
+                pathEffect = if (line.dashed) lensDash else null,
               )
             }
           } else {
@@ -1370,13 +1409,13 @@ private fun ActiveToolOverlay(
               color = Color.White.copy(alpha = 0.9f * guideA),
               center = center,
               radius = geom.innerRadiusPx,
-              style = Stroke(width = 2f * densityD),
+              style = lensInnerStroke,
             )
             drawCircle(
               color = ssAccent.copy(alpha = 0.85f * guideA),
               center = center,
               radius = geom.outerRadiusPx,
-              style = Stroke(width = 1.5f * densityD, pathEffect = dash),
+              style = lensOuterStroke,
             )
           }
           // Ring resize / linear angle handle on the +normal boundary.
@@ -1392,7 +1431,7 @@ private fun ActiveToolOverlay(
           color = Color.White.copy(alpha = 0.95f * centerA),
           center = center,
           radius = 8f * densityD,
-          style = Stroke(width = 2f * densityD),
+          style = lensInnerStroke,
         )
         drawCircle(color = ssAccent.copy(alpha = centerA), center = center, radius = 4.5f * densityD)
       }
@@ -1433,35 +1472,17 @@ private fun ActiveToolOverlay(
         drawCircle(color = ssAccent, center = center, radius = 4.5f * densityD)
       }
       "brush", "healing" -> {
-        // Strokes are stored as canonical JSON maps in params; accept typed
-        // BrushStroke values too so the overlay never casts a List<Map> to
-        // List<BrushStroke> (ClassCastException in release builds).
-        val rawStrokes = params["strokes"] as? List<*> ?: emptyList<Any?>()
-        val strokes = rawStrokes.mapNotNull { item ->
-          when (item) {
-            is BrushStroke -> item
-            is Map<*, *> -> BrushStroke.fromJson(item)
-            else -> null
-          }
-        }
-        strokes.forEach { stroke: BrushStroke ->
-          if (stroke.points.isNotEmpty()) {
-            val path = androidx.compose.ui.graphics.Path()
-            stroke.points.forEachIndexed { i: Int, p: app.colorcrop.editor.engine.model.Point2D ->
-              val pos = uvToPx(p.x, p.y)
-              if (i == 0) path.moveTo(pos.x, pos.y) else path.lineTo(pos.x, pos.y)
-            }
-            stroke.points.forEachIndexed { i: Int, p: app.colorcrop.editor.engine.model.Point2D ->
-              if (i > 0) {
-                val prevPos = uvToPx(stroke.points[i - 1].x, stroke.points[i - 1].y)
-                val currPos = uvToPx(p.x, p.y)
-                drawLine(
-                  color = if (stroke.eraser) ssDanger else ssSelectPoint,
-                  start = prevPos,
-                  end = currPos,
-                  strokeWidth = (stroke.size * 100).toFloat().coerceIn(2f, 40f),
-                )
-              }
+        parsedStrokes.forEach { stroke: BrushStroke ->
+          if (stroke.points.size >= 2) {
+            for (i in 1 until stroke.points.size) {
+              val prevPos = uvToPx(stroke.points[i - 1].x, stroke.points[i - 1].y)
+              val currPos = uvToPx(stroke.points[i].x, stroke.points[i].y)
+              drawLine(
+                color = if (stroke.eraser) ssDanger else ssSelectPoint,
+                start = prevPos,
+                end = currPos,
+                strokeWidth = (stroke.size * 100).toFloat().coerceIn(2f, 40f),
+              )
             }
           }
         }
@@ -1482,14 +1503,7 @@ private fun ActiveToolOverlay(
         )
       }
       "curves" -> {
-        val channel = state.curvesChannel
-        val key = when (channel) {
-          "r" -> "rPoints"
-          "g" -> "gPoints"
-          "b" -> "bPoints"
-          else -> "rgbPoints"
-        }
-        val points = CurvePresets.parseCurvePoints(params[key]) ?: emptyList()
+        val points = parsedCurvePoints
         if (points.size >= 2) {
           val graphWidth = widthPx * 0.6f
           val graphHeight = heightPx * 0.3f

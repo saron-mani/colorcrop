@@ -9,6 +9,7 @@ import android.util.Log
 import app.colorcrop.editor.engine.gpu.AgslProgramCache
 import app.colorcrop.editor.engine.gpu.AuxTexture
 import app.colorcrop.editor.engine.gpu.BlurPyramid
+import app.colorcrop.editor.engine.gpu.CurvesLut
 import app.colorcrop.editor.engine.gpu.CurvesLutCache
 import app.colorcrop.editor.engine.gpu.StackRenderer
 import app.colorcrop.editor.engine.gpu.ToolAuxInputs
@@ -94,6 +95,30 @@ class LiveRenderEffect {
 
     fun setAuxProvider(provider: StackRenderer.AuxProvider) {
         auxProvider = provider
+    }
+
+    /**
+     * Drops aux caches belonging to tools other than [activeToolId] (without
+     * recycling bitmaps mid-frame so RenderThread stays safe). Called when
+     * switching or closing tools so dead bitmaps are freed promptly.
+     */
+    fun retainOnlyTool(activeToolId: String?) {
+        if (activeToolId == null) {
+            auxCache.clear()
+            maskCache = null
+            curvesCache.clear()
+            blurPyramidBase = null
+            blurPyramid = null
+            return
+        }
+        auxCache.keys.removeAll { it != activeToolId }
+        if (activeToolId != "curves") {
+            curvesCache.clear()
+        }
+        if (activeToolId != "lensBlur") {
+            blurPyramidBase = null
+            blurPyramid = null
+        }
     }
 
     /**
@@ -227,14 +252,17 @@ class LiveRenderEffect {
 
     private fun auxSignature(layer: EditLayer, width: Int, height: Int): String {
         val maskSig = layer.mask?.let { m -> m.strokes.toString() } ?: ""
-        // Portrait's face mask is rasterized from the base frame pixels, so a
-        // new base bitmap must invalidate its cached mask as well.
-        val baseSig = if (layer.tool == "portrait") {
-            "|base=${System.identityHashCode(baseBitmap)}"
-        } else {
-            ""
+        // Key each aux cache strictly on the inputs that actually change the
+        // auxiliary texture so slider drags stay uniform-only (no full-res CPU
+        // mask or LUT rebuilds on every tick).
+        val specific = when (layer.tool) {
+            "portrait" -> "base=${System.identityHashCode(baseBitmap)}|face=${layer.params["facePose"]}"
+            "curves" -> CurvesLut.key(layer.params)
+            "brush" -> "strokes=${layer.params["strokes"]}"
+            "doubleExposure" -> "second=${layer.params["secondImageDataUrl"]}|mask=${layer.params["maskStrokes"]}"
+            else -> layer.params.toString()
         }
-        return "${layer.tool}|${layer.params}|$width x $height|$maskSig$baseSig"
+        return "${layer.tool}|$specific|$width x $height|$maskSig"
     }
 
     private fun buildAux(layer: EditLayer, width: Int, height: Int): ToolAuxInputs {

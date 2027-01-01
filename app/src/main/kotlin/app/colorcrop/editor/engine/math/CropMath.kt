@@ -337,7 +337,6 @@ object CropMath {
                 CropHandle.BOTTOM -> {
                     bottom = (start.bottom + dyNorm).coerceIn((start.top + minSpan).coerceAtMost(1.0), 1.0)
                 }
-                else -> Unit
             }
             return CropRect(
                 left.coerceIn(0.0, 1.0),

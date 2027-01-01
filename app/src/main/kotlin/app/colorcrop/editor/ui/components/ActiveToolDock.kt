@@ -378,6 +378,19 @@ private val TEXT_COLORS: List<Pair<String, String>> = listOf(
   "Red" to "#ff3b30", "Blue" to "#2f6bff", "Green" to "#34c759",
 )
 
+private val COLOR_BAND_NAMES: List<String> = listOf(
+  "Red", "Orange", "Yellow", "Green", "Aqua", "Blue", "Purple", "Magenta",
+)
+
+private val COLOR_BAND_SWATCHES: List<Color> = listOf(
+  Color(0xFFFF3B30), Color(0xFFFF9500), Color(0xFFFFE600), Color(0xFF34C759),
+  Color(0xFF32ADE6), Color(0xFF2F6BFF), Color(0xFFAF52DE), Color(0xFFFF2D92),
+)
+
+private val COLOR_GRADE_ZONES: List<String> = listOf("shadows", "midtones", "highlights")
+private val CURVES_CHANNELS: List<String> = listOf("rgb", "r", "g", "b")
+private val TEXT_SIZE_PRESETS: List<Int> = listOf(50, 75, 100, 150, 200)
+
 @Composable
 private fun ColorPickerStrips(
   title: String,
@@ -593,11 +606,6 @@ private fun ColorBandStrips(
   viewModel: EditorViewModel,
   params: app.colorcrop.editor.engine.model.JsonMap,
 ) {
-  val names = listOf("Red", "Orange", "Yellow", "Green", "Aqua", "Blue", "Purple", "Magenta")
-  val swatches = listOf(
-    Color(0xFFFF3B30), Color(0xFFFF9500), Color(0xFFFFE600), Color(0xFF34C759),
-    Color(0xFF32ADE6), Color(0xFF2F6BFF), Color(0xFFAF52DE), Color(0xFFFF2D92),
-  )
   Row(
     modifier = Modifier
       .fillMaxWidth()
@@ -618,7 +626,7 @@ private fun ColorBandStrips(
           modifier = Modifier
             .size(30.dp)
             .clip(CircleShape)
-            .background(swatches.getOrElse(band) { Color.Gray })
+            .background(COLOR_BAND_SWATCHES.getOrElse(band) { Color.Gray })
             .border(
               width = if (selected) 2.dp else 1.dp,
               color = if (selected) SsTheme.accent else SsTheme.borderSoft,
@@ -627,7 +635,7 @@ private fun ColorBandStrips(
         )
         Spacer(modifier = Modifier.height(SsDimens.Space4))
         Text(
-          text = names.getOrElse(band) { "" },
+          text = COLOR_BAND_NAMES.getOrElse(band) { "" },
           style = SsType.Body,
           color = if (selected) SsTheme.accent else SsTheme.textMuted,
           maxLines = 1,
@@ -756,7 +764,7 @@ private fun ColorGradeZoneStrips(
       .padding(horizontal = SsDimens.Space10, vertical = SsDimens.Space6),
     horizontalArrangement = Arrangement.spacedBy(SsDimens.Space6),
   ) {
-    listOf("shadows", "midtones", "highlights").forEach { zone ->
+    COLOR_GRADE_ZONES.forEach { zone ->
       val selected = state.colorGradeZone == zone
       Box(
         modifier = Modifier
@@ -820,7 +828,7 @@ private fun CurvesStrips(
         .padding(horizontal = SsDimens.Space10, vertical = SsDimens.Space6),
       horizontalArrangement = Arrangement.spacedBy(SsDimens.Space6),
     ) {
-      listOf("rgb", "r", "g", "b").forEach { channel ->
+      CURVES_CHANNELS.forEach { channel ->
         val selected = state.curvesChannel == channel
         Box(
           modifier = Modifier
@@ -1049,7 +1057,7 @@ private fun TextStrips(
         .padding(horizontal = SsDimens.Space10, vertical = SsDimens.Space6),
       horizontalArrangement = Arrangement.spacedBy(SsDimens.Space6),
     ) {
-      listOf(50, 75, 100, 150, 200).forEach { pct ->
+      TEXT_SIZE_PRESETS.forEach { pct ->
         val selected = kotlin.math.abs(params.num("scale", 100.0) - pct) < 0.5
         Box(
           modifier = Modifier

@@ -111,6 +111,9 @@ fun SelectiveOverlay(
       typeface = Typeface.DEFAULT_BOLD
     }
   }
+  val parsedPoints = remember(params) { params.selectivePoints() }
+  val loupeClipPath = remember { Path() }
+  val guideStroke = remember(d) { Stroke(width = 2f * d) }
 
   Box(modifier = modifier) {
     val ssAccent = SsTheme.accent
@@ -313,7 +316,7 @@ fun SelectiveOverlay(
           }
         },
     ) {
-      val points = params.selectivePoints()
+      val points = parsedPoints
       val activeIndex = params.intOr("activePoint")
       val live = livePoint
       val liveRadius = liveRadiusNorm
@@ -337,7 +340,7 @@ fun SelectiveOverlay(
                 color = ssAccent,
                 center = pos,
                 radius = rPx,
-                style = Stroke(width = 2f * d),
+                style = guideStroke,
               )
               // Right-edge radius handle.
               val handleX = (pos.x + rPx).coerceIn(0.03f * size.width, 0.97f * size.width)
@@ -389,17 +392,16 @@ fun SelectiveOverlay(
             val sy = StageInteractions.pixelCoord(loupeAnchorUv.second.toDouble(), imgH)
             val srcX = (sx - srcW / 2).coerceIn(0, max(0, imgW - srcW))
             val srcY = (sy - srcH / 2).coerceIn(0, max(0, imgH - srcH))
-            val circle = Path().apply {
-              addOval(
-                Rect(
-                  loupePos.x - loupeRadius,
-                  loupePos.y - loupeRadius,
-                  loupePos.x + loupeRadius,
-                  loupePos.y + loupeRadius,
-                ),
-              )
-            }
-            clipPath(circle) {
+            loupeClipPath.reset()
+            loupeClipPath.addOval(
+              Rect(
+                loupePos.x - loupeRadius,
+                loupePos.y - loupeRadius,
+                loupePos.x + loupeRadius,
+                loupePos.y + loupeRadius,
+              ),
+            )
+            clipPath(loupeClipPath) {
               drawImage(
                 image = sourceImage,
                 srcOffset = IntOffset(srcX, srcY),
@@ -420,7 +422,7 @@ fun SelectiveOverlay(
           color = ssAccent,
           center = loupePos,
           radius = loupeRadius,
-          style = Stroke(width = 2f * d),
+          style = guideStroke,
         )
         drawLine(
           color = ssLoupeCross,
