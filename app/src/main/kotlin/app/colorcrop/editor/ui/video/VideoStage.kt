@@ -17,7 +17,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -45,6 +47,7 @@ import app.colorcrop.editor.ui.StageInteractions
 import app.colorcrop.editor.ui.overlays.SelectiveOverlay
 import app.colorcrop.editor.ui.theme.SsTheme
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.isActive
 import kotlin.math.abs
 import kotlin.math.hypot
@@ -151,15 +154,36 @@ fun VideoStage(
     }
   }
   // Paused edits/compare must repaint the current frame with the latest
-  // snapshot. Re-seek to the same position flushes the effect pipeline and
-  // renders the paused frame again; 48 ms coalescing keeps drags smooth.
-  LaunchedEffect(player, state.videoSnapshotVersion, isPlaying) {
+  // snapshot. ExoPlayer drops same-position seekTo calls, and Media3 exposes
+  // no VideoFrameProcessor.redraw(), so nudge the exact-seek position by 1 ms
+  // (alternating between target and target±1) to push the paused frame through
+  // the GL effects pipeline again. Conflating + 48 ms spacing throttles drags.
+  val snapshotVersion by rememberUpdatedState(state.videoSnapshotVersion)
+  LaunchedEffect(player, isPlaying) {
     if (player == null || isPlaying) return@LaunchedEffect
-    delay(48L)
-    val current = viewModel.uiState.value.video ?: return@LaunchedEffect
-    if (!current.isPlaying && player.playbackState != Player.STATE_IDLE) {
-      runCatching { player.seekTo(player.currentPosition.coerceAtLeast(0L)) }
-    }
+    var lastVersion = snapshotVersion
+    snapshotFlow { snapshotVersion }
+      .conflate()
+      .collect { version ->
+        if (version == lastVersion) return@collect
+        lastVersion = version
+        delay(48L)
+        val current = viewModel.uiState.value.video ?: return@collect
+        if (!current.isPlaying && player.playbackState != Player.STATE_IDLE) {
+          runCatching {
+            val duration = current.video?.durationMs?.coerceAtLeast(0L) ?: 0L
+            val target = current.playheadMs.coerceIn(0L, duration)
+            val cur = player.currentPosition
+            val nudge = when {
+              duration <= 0L -> return@runCatching
+              cur == target && target < duration -> target + 1L
+              cur == target -> (target - 1L).coerceAtLeast(0L)
+              else -> target
+            }
+            if (nudge != cur) player.seekTo(nudge)
+          }
+        }
+      }
   }
 
   val vw = if (info.rotationDegrees == 90 || info.rotationDegrees == 270) {

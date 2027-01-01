@@ -803,7 +803,10 @@ class EditorViewModel(
     val layerId = VideoModeSupport.layerIdForTool(video.layers, draft.tool) ?: return this
     val paramKey = when {
       key.startsWith("point.") -> key
-      key in SELECTIVE_POINT_KEYS -> "point.$(draftPointIndex(draft)).$key"
+      // Only Selective remaps shared slider names (brightness/contrast/...) onto
+      // the active point; other tools write the plain param key on their layer.
+      draft.tool == "selective" && key in SELECTIVE_POINT_KEYS ->
+        "point.${draftPointIndex(draft)}.$key"
       else -> key
     }
     val next = VideoModeSupport.applyVideoParamChange(video, layerId, paramKey, value)

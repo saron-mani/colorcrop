@@ -2416,6 +2416,41 @@ class EditorViewModelTest {
     }
 
   @Test
+  fun videoDraftParams_publishPlainUniformsAndSelectivePointKeys() =
+    runEditorTest(videoMediaLoader = FakeVideoLoader()) { env ->
+      val vm = env.vm
+      vm.openVideoString("content://v/1")
+      advanceUntilIdle()
+
+      // Tune Image brightness/contrast must land on the layer's plain param
+      // keys (not remapped to point.0.*), and publish a fresh GL snapshot.
+      assertTrue(vm.openTool("tuneImage"))
+      vm.updateDraftParam("brightness", 100.0)
+      vm.updateDraftParam("contrast", -40.0)
+      var tune = env.snapshots.get().layers.single { it.tool == "tuneImage" }
+      assertEquals(100.0, (tune.params["brightness"] as Number).toDouble(), 1e-9)
+      assertEquals(-40.0, (tune.params["contrast"] as Number).toDouble(), 1e-9)
+      assertNull(tune.params["point.0.brightness"])
+      assertTrue(vm.applyActiveTool())
+
+      // Vignette keeps its own plain keys too.
+      assertTrue(vm.openTool("vignette"))
+      vm.updateDraftParams(linkedMapOf("outerBrightness" to -60.0))
+      val vignette = env.snapshots.get().layers.single { it.tool == "vignette" }
+      assertEquals(-60.0, (vignette.params["outerBrightness"] as Number).toDouble(), 1e-9)
+
+      // Selective maps shared slider names onto the active point.
+      assertTrue(vm.openTool("selective"))
+      vm.addSelectivePoint(0.5f, 0.5f)
+      advanceUntilIdle()
+      vm.updateDraftParam("brightness", 55.0)
+      val selective = env.snapshots.get().layers.single { it.tool == "selective" }
+      val points = selective.params.selectivePoints()
+      assertTrue(points.isNotEmpty())
+      assertEquals(55.0, points.first().brightness, 1e-9)
+    }
+
+  @Test
   fun videoLoadFailure_showsVisibleErrorOnIntroScreen() =
     runEditorTest(videoMediaLoader = object : VideoMediaLoader {
       override suspend fun load(uri: String): VideoMediaInfo {
