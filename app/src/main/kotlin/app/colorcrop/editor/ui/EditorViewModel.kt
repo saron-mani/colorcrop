@@ -59,6 +59,7 @@ import app.colorcrop.editor.engine.video.VideoModeSupport
 import app.colorcrop.editor.engine.video.VideoSnapshotHolder
 import app.colorcrop.editor.engine.video.VideoExporter
 import app.colorcrop.editor.engine.video.VideoResolutionPreset
+import app.colorcrop.editor.engine.video.VideoSessionMeta
 import java.io.File
 import java.util.concurrent.ConcurrentLinkedQueue
 import kotlin.math.atan2
@@ -297,8 +298,9 @@ class EditorViewModel(
     // the layer/track/bypass data actually changed (not on playhead ticks).
     val published = _uiState.value
     val videoState = published.video
+    val videoSession = published.videoSession
     val lastSnapshot = videoSnapshotHolder.get()
-    if (videoState == null) {
+    if (videoState == null && videoSession == null) {
       if (lastSnapshot.layers.isNotEmpty() ||
         lastSnapshot.keyframeTracks.isNotEmpty() ||
         lastSnapshot.bypassOriginal
@@ -307,14 +309,16 @@ class EditorViewModel(
         _uiState.update { it.copy(videoSnapshotVersion = it.videoSnapshotVersion + 1) }
       }
     } else {
+      val layers = videoState?.layers ?: published.edit.layers
+      val tracks = videoState?.keyframeTracks ?: videoSession!!.keyframes
       val bypass = published.edit.compareOriginal
-      if (lastSnapshot.layers !== videoState.layers ||
-        lastSnapshot.keyframeTracks !== videoState.keyframeTracks ||
+      if (lastSnapshot.layers !== layers ||
+        lastSnapshot.keyframeTracks !== tracks ||
         lastSnapshot.bypassOriginal != bypass
       ) {
         videoSnapshotHolder.publish(
-          layers = videoState.layers,
-          keyframeTracks = videoState.keyframeTracks,
+          layers = layers,
+          keyframeTracks = tracks,
           bypassOriginal = bypass,
         )
         _uiState.update { it.copy(videoSnapshotVersion = it.videoSnapshotVersion + 1) }
@@ -422,6 +426,9 @@ class EditorViewModel(
         previewError = null,
         export = ExportUiState.Idle,
         video = null,
+        pendingVideoPicker = null,
+        pendingVideoPickerInitialMs = 0L,
+        videoSession = null,
         videoError = null,
         videoCanUndo = false,
         videoCanRedo = false,
@@ -431,8 +438,7 @@ class EditorViewModel(
 
   fun dismissError() {
     updateState {
-      if (it.video == null) it.copy(photoError = null, previewError = null, videoError = null)
-      else it.copy(photoError = null, previewError = null)
+      it.copy(photoError = null, previewError = null, videoError = null)
     }
   }
 
@@ -471,7 +477,155 @@ class EditorViewModel(
         return@launch
       }
       if (generation != loadGeneration) return@launch
-      applyLoadedVideo(info)
+      openVideoFramePickerFor(info, initialMs = 0L)
+    }
+  }
+
+  /** Opens the frame picker for the active video session (Change Frame action). */
+  fun openVideoFramePicker() {
+    val session = _uiState.value.videoSession ?: return
+    openVideoFramePickerFor(session.toMediaInfo(), initialMs = session.selectedFrameMs)
+  }
+
+  private fun openVideoFramePickerFor(info: VideoMediaInfo, initialMs: Long) {
+    val clamped = initialMs.coerceIn(0L, info.durationMs.coerceAtLeast(0L))
+    updateState {
+      it.copy(
+        sheet = null,
+        pendingVideoPicker = info,
+        pendingVideoPickerInitialMs = clamped,
+        videoError = null,
+        photoError = null,
+      )
+    }
+  }
+
+  /** Dismisses the frame picker without altering the current photo or video session. */
+  fun cancelVideoFramePicker() {
+    if (_uiState.value.pendingVideoPicker == null) return
+    updateState {
+      it.copy(pendingVideoPicker = null, pendingVideoPickerInitialMs = 0L)
+    }
+  }
+
+  /**
+   * Commits the frame chosen in [app.colorcrop.editor.ui.video.VideoFramePickerScreen]
+   * directly into the existing photo editor (`HardwarePreviewEngine` +
+   * `LiveRenderEffect`) while retaining [VideoSessionMeta] in state.
+   */
+  fun confirmVideoFrame(info: VideoMediaInfo, frameMs: Long, frameBitmap: Bitmap?) {
+    confirmVideoFrame(info, frameMs, frameBitmap, ImageSource.ContentUri(Uri.parse(info.uri)))
+  }
+
+  /** Internal overload accepting an explicit [ImageSource] for pure JVM tests. */
+  internal fun confirmVideoFrame(
+    info: VideoMediaInfo,
+    frameMs: Long,
+    frameBitmap: Bitmap?,
+    frameSource: ImageSource,
+  ) {
+    loadGeneration++
+    val currentSession = _uiState.value.videoSession
+    val sameClip = currentSession != null && currentSession.uri == info.uri
+    val clampedMs = frameMs.coerceIn(0L, info.durationMs.coerceAtLeast(0L))
+    val displayW = info.displayWidth.takeIf { it > 0 } ?: frameBitmap?.width?.takeIf { it > 0 } ?: 1
+    val displayH = info.displayHeight.takeIf { it > 0 } ?: frameBitmap?.height?.takeIf { it > 0 } ?: 1
+    val previewW = frameBitmap?.width?.takeIf { it > 0 } ?: displayW
+    val previewH = frameBitmap?.height?.takeIf { it > 0 } ?: displayH
+    val loadedPhoto = LoadedPhoto(
+      source = frameSource,
+      displayName = info.displayName,
+      sourceWidth = displayW,
+      sourceHeight = displayH,
+      previewWidth = previewW,
+      previewHeight = previewH,
+      sampleId = null,
+    )
+    val previous = sourceBitmap
+    sourceBitmap = frameBitmap
+    if (previous != null && previous !== frameBitmap) {
+      retiredSources.add(previous)
+    }
+    selectiveSampleJob?.cancel()
+    selectiveSampleJob = null
+    if (!sameClip) {
+      exportJob?.cancel()
+      exportJob = null
+      runCatching { videoExporter?.cancel() }
+      videoToolUndoLayer = null
+      videoToolUndoLayerExisted = false
+      videoToolUndoToolId = null
+      videoToolUndoTracks = null
+      clearVideoHistory()
+    }
+    liveMode = false
+    updateState(render = true) { s ->
+      if (sameClip) {
+        s.copy(
+          photo = loadedPhoto,
+          sourceVersion = s.sourceVersion + 1,
+          loadingPhoto = false,
+          photoError = null,
+          preview = null,
+          previewError = null,
+          pendingVideoPicker = null,
+          pendingVideoPickerInitialMs = 0L,
+          videoSession = currentSession.copy(
+            durationMs = info.durationMs,
+            fps = info.frameRate,
+            width = info.width,
+            height = info.height,
+            rotation = info.rotationDegrees,
+            selectedFrameMs = clampedMs,
+            displayName = info.displayName,
+          ),
+          video = null,
+          videoError = null,
+          sheet = null,
+          edit = s.edit.setCompareOriginal(false).cancelActiveTool(),
+          isScrubbing = false,
+          showParamMenu = false,
+          eyedropperActive = false,
+          loupePosition = null,
+          showSelectiveMask = false,
+          showSelectivePoints = true,
+        )
+      } else {
+        s.copy(
+          photo = loadedPhoto,
+          sourceVersion = s.sourceVersion + 1,
+          loadingPhoto = false,
+          photoError = null,
+          preview = null,
+          previewError = null,
+          edit = s.edit
+            .withPhotoLayers(emptyList())
+            .setCompareOriginal(false)
+            .cancelActiveTool(),
+          sheet = null,
+          activeLookId = null,
+          activeLookLayerIds = emptySet(),
+          showParamMenu = false,
+          eyedropperActive = false,
+          loupePosition = null,
+          showSelectiveMask = false,
+          showSelectivePoints = true,
+          selectiveAddMode = true,
+          bottomTab = BottomTab.TOOLS,
+          splitCompareEnabled = false,
+          splitCompareX = EditorUiState.DEFAULT_SPLIT_X,
+          isScrubbing = false,
+          export = ExportUiState.Idle,
+          video = null,
+          pendingVideoPicker = null,
+          pendingVideoPickerInitialMs = 0L,
+          videoSession = VideoSessionMeta.fromMediaInfo(info, selectedFrameMs = clampedMs),
+          videoError = null,
+          videoExport = VideoExportUiState.Idle,
+          videoCanUndo = false,
+          videoCanRedo = false,
+        )
+      }
     }
   }
 
@@ -483,7 +637,7 @@ class EditorViewModel(
     }
   }
 
-  private fun applyLoadedVideo(info: VideoMediaInfo) {
+  internal fun applyLoadedVideo(info: VideoMediaInfo) {
     // A freshly opened clip starts a clean session: no leftover layers,
     // keyframes, draft or export from a previous clip.
     exportJob?.cancel()
@@ -505,6 +659,9 @@ class EditorViewModel(
           .setCompareOriginal(false)
           .cancelActiveTool(),
         video = VideoEditState(video = info),
+        pendingVideoPicker = null,
+        pendingVideoPickerInitialMs = 0L,
+        videoSession = null,
         videoError = null,
         photoError = null,
         videoExport = VideoExportUiState.Idle,
@@ -531,15 +688,35 @@ class EditorViewModel(
     videoToolUndoToolId = null
     videoToolUndoTracks = null
     clearVideoHistory()
+    val clearingSession = _uiState.value.videoSession != null
+    if (clearingSession) {
+      val previous = sourceBitmap
+      sourceBitmap = null
+      if (previous != null) retiredSources.add(previous)
+      liveMode = false
+    }
     updateState { s ->
       s.copy(
+        photo = if (clearingSession) null else s.photo,
+        preview = if (clearingSession) null else s.preview,
+        previewError = if (clearingSession) null else s.previewError,
         video = null,
+        videoSession = null,
+        pendingVideoPicker = null,
+        pendingVideoPickerInitialMs = 0L,
         videoError = null,
         videoExport = VideoExportUiState.Idle,
         videoCanUndo = false,
         videoCanRedo = false,
         sheet = if (s.sheet == EditorSheet.Export) null else s.sheet,
-        edit = s.edit.setCompareOriginal(false).cancelActiveTool(),
+        edit = if (clearingSession) {
+          s.edit.withPhotoLayers(emptyList()).setCompareOriginal(false).cancelActiveTool()
+        } else {
+          s.edit.setCompareOriginal(false).cancelActiveTool()
+        },
+        activeLookId = if (clearingSession) null else s.activeLookId,
+        activeLookLayerIds = if (clearingSession) emptySet() else s.activeLookLayerIds,
+        splitCompareEnabled = if (clearingSession) false else s.splitCompareEnabled,
         isScrubbing = false,
         showParamMenu = false,
         eyedropperActive = false,
@@ -554,10 +731,9 @@ class EditorViewModel(
     updateState { s ->
       s.copy(
         videoError = message,
-        // With no video/photo open the intro screen is visible; mirror the
-        // error into photoError so the banner is shown there instead of only
-        // storing it in the hidden video-screen error slot.
-        photoError = if (s.video == null && s.photo == null) message else s.photoError,
+        // The unified EditorScreen displays photoError/previewError; mirror
+        // video import errors there whenever the legacy video screen isn't up.
+        photoError = if (s.video == null) message else s.photoError,
       )
     }
   }
@@ -654,7 +830,8 @@ class EditorViewModel(
 
   /** Opens the video export sheet (reuses the shared sheet slot). */
   fun openVideoExportSheet() {
-    if (_uiState.value.video == null) return
+    val state = _uiState.value
+    if (state.video == null && state.videoSession == null) return
     updateState {
       it.copy(
         sheet = EditorSheet.Export,
@@ -798,24 +975,33 @@ class EditorViewModel(
 
   fun runVideoExport(share: Boolean = false) {
     val state = _uiState.value
-    val video = state.video ?: return
+    val video = state.video
+    val session = state.videoSession
+    if (video == null && session == null) return
     if (state.videoExport is VideoExportUiState.Progress) return
     val exporter = videoExporter
     if (exporter == null) {
       updateState { it.copy(videoExport = VideoExportUiState.Error("Video export is unavailable")) }
       return
     }
-    val info = video.video
+    val info = session?.toMediaInfo() ?: video?.video
     if (info == null) {
       updateState { it.copy(videoExport = VideoExportUiState.Error("Video metadata is missing")) }
       return
+    }
+    if (session != null) {
+      videoSnapshotHolder.publish(
+        layers = state.edit.layers,
+        keyframeTracks = session.keyframes,
+        bypassOriginal = false,
+      )
     }
     val config = VideoExportConfig(
       inputUri = info.uri,
       displayName = info.displayName,
       resolution = state.videoResolution,
-      trimStartMs = video.trimStartMs,
-      trimEndMs = video.trimEndMs,
+      trimStartMs = video?.trimStartMs ?: 0L,
+      trimEndMs = video?.trimEndMs ?: 0L,
       durationMs = info.durationMs,
       // Preset limiting uses the upright display height so portrait clips
       // recorded with rotation metadata scale correctly (never stretched).
@@ -1055,10 +1241,12 @@ class EditorViewModel(
   }
 
   fun openExportSheet() {
-    if (_uiState.value.photo == null) {
-      if (_uiState.value.video != null) openVideoExportSheet()
+    val state = _uiState.value
+    if (state.videoSession != null || (state.photo == null && state.video != null)) {
+      openVideoExportSheet()
       return
     }
+    if (state.photo == null) return
     updateState { it.copy(sheet = EditorSheet.Export, export = if (it.export is ExportUiState.Progress) it.export else ExportUiState.Idle) }
   }
 
@@ -2912,6 +3100,10 @@ class EditorViewModel(
 
   fun handleBack(): Boolean {
     val state = _uiState.value
+    if (state.pendingVideoPicker != null) {
+      cancelVideoFramePicker()
+      return true
+    }
     if (state.edit.compareOriginal) {
       setCompareOriginal(false)
       return true
@@ -2924,7 +3116,7 @@ class EditorViewModel(
       cancelActiveTool()
       return true
     }
-    if (state.video != null) {
+    if (state.video != null || state.videoSession != null) {
       closeVideo()
       return true
     }

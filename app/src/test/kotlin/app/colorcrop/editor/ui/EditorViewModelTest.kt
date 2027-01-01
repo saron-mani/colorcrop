@@ -2372,7 +2372,7 @@ class EditorViewModelTest {
   fun videoToolCancel_restoresLayerAndKeyframes_closeVideoClearsSession() =
     runEditorTest(videoMediaLoader = FakeVideoLoader()) { env ->
       val vm = env.vm
-      vm.openVideoString("content://v/1")
+      vm.applyLoadedVideo(FakeVideoLoader().load("content://v/1"))
       advanceUntilIdle()
       var state = vm.uiState.value
       assertNotNull(state.video)
@@ -2420,7 +2420,7 @@ class EditorViewModelTest {
   fun videoSheetsAndHistory_undoRedoLayerToggleDeleteAndSelectiveAutoKey() =
     runEditorTest(videoMediaLoader = FakeVideoLoader()) { env ->
       val vm = env.vm
-      vm.openVideoString("content://v/1")
+      vm.applyLoadedVideo(FakeVideoLoader().load("content://v/1"))
       advanceUntilIdle()
       assertTrue(vm.uiState.value.video!!.autoKeyframeEnabled)
 
@@ -2501,7 +2501,7 @@ class EditorViewModelTest {
   fun videoResetSelective_mirrorsDraftPointsAndDropsPointTracks() =
     runEditorTest(videoMediaLoader = FakeVideoLoader()) { env ->
       val vm = env.vm
-      vm.openVideoString("content://v/1")
+      vm.applyLoadedVideo(FakeVideoLoader().load("content://v/1"))
       advanceUntilIdle()
       assertTrue(vm.openTool("selective"))
       vm.addSelectivePoint(0.5f, 0.5f)
@@ -2526,7 +2526,7 @@ class EditorViewModelTest {
   fun videoDraftParams_publishPlainUniformsAndSelectivePointKeys() =
     runEditorTest(videoMediaLoader = FakeVideoLoader()) { env ->
       val vm = env.vm
-      vm.openVideoString("content://v/1")
+      vm.applyLoadedVideo(FakeVideoLoader().load("content://v/1"))
       advanceUntilIdle()
 
       // Tune Image brightness/contrast must land on the layer's plain param
@@ -2594,4 +2594,135 @@ class EditorViewModelTest {
     assertEquals("Video import is unavailable", state.videoError)
     assertNull(state.video)
   }
+
+  @Test
+  fun videoFramePicker_opensCancelsWithoutDisturbingPhotoAndConfirmsIntoEditorShell() =
+    runEditorTest(videoMediaLoader = FakeVideoLoader()) { env ->
+      val vm = env.vm
+      vm.loadSample(SamplePhotos.PORTRAIT)
+      advanceUntilIdle()
+      commitTool(vm, "tuneImage")
+      advanceUntilIdle()
+      val originalPhoto = vm.uiState.value.photo
+      assertEquals(1, vm.uiState.value.layers.size)
+
+      // Picking a video opens the frame picker without clearing the open photo.
+      vm.openVideoString("content://v/picker1")
+      advanceUntilIdle()
+      var state = vm.uiState.value
+      assertNotNull(state.pendingVideoPicker)
+      assertEquals(0L, state.pendingVideoPickerInitialMs)
+      assertEquals(originalPhoto, state.photo)
+      assertEquals(1, state.layers.size)
+      assertTrue(state.canHandleBack)
+
+      // Back / Cancel closes the picker and leaves the photo session intact.
+      assertTrue(vm.handleBack())
+      state = vm.uiState.value
+      assertNull(state.pendingVideoPicker)
+      assertEquals(originalPhoto, state.photo)
+      assertEquals(1, state.layers.size)
+
+      // Confirming a frame enters the exact photo editor with VideoSessionMeta.
+      vm.openVideoString("content://v/picker1")
+      advanceUntilIdle()
+      val info = vm.uiState.value.pendingVideoPicker!!
+      vm.confirmVideoFrame(info, 1250L, null, ImageSource.Asset("samples/landscape.jpg"))
+      advanceUntilIdle()
+      state = vm.uiState.value
+      assertNull(state.pendingVideoPicker)
+      assertNull(state.video)
+      assertNotNull(state.photo)
+      assertTrue(state.isVideoMode)
+      assertEquals(EditorMode.IDLE, state.mode)
+      val meta = state.videoSession!!
+      assertEquals("content://v/picker1", meta.uri)
+      assertEquals("clip.mp4", meta.displayName)
+      assertEquals(5000L, meta.durationMs)
+      assertEquals(30f, meta.fps, 1e-6f)
+      assertEquals(1080, meta.width)
+      assertEquals(1920, meta.height)
+      assertEquals(0, meta.rotation)
+      assertEquals(1250L, meta.selectedFrameMs)
+      assertTrue(meta.keyframes.isEmpty())
+      assertTrue(state.layers.isEmpty())
+
+      // All 33 photo tools (including non-legacy video tools like crop/healing)
+      // work identically inside EditorScreen.
+      assertTrue(vm.openTool("crop"))
+      assertEquals("crop", vm.uiState.value.activeTool?.tool)
+      vm.cancelActiveTool()
+      assertTrue(vm.openTool("healing"))
+      assertEquals("healing", vm.uiState.value.activeTool?.tool)
+      vm.cancelActiveTool()
+      assertTrue(vm.openTool("tuneImage"))
+      vm.updateDraftParam("brightness", 25.0)
+      assertTrue(vm.applyActiveTool())
+      assertEquals(1, vm.uiState.value.layers.size)
+      assertTrue(vm.uiState.value.canUndo)
+
+      // Export routes to the video export sheet slot with the clip snapshot.
+      vm.openExportSheet()
+      assertEquals(EditorSheet.Export, vm.uiState.value.sheet)
+      assertEquals(VideoExportUiState.Idle, vm.uiState.value.videoExport)
+      assertEquals(1, env.snapshots.get().layers.size)
+      vm.closeSheet()
+
+      // Closing video clears photo, session, layers and published snapshot.
+      vm.closeVideo()
+      state = vm.uiState.value
+      assertNull(state.photo)
+      assertNull(state.videoSession)
+      assertNull(state.pendingVideoPicker)
+      assertTrue(state.layers.isEmpty())
+      assertTrue(env.snapshots.get().layers.isEmpty())
+    }
+
+  @Test
+  fun changeFrame_reopensAtSelectedMs_preservesLayersAndResetsForNewClip() =
+    runEditorTest(videoMediaLoader = FakeVideoLoader()) { env ->
+      val vm = env.vm
+      val info = VideoMediaInfo(
+        uri = "content://v/rot",
+        displayName = "portrait.mp4",
+        durationMs = 8000L,
+        width = 1920,
+        height = 1080,
+        frameRate = 29.97f,
+        rotationDegrees = 90,
+      )
+      vm.confirmVideoFrame(info, 2400L, null, ImageSource.Asset("samples/portrait.jpg"))
+      advanceUntilIdle()
+      commitTool(vm, "details")
+      advanceUntilIdle()
+      val versionBefore = vm.uiState.value.sourceVersion
+      val layerId = vm.uiState.value.layers.single().id
+      assertEquals(1080, vm.uiState.value.photo!!.sourceWidth)
+      assertEquals(1920, vm.uiState.value.photo!!.sourceHeight)
+
+      // Change Frame reopens the picker at the current selectedFrameMs.
+      vm.openVideoFramePicker()
+      assertEquals("content://v/rot", vm.uiState.value.pendingVideoPicker?.uri)
+      assertEquals(2400L, vm.uiState.value.pendingVideoPickerInitialMs)
+
+      // Confirming a new frame on the same clip preserves layers and updates timestamp.
+      vm.confirmVideoFrame(info, 4800L, null, ImageSource.Asset("samples/portrait.jpg"))
+      advanceUntilIdle()
+      var state = vm.uiState.value
+      assertNull(state.pendingVideoPicker)
+      assertEquals(4800L, state.videoSession!!.selectedFrameMs)
+      assertEquals(versionBefore + 1, state.sourceVersion)
+      assertEquals(listOf(layerId), state.layers.map { it.id })
+      assertEquals(1, env.engine.requests.last().layers.size)
+
+      // Confirming a frame from a different video URI resets the edit stack.
+      val other = info.copy(uri = "content://v/other", displayName = "other.mp4")
+      vm.confirmVideoFrame(other, 99999L, null, ImageSource.Asset("samples/sky.jpg"))
+      advanceUntilIdle()
+      state = vm.uiState.value
+      assertEquals("content://v/other", state.videoSession!!.uri)
+      assertEquals(8000L, state.videoSession!!.selectedFrameMs)
+      assertTrue(state.layers.isEmpty())
+      assertTrue(env.snapshots.get().layers.isEmpty())
+    }
 }

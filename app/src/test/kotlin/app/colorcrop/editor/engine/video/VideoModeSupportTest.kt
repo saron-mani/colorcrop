@@ -128,6 +128,35 @@ class VideoModeSupportTest {
     }
 
     @Test
+    fun formatResolutionFps_formatsCommonAndEdgeValues() {
+        assertEquals("1080×1920 · 30 fps", VideoModeSupport.formatResolutionFps(1080, 1920, 30f))
+        assertEquals("1920×1080 · 29.97 fps", VideoModeSupport.formatResolutionFps(1920, 1080, 29.97f))
+        assertEquals("1280×720 · 60 fps", VideoModeSupport.formatResolutionFps(1280, 720, 59.998f))
+        assertEquals("1280×720 · 59.94 fps", VideoModeSupport.formatResolutionFps(1280, 720, 59.94f))
+        assertEquals("1280×720", VideoModeSupport.formatResolutionFps(1280, 720, 0f))
+        assertEquals("24 fps", VideoModeSupport.formatResolutionFps(0, 0, 24f))
+        assertEquals("", VideoModeSupport.formatResolutionFps(0, 0, Float.NaN))
+    }
+
+    @Test
+    fun videoSessionMeta_computesUprightDimsAndRoundTripsMediaInfo() {
+        val info = VideoMediaInfo(
+            uri = "content://v/1",
+            displayName = "clip.mp4",
+            durationMs = 5000L,
+            width = 1920,
+            height = 1080,
+            frameRate = 30f,
+            rotationDegrees = 90,
+        )
+        val meta = VideoSessionMeta.fromMediaInfo(info, selectedFrameMs = 9999L)
+        assertEquals(5000L, meta.selectedFrameMs)
+        assertEquals(1080, meta.displayWidth)
+        assertEquals(1920, meta.displayHeight)
+        assertEquals(info, meta.toMediaInfo())
+    }
+
+    @Test
     fun defaultVideoState_autoKeyframeIsOn() {
         assertTrue(VideoEditState().autoKeyframeEnabled)
     }

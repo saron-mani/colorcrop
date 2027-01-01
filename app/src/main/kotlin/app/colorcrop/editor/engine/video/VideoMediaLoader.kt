@@ -109,23 +109,8 @@ class AndroidVideoMediaLoader(private val context: Context) : VideoMediaLoader {
         }
     }
 
-    /**
-     * Binds [parsed] to [retriever]. A `content://` picker URI must go through
-     * `setDataSource(Context, Uri)`; the plain `setDataSource(String)` overload
-     * treats the URI as a file path and fails with status 0x80000000. If the
-     * content overload fails, fall back to a read-only file descriptor.
-     */
     private fun setVideoSource(retriever: MediaMetadataRetriever, parsed: Uri) {
-        val contentError = runCatching {
-            retriever.setDataSource(context.applicationContext, parsed)
-            return
-        }.exceptionOrNull()
-        if (contentError != null) {
-            runCatching { Log.e(TAG, "setDataSource(context, uri) failed for $parsed; trying file descriptor", contentError) }
-        }
-        val pfd = context.applicationContext.contentResolver.openFileDescriptor(parsed, "r")
-            ?: throw IOException("Cannot open video: $parsed", contentError)
-        pfd.use { retriever.setDataSource(it.fileDescriptor) }
+        retriever.setVideoDataSource(context, parsed)
     }
 
     private fun displayName(uri: Uri): String {
@@ -150,4 +135,30 @@ class AndroidVideoMediaLoader(private val context: Context) : VideoMediaLoader {
     private companion object {
         const val TAG = "ColorCropVideo"
     }
+}
+
+/**
+ * Binds [parsed] to this [MediaMetadataRetriever]. A `content://` picker URI
+ * must go through `setDataSource(Context, Uri)`; the plain `setDataSource(String)`
+ * overload treats the URI as a file path and fails with status 0x80000000. If the
+ * content overload fails, fall back to a read-only file descriptor.
+ */
+internal fun MediaMetadataRetriever.setVideoDataSource(context: Context, parsed: Uri) {
+    val appContext = context.applicationContext
+    val contentError = runCatching {
+        setDataSource(appContext, parsed)
+        return
+    }.exceptionOrNull()
+    if (contentError != null) {
+        runCatching {
+            Log.e(
+                "ColorCropVideo",
+                "setDataSource(context, uri) failed for $parsed; trying file descriptor",
+                contentError,
+            )
+        }
+    }
+    val pfd = appContext.contentResolver.openFileDescriptor(parsed, "r")
+        ?: throw IOException("Cannot open video: $parsed", contentError)
+    pfd.use { setDataSource(it.fileDescriptor) }
 }

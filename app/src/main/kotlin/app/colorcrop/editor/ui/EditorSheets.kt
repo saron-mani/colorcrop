@@ -92,7 +92,7 @@ fun SheetOverlay(
   val sheet = state.sheet ?: return
   // Video export owns its own scrim + busy-aware close handling; render it
   // directly so it never gets a second scrim layered on top.
-  if (state.video != null && sheet == EditorSheet.Export) {
+  if ((state.video != null || state.videoSession != null) && sheet == EditorSheet.Export) {
     VideoExportSheet(state = state, viewModel = viewModel, compact = compact)
     return
   }

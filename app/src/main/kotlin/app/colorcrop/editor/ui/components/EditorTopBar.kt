@@ -27,6 +27,7 @@ import androidx.compose.material.icons.outlined.Compare
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Layers
+import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.RemoveRedEye
 import androidx.compose.material3.Icon
@@ -75,7 +76,9 @@ fun EditorTopBar(
   val activeTool = state.activeTool
   val hasPhoto = state.photo != null
   val hasVideo = state.video != null
+  val hasVideoSession = state.videoSession != null
   val hasContent = hasPhoto || hasVideo
+  val tight = compact || hasVideoSession
   val canUndo = if (hasVideo) state.videoCanUndo else hasPhoto && state.canUndo
   val canRedo = if (hasVideo) state.videoCanRedo else hasPhoto && state.canRedo
   val layerCount = when {
@@ -95,7 +98,7 @@ fun EditorTopBar(
     if (activeTool == null) {
       Box(
         modifier = Modifier
-          .size(if (compact) 44.dp else 48.dp)
+          .size(if (tight) 44.dp else 48.dp)
           .clip(RoundedCornerShape(12.dp))
           .clickable(role = Role.Button, onClick = onOpenPhoto),
         contentAlignment = Alignment.Center,
@@ -104,7 +107,7 @@ fun EditorTopBar(
           imageVector = Icons.Outlined.AddPhotoAlternate,
           contentDescription = "Open photo or video",
           tint = UiRefColors.IconInactive,
-          modifier = Modifier.size(if (compact) 22.dp else 24.dp),
+          modifier = Modifier.size(if (tight) 22.dp else 24.dp),
         )
       }
       Row(
@@ -112,32 +115,41 @@ fun EditorTopBar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.End,
       ) {
+        if (hasVideoSession) {
+          TopBarAction(
+            icon = Icons.Outlined.Movie,
+            contentDescription = "Change frame",
+            enabled = true,
+            onClick = viewModel::openVideoFramePicker,
+            compact = tight,
+          )
+        }
         TopBarAction(
           icon = Icons.Outlined.Palette,
           contentDescription = "Appearance",
           enabled = true,
           onClick = viewModel::openAppearanceSheet,
-          compact = compact,
+          compact = tight,
         )
         TopBarAction(
           icon = Icons.AutoMirrored.Outlined.Undo,
           contentDescription = "Undo",
           enabled = canUndo,
           onClick = viewModel::undo,
-          compact = compact,
+          compact = tight,
         )
         LayersButton(
           count = layerCount,
           enabled = hasContent,
           onClick = viewModel::openStackSheet,
-          compact = compact,
+          compact = tight,
         )
         TopBarAction(
           icon = Icons.AutoMirrored.Outlined.Redo,
           contentDescription = "Redo",
           enabled = canRedo,
           onClick = viewModel::redo,
-          compact = compact,
+          compact = tight,
         )
         if (hasVideo) {
           TopBarAction(
@@ -145,7 +157,7 @@ fun EditorTopBar(
             contentDescription = "Export",
             enabled = true,
             onClick = viewModel::openExportSheet,
-            compact = compact,
+            compact = tight,
           )
         }
         if (hasPhoto) {
@@ -155,7 +167,7 @@ fun EditorTopBar(
             enabled = hasPhoto,
             active = state.splitCompareEnabled,
             onClick = viewModel::toggleSplitCompare,
-            compact = compact,
+            compact = tight,
           )
         }
         HoldIconButton(
@@ -165,7 +177,7 @@ fun EditorTopBar(
           active = state.isComparingOriginal,
           onStart = { viewModel.setCompareOriginal(true) },
           onEnd = { viewModel.setCompareOriginal(false) },
-          compact = compact,
+          compact = tight,
         )
       }
     } else {

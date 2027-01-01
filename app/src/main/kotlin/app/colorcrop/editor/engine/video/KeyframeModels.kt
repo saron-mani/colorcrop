@@ -84,6 +84,61 @@ data class VideoMediaInfo(
     }
 }
 
+/**
+ * Session metadata kept alongside the active photo editor when grading a
+ * video frame directly inside [app.colorcrop.editor.ui.EditorScreen].
+ * Keeps source clip details, the chosen reference frame timestamp, and
+ * keyframe tracks so all 33 photo tools work identically and export can
+ * route to the video export sheet.
+ */
+data class VideoSessionMeta(
+    val uri: String,
+    val durationMs: Long,
+    val fps: Float,
+    val width: Int,
+    val height: Int,
+    val rotation: Int = 0,
+    val selectedFrameMs: Long = 0L,
+    val keyframes: List<KeyframeTrack> = emptyList(),
+    val displayName: String = "video.mp4",
+) {
+    /** Width of the upright (display) frame after applying rotation metadata. */
+    val displayWidth: Int
+        get() = VideoExportMath.displayWidth(width, height, rotation)
+
+    /** Height of the upright (display) frame after applying rotation metadata. */
+    val displayHeight: Int
+        get() = VideoExportMath.displayHeight(width, height, rotation)
+
+    fun toMediaInfo(): VideoMediaInfo = VideoMediaInfo(
+        uri = uri,
+        displayName = displayName,
+        durationMs = durationMs,
+        width = width,
+        height = height,
+        frameRate = fps,
+        rotationDegrees = rotation,
+    )
+
+    companion object {
+        fun fromMediaInfo(
+            info: VideoMediaInfo,
+            selectedFrameMs: Long = 0L,
+            keyframes: List<KeyframeTrack> = emptyList(),
+        ): VideoSessionMeta = VideoSessionMeta(
+            uri = info.uri,
+            durationMs = info.durationMs,
+            fps = info.frameRate,
+            width = info.width,
+            height = info.height,
+            rotation = info.rotationDegrees,
+            selectedFrameMs = selectedFrameMs.coerceIn(0L, info.durationMs.coerceAtLeast(0L)),
+            keyframes = keyframes,
+            displayName = info.displayName,
+        )
+    }
+}
+
 /** Immutable snapshot of the video edit session. */
 data class VideoEditState(
     val layers: List<EditLayer> = emptyList(),

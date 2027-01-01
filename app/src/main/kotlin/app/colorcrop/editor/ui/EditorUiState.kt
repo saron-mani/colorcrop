@@ -9,7 +9,9 @@ import app.colorcrop.editor.engine.model.EditLayer
 import app.colorcrop.editor.engine.model.EditState
 import app.colorcrop.editor.engine.model.SavedLook
 import app.colorcrop.editor.engine.video.VideoEditState
+import app.colorcrop.editor.engine.video.VideoMediaInfo
 import app.colorcrop.editor.engine.video.VideoResolutionPreset
+import app.colorcrop.editor.engine.video.VideoSessionMeta
 
 /** The three single-screen modes from `MIGRATION_SPEC.md` §2. */
 enum class EditorMode { EMPTY, IDLE, ACTIVE_TOOL }
@@ -112,8 +114,14 @@ data class EditorUiState(
   val hudToken: Long = 0L,
   // -- P4.4 Tool-specific option state --
   // -- V3 Video mode state --
-  /** Active video edit session (video URI + layers/tracks/playhead/trim). */
+  /** Active video edit session (legacy Media3 state). */
   val video: VideoEditState? = null,
+  /** Video metadata open in the full-screen frame picker, or null when closed. */
+  val pendingVideoPicker: VideoMediaInfo? = null,
+  /** Initial timestamp selected when [pendingVideoPicker] opens. */
+  val pendingVideoPickerInitialMs: Long = 0L,
+  /** Active video session metadata when grading a video frame in the photo editor shell. */
+  val videoSession: VideoSessionMeta? = null,
   /** Whether the video layer/keyframe history has an undo/redo entry. */
   val videoCanUndo: Boolean = false,
   val videoCanRedo: Boolean = false,
@@ -152,7 +160,8 @@ data class EditorUiState(
   val activeLookLayerIds: Set<String> = emptySet(),
 ) {
   val hasPhoto: Boolean get() = photo != null
-  val hasVideo: Boolean get() = video != null
+  val hasVideo: Boolean get() = video != null || videoSession != null
+  val isVideoMode: Boolean get() = videoSession != null
   val isComparingOriginal: Boolean get() = edit.compareOriginal
   val layers: List<EditLayer> get() = edit.layers
   val activeTool: ActiveToolDraft? get() = edit.activeTool
@@ -171,9 +180,9 @@ data class EditorUiState(
   val splitX: Double?
     get() = if (splitCompareEnabled && photo != null) splitCompareX.toDouble() else null
 
-  /** Back gesture has something to dismiss (sheet, active tool, video). */
+  /** Back gesture has something to dismiss (frame picker, sheet, active tool, video). */
   val canHandleBack: Boolean
-    get() = sheet != null || edit.activeTool != null || video != null
+    get() = sheet != null || edit.activeTool != null || pendingVideoPicker != null || video != null || videoSession != null
 
   fun toolName(toolId: String): String = toolNames[toolId] ?: toolId
 

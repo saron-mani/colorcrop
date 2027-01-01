@@ -177,7 +177,7 @@ object VideoModeSupport {
         val minutes = totalSec / 60L
         val seconds = totalSec % 60L
         val tenths = (totalMs % 1000L) / 100L
-        return "%02d:%02d.%d".format(minutes, seconds, tenths)
+        return "%02d:%02d.%d".format(java.util.Locale.US, minutes, seconds, tenths)
     }
 
     /** Formats [ms] as compact tabular `MM:SS` (minutes:seconds) for scrub strips. */
@@ -185,7 +185,20 @@ object VideoModeSupport {
         val totalSec = ms.coerceAtLeast(0L) / 1000L
         val minutes = totalSec / 60L
         val seconds = totalSec % 60L
-        return "%02d:%02d".format(minutes, seconds)
+        return "%02d:%02d".format(java.util.Locale.US, minutes, seconds)
+    }
+
+    /** Formats upright video dimensions and frame rate, e.g. `1080×1920 · 30 fps`. */
+    fun formatResolutionFps(width: Int, height: Int, fps: Float): String {
+        val res = if (width > 0 && height > 0) "${width}×${height}" else null
+        val rate = if (fps > 0f && fps.isFinite()) {
+            val rounded = Math.round(fps)
+            if (kotlin.math.abs(fps - rounded) < 0.01f) "$rounded fps"
+            else "%.2f fps".format(java.util.Locale.US, fps)
+        } else {
+            null
+        }
+        return listOfNotNull(res, rate).joinToString(" · ")
     }
 
     /** All keyframe timestamps for one layer across params, sorted. */

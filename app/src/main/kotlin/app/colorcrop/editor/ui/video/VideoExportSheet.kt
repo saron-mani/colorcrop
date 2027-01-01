@@ -49,7 +49,10 @@ fun VideoExportSheet(
   viewModel: EditorViewModel,
   compact: Boolean = false,
 ) {
-  val video = state.video ?: return
+  val video = state.video
+  val session = state.videoSession
+  if (video == null && session == null) return
+  val clipDisplayName = session?.displayName ?: video?.video?.displayName ?: "video"
   val exportState = state.videoExport
   val busy = exportState is VideoExportUiState.Progress
   val scrimInteraction = remember { MutableInteractionSource() }
@@ -194,7 +197,7 @@ fun VideoExportSheet(
         }
         else -> {
           Text(
-            text = "Edited clip ${video.video?.displayName ?: "video"}",
+            text = "Edited clip $clipDisplayName",
             color = SsTheme.textSecondary,
             fontSize = 12.sp,
             maxLines = 1,

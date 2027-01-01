@@ -131,7 +131,7 @@ import app.colorcrop.editor.ui.theme.SsTheme
 import app.colorcrop.editor.ui.theme.SsType
 import app.colorcrop.editor.ui.theme.ToolIcon
 import app.colorcrop.editor.ui.theme.ThemeMode
-import app.colorcrop.editor.ui.video.VideoEditorScreen
+import app.colorcrop.editor.ui.video.VideoFramePickerScreen
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
@@ -173,14 +173,15 @@ fun EditorScreen(
     // Split-screen / floating windows: shrink chrome and strips so the photo
     // stage keeps room and no control is clipped or overlapping.
     val compact = maxHeight < 480.dp || maxWidth < 320.dp
-    if (state.video != null) {
-      VideoEditorScreen(
-        state = state,
-        viewModel = viewModel,
-        onOpenPhoto = onOpenPhoto,
-        compact = compact,
-        themeMode = themeMode,
-        onThemeModeChange = onThemeModeChange,
+    val pendingPicker = state.pendingVideoPicker
+    if (pendingPicker != null) {
+      VideoFramePickerScreen(
+        video = pendingPicker,
+        initialFrameMs = state.pendingVideoPickerInitialMs,
+        onCancel = viewModel::cancelVideoFramePicker,
+        onConfirmFrame = { frameMs, frameBitmap ->
+          viewModel.confirmVideoFrame(pendingPicker, frameMs, frameBitmap)
+        },
         modifier = Modifier.fillMaxSize(),
       )
       return@BoxWithConstraints
