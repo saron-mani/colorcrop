@@ -85,7 +85,7 @@ fun LayerMaskDock(
     Box(
       modifier = Modifier
         .fillMaxWidth()
-        .height(0.5.dp)
+        .height(1.dp)
         .background(SsTheme.divider),
     )
 

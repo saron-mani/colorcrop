@@ -9,9 +9,9 @@ import androidx.compose.ui.unit.dp
  */
 object SsDimens {
   // Top bar
-  val TopBarHeight = 52.dp
+  val TopBarHeight = 56.dp
   val TopBarPadding = 14.dp
-  val TopIconHit = 44.dp
+  val TopIconHit = 48.dp
   val TopIconSize = 19.dp
   val LayersWidth = 36.dp
   val LayersIconSize = 18.dp
@@ -30,8 +30,8 @@ object SsDimens {
   val Radius8 = 8.dp
   val Radius10 = 10.dp
   val Radius12 = 12.dp
-  val Radius14 = 14.dp
-  val RadiusSheet = 18.dp
+  val Radius14 = 16.dp
+  val RadiusSheet = 24.dp
   val RadiusPill = 999.dp
 
   // Spacing scale

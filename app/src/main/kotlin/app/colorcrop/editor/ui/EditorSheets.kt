@@ -207,81 +207,76 @@ private fun SheetHeader(
 // Tools sheet
 // ---------------------------------------------------------------------------
 
+private val TOOL_SHEET_SECTIONS: List<Pair<String, List<String>>> = listOf(
+  "Essentials" to listOf("tuneImage", "crop", "whiteBalance", "curves", "details", "dehaze"),
+  "Color & LUT" to listOf("lut", "selective", "vignette", "color", "colorGrade", "blackAndWhite", "hdrScape"),
+  "Focus & Retouch" to listOf("lensBlur", "healing", "brush", "portrait", "headPose", "expand", "perspective"),
+  "Film & Stylize" to listOf("vintage", "grainyFilm", "retrolux", "drama", "noir", "grunge", "glamourGlow", "tonalContrast"),
+  "Finish & Overlay" to listOf("doubleExposure", "overlay", "text", "frames", "bloom", "halation", "chromaticAberration"),
+)
+
 @Composable
 private fun ToolsSheet(
   catalog: ToolCatalog,
   viewModel: EditorViewModel,
   compact: Boolean = false,
 ) {
-  var category by remember { mutableStateOf("ALL") }
+  val byId = remember(catalog.tools) { catalog.tools.associateBy { it.id } }
+  val placedIds = remember { TOOL_SHEET_SECTIONS.flatMap { it.second }.toSet() }
+  val extras = remember(catalog.tools) { catalog.tools.filterNot { it.id in placedIds } }
+
   BottomSheet(
-    modifier = Modifier.fillMaxHeight(if (compact) 0.94f else 0.82f),
+    modifier = Modifier.fillMaxHeight(if (compact) 0.94f else 0.84f),
     compact = compact,
   ) {
     SheetHeader(title = "Tools", onClose = viewModel::closeSheet, compact = compact)
-    val tabs = listOf(
-      "ALL" to "All",
-      "REFINE" to "Refine",
-      "FIX" to "Fix",
-      "STYLE" to "Style",
-    )
-    Row(
-      modifier = Modifier
-        .fillMaxWidth()
-        .horizontalScroll(rememberScrollState())
-        .padding(horizontal = 16.dp),
-      horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-      tabs.forEach { (value, label) ->
-        val selected = category == value
-        Column(
-          modifier = Modifier
-            .height(44.dp)
-            .clip(RoundedCornerShape(6.dp))
-            .clickable(role = Role.Button) { category = value }
-            .padding(horizontal = 12.dp),
-          horizontalAlignment = Alignment.CenterHorizontally,
-          verticalArrangement = Arrangement.Center,
-        ) {
-          Text(
-            text = label,
-            style = TextStyle(
-              fontSize = 12.sp,
-              fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
-            ),
-            color = if (selected) UiRefColors.Accent else UiRefColors.TextSecondary,
-            maxLines = 1,
-          )
-          Spacer(modifier = Modifier.height(3.dp))
-          Box(
-            modifier = Modifier
-              .width(20.dp)
-              .height(2.dp)
-              .background(if (selected) UiRefColors.Accent else Color.Transparent),
-          )
-        }
-      }
-    }
-    Spacer(modifier = Modifier.height(8.dp))
-    val tools = when (category) {
-      "ALL" -> catalog.tools
-      else -> catalog.tools.filter { it.category == category }
-    }
-    LazyVerticalGrid(
-      columns = GridCells.Fixed(3),
+    LazyColumn(
       modifier = Modifier
         .fillMaxWidth()
         .weight(1f)
         .padding(horizontal = 16.dp),
-      contentPadding = PaddingValues(bottom = 16.dp),
-      verticalArrangement = Arrangement.spacedBy(16.dp),
+      contentPadding = PaddingValues(top = 4.dp, bottom = 20.dp),
+      verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
-      items(tools, key = { it.id }) { spec ->
-        ToolGridCell(
-          spec = spec,
-          onClick = { viewModel.openTool(spec.id) },
-          compact = compact,
-        )
+      TOOL_SHEET_SECTIONS.forEachIndexed { idx, (sectionTitle, ids) ->
+        val sectionTools = buildList {
+          ids.mapNotNullTo(this) { byId[it] }
+          if (idx == TOOL_SHEET_SECTIONS.lastIndex) addAll(extras)
+        }
+        if (sectionTools.isNotEmpty()) {
+          item(key = "section_$sectionTitle") {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+              Text(
+                text = sectionTitle.uppercase(),
+                style = TextStyle(
+                  fontSize = 11.sp,
+                  fontWeight = FontWeight.SemiBold,
+                  letterSpacing = 1.1.sp,
+                ),
+                color = SsTheme.textMuted,
+                modifier = Modifier.padding(start = 2.dp),
+              )
+              sectionTools.chunked(3).forEach { rowTools ->
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                  rowTools.forEach { spec ->
+                    ToolGridCell(
+                      spec = spec,
+                      onClick = { viewModel.openTool(spec.id) },
+                      compact = compact,
+                      modifier = Modifier.weight(1f),
+                    )
+                  }
+                  repeat(3 - rowTools.size) {
+                    Spacer(modifier = Modifier.weight(1f))
+                  }
+                }
+              }
+            }
+          }
+        }
       }
     }
   }
@@ -292,38 +287,34 @@ private fun ToolGridCell(
   spec: ToolSpec,
   onClick: () -> Unit,
   compact: Boolean = false,
+  modifier: Modifier = Modifier,
 ) {
+  val shape = RoundedCornerShape(12.dp)
   Column(
-    modifier = Modifier
-      .fillMaxWidth()
-      .height(if (compact) 94.dp else 124.dp)
-      .clip(RoundedCornerShape(12.dp))
-      .clickable(role = Role.Button, onClick = onClick),
+    modifier = modifier
+      .heightIn(min = if (compact) 68.dp else 76.dp)
+      .clip(shape)
+      .background(SsTheme.surfaceCard)
+      .border(1.dp, SsTheme.border, shape)
+      .clickable(role = Role.Button, onClick = onClick)
+      .padding(horizontal = 6.dp, vertical = 10.dp),
     horizontalAlignment = Alignment.CenterHorizontally,
     verticalArrangement = Arrangement.Center,
   ) {
-    Box(
-      modifier = Modifier
-        .size(48.dp)
-        .clip(RoundedCornerShape(12.dp))
-        .background(UiRefColors.PanelRaised),
-      contentAlignment = Alignment.Center,
-    ) {
-      ToolIcon(
-        toolId = spec.id,
-        size = 24.dp,
-        tint = UiRefColors.TextPrimary,
-      )
-    }
-    Spacer(modifier = Modifier.height(2.dp))
+    ToolIcon(
+      toolId = spec.id,
+      size = 22.dp,
+      tint = SsTheme.textPrimary,
+    )
+    Spacer(modifier = Modifier.height(6.dp))
     Text(
       text = spec.name,
-      style = TextStyle(fontSize = 12.sp, lineHeight = 14.sp),
-      color = UiRefColors.Text,
+      style = TextStyle(fontSize = 11.sp, fontWeight = FontWeight.Medium, lineHeight = 13.sp),
+      color = SsTheme.textLabel,
       textAlign = TextAlign.Center,
-      maxLines = 2,
+      maxLines = 1,
       overflow = TextOverflow.Ellipsis,
-      modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+      modifier = Modifier.fillMaxWidth(),
     )
   }
 }
@@ -410,6 +401,7 @@ private fun StackSheet(
             layerLabel = layerLabel,
             expanded = expandedLayerId == layer.id,
             hasMask = hasMask,
+            hasKeyframes = isVideo && keyCount > 0,
             maskable = maskable,
             onRowClick = {
               expandedLayerId = if (expandedLayerId == layer.id) null else layer.id
@@ -521,17 +513,18 @@ private fun StackLayerRow(
   showActions: Boolean = true,
   expanded: Boolean = false,
   hasMask: Boolean = false,
+  hasKeyframes: Boolean = false,
   maskable: Boolean = true,
   onRowClick: () -> Unit = {},
   onMask: () -> Unit = {},
 ) {
-  val shape = RoundedCornerShape(SsDimens.Radius10)
+  val shape = RoundedCornerShape(SsDimens.Radius12)
   Column(
     modifier = Modifier
       .fillMaxWidth()
       .clip(shape)
-      .background(if (expanded && showActions) SsTheme.rowSelected else SsTheme.surfaceIcon)
-      .border(1.dp, if (expanded && showActions) SsTheme.accent.copy(alpha = 0.5f) else SsTheme.borderSoft, shape),
+      .background(if (expanded && showActions) SsTheme.rowSelected else SsTheme.surfaceCard)
+      .border(1.dp, if (expanded && showActions) SsTheme.accent.copy(alpha = 0.55f) else SsTheme.border, shape),
   ) {
     Row(
       modifier = Modifier
@@ -578,6 +571,21 @@ private fun StackLayerRow(
               Text(
                 text = "Mask",
                 style = TextStyle(fontSize = 9.sp, fontWeight = FontWeight.SemiBold),
+                color = SsTheme.accent,
+              )
+            }
+          }
+          if (hasKeyframes) {
+            Box(
+              modifier = Modifier
+                .clip(RoundedCornerShape(SsDimens.RadiusPill))
+                .background(SsTheme.accentDim)
+                .border(0.5.dp, SsTheme.accent.copy(alpha = 0.7f), RoundedCornerShape(SsDimens.RadiusPill))
+                .padding(horizontal = 6.dp, vertical = 1.dp),
+            ) {
+              Text(
+                text = "◆",
+                style = TextStyle(fontSize = 9.sp, fontWeight = FontWeight.Bold),
                 color = SsTheme.accent,
               )
             }

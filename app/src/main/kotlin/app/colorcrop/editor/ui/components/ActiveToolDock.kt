@@ -1341,10 +1341,10 @@ fun ActiveToolDock(
   Column(
     modifier = Modifier
       .fillMaxWidth()
-      .background(UiRefColors.Bg)
+      .background(SsTheme.panel)
       .navigationBarsPadding(),
   ) {
-    Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(UiRefColors.Divider.copy(alpha = 0.55f)))
+    Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(SsTheme.divider))
     // Live value bar pinned above the scrub ruler.
     ActiveParamValueBar(state = state, viewModel = viewModel, compact = compact)
     // DialSlider: 280 dp ruler

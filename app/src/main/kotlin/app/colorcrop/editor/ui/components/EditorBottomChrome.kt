@@ -56,10 +56,10 @@ fun EditorBottomChrome(
   Column(
     modifier = Modifier
       .fillMaxWidth()
-      .background(UiRefColors.Bg)
+      .background(SsTheme.panel)
       .navigationBarsPadding(),
   ) {
-    Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(UiRefColors.Divider.copy(alpha = 0.55f)))
+    Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(SsTheme.divider))
     if (enabled) {
       // Built-in presets were removed; only user-saved looks (if any) show here.
       if (!compact &&

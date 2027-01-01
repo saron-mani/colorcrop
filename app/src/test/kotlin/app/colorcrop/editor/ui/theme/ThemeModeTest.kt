@@ -32,9 +32,9 @@ class ThemeModeTest {
   fun paletteFor_switchesChromeBetweenDarkAndLight() {
     assertEquals(DarkSsPalette, ssPaletteFor(true))
     assertEquals(LightSsPalette, ssPaletteFor(false))
-    // Light chrome is the measured warm off-white; dark chrome is near-black.
-    assertEquals(Color(0xFFF3F3ED), LightSsPalette.bg)
-    assertEquals(Color(0xFF131313), DarkSsPalette.bg)
+    // Light chrome is matte warm off-white; dark chrome is studio darkroom #0C0D0F.
+    assertEquals(Color(0xFFF4F4F0), LightSsPalette.bg)
+    assertEquals(Color(0xFF0C0D0F), DarkSsPalette.bg)
     // Text must flip to stay readable on each background.
     assertTrue(LightSsPalette.textPrimary.luminance() < 0.2f)
     assertTrue(DarkSsPalette.textPrimary.luminance() > 0.8f)

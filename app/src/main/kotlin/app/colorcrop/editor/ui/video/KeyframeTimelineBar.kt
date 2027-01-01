@@ -75,7 +75,7 @@ fun KeyframeTimelineBar(
   val autoKeyframe = state.videoAutoKeyframeEnabled
   val tracks = state.activeVideoKeyframes
   val accent = SsTheme.accent
-  val bg = SsTheme.bg
+  val bg = SsTheme.panel
   val surface = SsTheme.surfaceCard
 
   val maskMode = state.showMaskKeyframeTimeline

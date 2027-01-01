@@ -121,8 +121,9 @@ fun VideoExportSheet(
     Column(
       modifier = Modifier
         .fillMaxWidth()
-        .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
+        .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
         .background(SsTheme.panel)
+        .border(1.dp, SsTheme.divider, RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
         .clickable(interactionSource = innerInteraction, indication = null) {}
         .navigationBarsPadding()
         .verticalScroll(rememberScrollState())

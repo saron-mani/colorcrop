@@ -326,6 +326,35 @@ fun EditorScreen(
 // ---------------------------------------------------------------------------
 
 @Composable
+private fun ColorCropMark(modifier: Modifier = Modifier) {
+  val accent = SsTheme.accent
+  Canvas(modifier = modifier) {
+    val w = size.width
+    val h = size.height
+    val stroke = w * 0.11f
+    val arm = w * 0.34f
+    val pad = stroke * 0.5f
+    // Interlocking crop-frame L-brackets in amber-gold
+    drawLine(accent, Offset(pad, pad + arm), Offset(pad, pad), strokeWidth = stroke)
+    drawLine(accent, Offset(pad, pad), Offset(pad + arm, pad), strokeWidth = stroke)
+    drawLine(accent, Offset(w - pad, h - pad - arm), Offset(w - pad, h - pad), strokeWidth = stroke)
+    drawLine(accent, Offset(w - pad, h - pad), Offset(w - pad - arm, h - pad), strokeWidth = stroke)
+    // Subtle darkroom aperture core
+    drawCircle(
+      color = accent.copy(alpha = 0.25f),
+      radius = w * 0.17f,
+      center = Offset(w * 0.5f, h * 0.5f),
+    )
+    drawCircle(
+      color = accent,
+      radius = w * 0.17f,
+      center = Offset(w * 0.5f, h * 0.5f),
+      style = Stroke(width = stroke * 0.65f),
+    )
+  }
+}
+
+@Composable
 private fun EmptyStage(
   onOpenPhoto: () -> Unit,
   onOpenSample: (SamplePhoto) -> Unit,
@@ -336,16 +365,38 @@ private fun EmptyStage(
       .fillMaxSize()
       .then(if (compact) Modifier.verticalScroll(rememberScrollState()) else Modifier)
       .padding(horizontal = SsDimens.Space20)
-      .padding(vertical = if (compact) SsDimens.Space8 else 0.dp),
+      .padding(vertical = if (compact) SsDimens.Space10 else 0.dp),
     horizontalAlignment = Alignment.CenterHorizontally,
     verticalArrangement = Arrangement.Center,
   ) {
+    if (!compact) {
+      ColorCropMark(modifier = Modifier.size(56.dp))
+      Spacer(modifier = Modifier.height(14.dp))
+      Text(
+        text = "colorCrop",
+        style = androidx.compose.ui.text.TextStyle(
+          fontSize = 26.sp,
+          fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+          letterSpacing = (-0.5).sp,
+        ),
+        color = SsTheme.textPrimary,
+      )
+      Spacer(modifier = Modifier.height(4.dp))
+      Text(
+        text = "Photo & video darkroom",
+        style = SsType.Body,
+        color = SsTheme.textMuted,
+      )
+      Spacer(modifier = Modifier.height(28.dp))
+    }
+
     Row(
       modifier = Modifier
+        .defaultMinSize(minHeight = 52.dp)
         .clip(RoundedCornerShape(SsDimens.RadiusPill))
         .background(SsTheme.accent)
         .clickable(role = Role.Button, onClick = onOpenPhoto)
-        .padding(horizontal = SsDimens.HeroPaddingH, vertical = SsDimens.HeroPaddingV),
+        .padding(horizontal = 26.dp, vertical = 14.dp),
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(SsDimens.HeroGap),
     ) {
@@ -353,33 +404,31 @@ private fun EmptyStage(
         imageVector = Icons.Outlined.Add,
         contentDescription = null,
         tint = SsTheme.accentContent,
-        modifier = Modifier.size(SsDimens.HeroIconSize),
+        modifier = Modifier.size(22.dp),
       )
       Text(text = "Open Photo or Video", style = SsType.HeroLabel, color = SsTheme.accentContent)
     }
 
-    Spacer(modifier = Modifier.height(if (compact) SsDimens.Space12 else SsDimens.Space24))
+    Spacer(modifier = Modifier.height(if (compact) SsDimens.Space14 else 32.dp))
     Text(
-      text = "Or test a sample photo:",
-      style = SsType.SampleHeading,
-      color = SsTheme.textMuted,
+      text = "TRY A SAMPLE",
+      style = androidx.compose.ui.text.TextStyle(
+        fontSize = 11.sp,
+        fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+        letterSpacing = 1.2.sp,
+      ),
+      color = SsTheme.textSub,
     )
-    Spacer(modifier = Modifier.height(if (compact) SsDimens.Space8 else SsDimens.Space12))
+    Spacer(modifier = Modifier.height(if (compact) SsDimens.Space8 else 12.dp))
 
-    Column(
-      horizontalAlignment = Alignment.CenterHorizontally,
-      verticalArrangement = Arrangement.spacedBy(if (compact) SsDimens.Space6 else SsDimens.SampleGridGap),
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .horizontalScroll(rememberScrollState()),
+      horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
     ) {
-      SamplePhotos.ALL.chunked(2).forEach { rowSamples ->
-        Row(
-          horizontalArrangement = Arrangement.spacedBy(
-            if (compact) SsDimens.Space6 else SsDimens.SampleGridGap,
-          ),
-        ) {
-          rowSamples.forEach { sample ->
-            SampleCard(sample = sample, onClick = { onOpenSample(sample) }, compact = compact)
-          }
-        }
+      SamplePhotos.ALL.forEach { sample ->
+        SampleCard(sample = sample, onClick = { onOpenSample(sample) }, compact = compact)
       }
     }
   }
@@ -406,20 +455,20 @@ private fun SampleCard(
       null
     }
   }
-  val shape = RoundedCornerShape(SsDimens.Radius10)
+  val shape = RoundedCornerShape(SsDimens.Radius12)
   Column(
     modifier = Modifier
-      .width(if (compact) 118.dp else SsDimens.SampleCardWidth)
+      .width(if (compact) 96.dp else 104.dp)
       .clip(shape)
-      .background(SsTheme.surface)
+      .background(SsTheme.surfaceCard)
       .border(1.dp, SsTheme.border, shape)
       .clickable(role = Role.Button, onClick = onClick),
   ) {
     Box(
       modifier = Modifier
         .fillMaxWidth()
-        .height(if (compact) 62.dp else SsDimens.SampleThumbHeight)
-        .background(SsTheme.bgCanvas),
+        .height(if (compact) 58.dp else 72.dp)
+        .background(SsTheme.panel),
       contentAlignment = Alignment.Center,
     ) {
       val bitmap = thumbnail
