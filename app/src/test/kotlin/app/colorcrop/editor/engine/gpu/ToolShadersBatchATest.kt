@@ -105,6 +105,9 @@ class ToolShadersBatchATest {
         assertTrue(source.contains("uBrightness * 0.04"))
         assertTrue(source.contains("pow(1.0 - lum, 2.2)"))
         assertTrue(source.contains("pow(lum, 2.2)"))
+        assertTrue(source.contains("applyContrastCurve(c, uContrast)"))
+        assertTrue(source.contains("float contrastCurveScalar("))
+        assertTrue(source.contains("float3 applyContrastCurve("))
     }
 
     @Test
@@ -449,7 +452,7 @@ class ToolShadersBatchATest {
         ))
         assertTrue(source.contains("dot(base.rgb, uWeights)"))
         assertTrue(source.contains("uBrightness * 0.32"))
-        assertTrue(source.contains("uContrast >= 0.0 ? 1.0 + uContrast * 1.15 : 1.0 + uContrast * 0.6"))
+        assertTrue(source.contains("contrastCurveScalar(mono, uContrast)"))
         assertTrue(source.contains("valueNoise(px * 0.65)"))
         assertTrue(source.contains("hash12(floor(px * 0.9))"))
     }

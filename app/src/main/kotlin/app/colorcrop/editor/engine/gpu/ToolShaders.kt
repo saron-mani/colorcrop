@@ -103,10 +103,9 @@ object ToolShaders {
             c = mix(vec3(l), c, 1.0 + vib);
         }
 
-        // Contrast: S-curve around 0.5
+        // Contrast: perceptual S-curve around 0.5 (strong midtone punch, soft rolloff)
         if (abs(uContrast) > 1e-4) {
-            float factor = uContrast >= 0.0 ? 1.0 + uContrast * 0.85 : 1.0 + uContrast * 0.55;
-            c = (c - 0.5) * factor + 0.5;
+            c = applyContrastCurve(c, uContrast);
         }
 
         // Warmth: red/amber vs cool blue
@@ -564,8 +563,9 @@ object ToolShaders {
         float mono = clamp(dot(base.rgb, uWeights), 0.0, 1.0);
 
         mono += uBrightness * 0.32;
-        float cFactor = uContrast >= 0.0 ? 1.0 + uContrast * 1.15 : 1.0 + uContrast * 0.6;
-        mono = (mono - 0.5) * cFactor + 0.5;
+        if (abs(uContrast) > 1e-4) {
+            mono = contrastCurveScalar(mono, uContrast);
+        }
         mono = clamp(mono, 0.0, 1.0);
 
         if (uGrain > 1e-4) {

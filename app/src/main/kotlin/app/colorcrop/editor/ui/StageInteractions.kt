@@ -217,6 +217,16 @@ object StageInteractions {
             (geometry.centerPxY + geometry.normalY * geometry.innerRadiusPx)
 
     /**
+     * Wraps a linear lens-blur band angle seamlessly into `[-90, 90]` degrees so
+     * continuous two-finger rotation never hits a hard clamp wall.
+     */
+    fun wrapLensAngleDeg(angleDeg: Double): Double {
+        var wrapped = ((angleDeg + 90.0) % 180.0 + 180.0) % 180.0 - 90.0
+        if (wrapped == -90.0 && angleDeg > 0.0) wrapped = 90.0
+        return wrapped.coerceIn(-90.0, 90.0)
+    }
+
+    /**
      * Angle in degrees (-90..90, magnet-snapped) that points the linear band's
      * normal at the touch, matching the AGSL shader's `(sin a, cos a)` normal.
      */
@@ -317,6 +327,14 @@ data class LensGuideLine(
 )
 
 object LensBlurGuides {
+    /**
+     * Pixel distance matching `ToolShadersBatchB.LensBlur` 1:1:
+     * radial = Euclidean circle distance; linear = perpendicular distance to the
+     * focus band line whose normal is `(sin(angle), cos(angle))`.
+     */
+    fun distancePx(x: Float, y: Float, geometry: LensGuideGeometry): Float =
+        StageInteractions.distanceFromCenterToBoundary(x, y, geometry)
+
     /**
      * Mirrors `ToolShadersBatchB.LensBlur`:
      * radius normalized (`>1 → /100`) in image-height units;

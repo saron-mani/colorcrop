@@ -125,6 +125,37 @@ float3 softHighlightRoll(float3 c, float knee) {
   return min(c, float3(knee)) + excess / (1.0 + excess * 1.25);
 }
 
+// Perceptual double-smoothstep S-curve contrast around neutral gray 0.5.
+// Positive contrast boosts midtone punch (slope ~2.19 at +1.0) with soft
+// shadow/highlight shoulders (never hard-clips); negative flattens to [0.36..0.64].
+float contrastCurveScalar(float x, float amount) {
+  float cx = clamp(x, 0.0, 1.0);
+  float k = clamp(amount, -1.0, 1.0);
+  if (k >= 0.0) {
+    float s1 = cx * cx * (3.0 - 2.0 * cx);
+    float s2 = s1 * s1 * (3.0 - 2.0 * s1);
+    return mix(cx, s2, k * 0.95);
+  }
+  return mix(cx, 0.5, (-k) * 0.72);
+}
+
+float3 applyContrastCurve(float3 c, float amount) {
+  float3 cc = clamp(c, float3(0.0), float3(1.0));
+  float k = clamp(amount, -1.0, 1.0);
+  float3 perChannel = float3(
+    contrastCurveScalar(cc.r, k),
+    contrastCurveScalar(cc.g, k),
+    contrastCurveScalar(cc.b, k)
+  );
+  if (k >= 0.0) {
+    float lum = clamp(getLuma(cc), 0.0, 1.0);
+    float lumOut = contrastCurveScalar(lum, k);
+    float3 lumShifted = clamp(cc + float3(lumOut - lum), float3(0.0), float3(1.0));
+    return mix(lumShifted, perChannel, 0.5);
+  }
+  return perChannel;
+}
+
 float2 clampUv(float2 uv) {
   return clamp(uv, float2(0.0), float2(1.0));
 }

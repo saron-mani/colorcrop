@@ -715,7 +715,7 @@ class EditorViewModel(
       return true
     }
     val spec = catalog.tool(draft.tool) ?: return false
-    val param = spec.params.getOrNull(state.activeParamIndex.coerceIn(0, maxOf(0, spec.params.lastIndex))) ?: return false
+    val param = spec.params.getOrNull(resolvedActiveParamIndex(state, draft.tool)) ?: return false
     val key = if (draft.tool == "selective" && param.id in SELECTIVE_POINT_KEYS) {
       val points = draft.params.selectivePoints()
       val idx = draftPointIndex(draft)
@@ -1231,6 +1231,7 @@ class EditorViewModel(
         sheet = null,
         isScrubbing = false,
         showParamMenu = false,
+        activeParamIndex = 0,
         eyedropperActive = false,
         loupePosition = null,
         showSelectiveMask = false,
@@ -1304,6 +1305,7 @@ class EditorViewModel(
         sheet = null,
         isScrubbing = false,
         showParamMenu = false,
+        activeParamIndex = 0,
         eyedropperActive = false,
         loupePosition = null,
         showSelectiveMask = false,
@@ -1419,6 +1421,7 @@ class EditorViewModel(
       s.copy(
         isScrubbing = false,
         showParamMenu = false,
+        activeParamIndex = 0,
         eyedropperActive = false,
         loupePosition = null,
         showSelectiveMask = false,
@@ -1470,6 +1473,7 @@ class EditorViewModel(
       s.copy(
         isScrubbing = false,
         showParamMenu = false,
+        activeParamIndex = 0,
         eyedropperActive = false,
         loupePosition = null,
         showSelectiveMask = false,
@@ -1522,6 +1526,38 @@ class EditorViewModel(
     updateState { it.copy(showParamMenu = false) }
   }
 
+  /**
+   * Canonical active-parameter index for [toolId], guaranteed to belong to
+   * [paramMenuIndices] whenever the tool has visible parameters so the value
+   * bar, dock dial, vertical menu, canvas scrub, and tap all control the exact
+   * same parameter.
+   */
+  fun resolvedActiveParamIndex(
+    state: EditorUiState = _uiState.value,
+    toolId: String = state.edit.activeTool?.tool ?: "",
+  ): Int {
+    val params = catalog.tool(toolId)?.params ?: return 0
+    if (params.isEmpty()) return 0
+    val menuIndices = paramMenuIndices(toolId)
+    if (menuIndices.isNotEmpty()) {
+      return if (state.activeParamIndex in menuIndices) state.activeParamIndex else menuIndices.first()
+    }
+    return state.activeParamIndex.coerceIn(0, params.lastIndex)
+  }
+
+  /**
+   * Writes [value] for [paramId] on the active tool, routing `curves` preset
+   * updates through [setCurvesPreset] so spline arrays always stay in sync.
+   */
+  fun setActiveParamValue(paramId: String, value: Double) {
+    val draft = _uiState.value.edit.activeTool ?: return
+    if (draft.tool == "curves" && paramId == "preset") {
+      setCurvesPreset(value.toInt())
+      return
+    }
+    updateDraftParam(paramId, value)
+  }
+
   /** Cycles the active parameter by [steps] (wraps) and opens the param menu. */
   fun cycleActiveParam(steps: Int) {
     val state = _uiState.value
@@ -1529,7 +1565,7 @@ class EditorViewModel(
     val spec = catalog.tool(draft.tool) ?: return
     val indices = paramMenuIndices(draft.tool)
     if (indices.isEmpty()) return
-    val currentPos = indices.indexOf(state.activeParamIndex).let { if (it < 0) 0 else it }
+    val currentPos = indices.indexOf(resolvedActiveParamIndex(state, draft.tool)).let { if (it < 0) 0 else it }
     val nextPos = ((currentPos + steps) % indices.size + indices.size) % indices.size
     val next = indices[nextPos]
     updateState { it.copy(activeParamIndex = next, showParamMenu = true) }
@@ -1538,24 +1574,35 @@ class EditorViewModel(
     showHud("${param.label}  ${current.toInt()}")
   }
 
-  /** Selects the parameter at [index] for scrubbing (clamps, no-op if unchanged). */
+  /** Selects the parameter at [index] for scrubbing (clamps to visible menu indices). */
   fun selectActiveParam(index: Int) {
     val state = _uiState.value
     val draft = state.edit.activeTool ?: return
     val spec = catalog.tool(draft.tool) ?: return
     val params = spec.params
     if (params.isEmpty()) return
-    val clamped = index.coerceIn(0, params.lastIndex)
-    if (clamped == state.activeParamIndex) return
-    updateState { it.copy(activeParamIndex = clamped) }
+    val menuIndices = paramMenuIndices(draft.tool)
+    val target = if (menuIndices.isNotEmpty() && index !in menuIndices) {
+      val clamped = index.coerceIn(0, params.lastIndex)
+      if (clamped in menuIndices) clamped else menuIndices.first()
+    } else {
+      index.coerceIn(0, params.lastIndex)
+    }
+    if (target == state.activeParamIndex) return
+    endActiveParamScrub()
+    updateState { it.copy(activeParamIndex = target) }
   }
 
   /** Captures the active parameter's current value once at the start of a drag. */
-  fun beginActiveParamScrub() {
+  fun beginActiveParamScrub(expectedParamId: String? = null) {
     val state = _uiState.value
     val draft = state.edit.activeTool ?: return
     val spec = catalog.tool(draft.tool) ?: return
-    val param = spec.params.getOrNull(state.activeParamIndex.coerceIn(0, (spec.params.size - 1).coerceAtLeast(0))) ?: return
+    val param = if (expectedParamId != null) {
+      spec.params.firstOrNull { it.id == expectedParamId }
+    } else {
+      spec.params.getOrNull(resolvedActiveParamIndex(state, draft.tool))
+    } ?: return
     paramScrubParamId = param.id
     paramScrubStartValue = activeParamValue(param, draft)
   }
@@ -1565,14 +1612,17 @@ class EditorViewModel(
    * `value = start + dx / (280 dp px) * span`, then magnetic-snaps. Using the
    * captured start means tiny touches never compound or jump 0 → 100.
    */
-  fun scrubActiveParamBy(dxPx: Float, density: Float) {
+  fun scrubActiveParamBy(dxPx: Float, density: Float, expectedParamId: String? = null) {
     val state = _uiState.value
     val draft = state.edit.activeTool ?: return
     val spec = catalog.tool(draft.tool) ?: return
     val params = spec.params
     if (params.isEmpty()) return
-    val index = state.activeParamIndex.coerceIn(0, params.lastIndex)
-    val param = params[index]
+    val param = if (expectedParamId != null) {
+      params.firstOrNull { it.id == expectedParamId } ?: return
+    } else {
+      params[resolvedActiveParamIndex(state, draft.tool)]
+    }
     val start = if (paramScrubParamId == param.id) {
       paramScrubStartValue
     } else {
@@ -1583,14 +1633,10 @@ class EditorViewModel(
     }
     val raw = StageInteractions.scrubRaw(start, dxPx, density, param.min, param.max)
     val snapped = param.snap(raw)
-    // Curves preset is an index into spline presets; the shader reads the four
-    // point arrays, so the scrub must rewrite them or the slider does nothing.
-    if (draft.tool == "curves" && param.id == "preset") {
-      setCurvesPreset(snapped.value.toInt())
-      return
+    setActiveParamValue(param.id, snapped.value)
+    if (!(draft.tool == "curves" && param.id == "preset")) {
+      showHud("${param.label}  ${snapped.value.toInt()}")
     }
-    updateDraftParam(param.id, snapped.value)
-    showHud("${param.label}  ${snapped.value.toInt()}")
   }
 
   /** Clears the captured scrub start when the finger lifts or cancels. */
@@ -2758,7 +2804,7 @@ class EditorViewModel(
     val radius = StageInteractions.pinchRadius(startRadiusRaw, startDistPx, distPx)
     val patch = linkedMapOf<String, Any?>("radius" to radius)
     if (linear) {
-      val angle = kotlin.math.round(startAngleDeg + angleDeltaDeg).coerceIn(-90.0, 90.0)
+      val angle = StageInteractions.wrapLensAngleDeg(kotlin.math.round(startAngleDeg + angleDeltaDeg))
       patch["angle"] = angle
     }
     updateDraftParams(patch)

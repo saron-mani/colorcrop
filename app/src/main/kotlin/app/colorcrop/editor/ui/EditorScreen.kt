@@ -701,13 +701,14 @@ private fun ZoomableCanvas(
               DragAxis.VERTICAL -> {
                 val st = viewModel.uiState.value
                 val draft = st.edit.activeTool
-                val count = draft?.let { viewModel.paramMenuIndices(it.tool).size } ?: 0
-                if (count <= 0) {
+                val menuIndices = draft?.let { viewModel.paramMenuIndices(it.tool) }.orEmpty()
+                if (menuIndices.isEmpty()) {
                   change.consume()
                   break
                 }
                 lockedAxis = DragAxis.VERTICAL
-                startIndex = st.activeParamIndex.coerceIn(0, count - 1)
+                val resolved = viewModel.resolvedActiveParamIndex(st, draft!!.tool)
+                startIndex = menuIndices.indexOf(resolved).let { if (it < 0) 0 else it }
                 lastIndex = startIndex
                 viewModel.openParamMenu()
               }
@@ -726,12 +727,12 @@ private fun ZoomableCanvas(
             DragAxis.VERTICAL -> {
               val st = viewModel.uiState.value
               val draft = st.edit.activeTool
-              val count = draft?.let { viewModel.paramMenuIndices(it.tool).size } ?: 0
-              if (count > 0) {
-                val next = (startIndex + (dy / rowHeightPx).roundToInt()).coerceIn(0, count - 1)
-                if (next != lastIndex) {
-                  lastIndex = next
-                  viewModel.selectActiveParam(next)
+              val menuIndices = draft?.let { viewModel.paramMenuIndices(it.tool) }.orEmpty()
+              if (menuIndices.isNotEmpty()) {
+                val nextPos = (startIndex + (dy / rowHeightPx).roundToInt()).coerceIn(0, menuIndices.lastIndex)
+                if (nextPos != lastIndex) {
+                  lastIndex = nextPos
+                  viewModel.selectActiveParam(menuIndices[nextPos])
                   haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 }
               }
@@ -996,6 +997,12 @@ private fun ActiveToolOverlay(
       }
     }
   }
+  val lensMode = if (toolId == "lensBlur") params.str("mode", "radial") else ""
+  LaunchedEffect(toolId, lensMode) {
+    if (toolId == "lensBlur") {
+      revealGuides()
+    }
+  }
 
   /** Map normalized UV (0..1) to canvas pixel offset. */
   fun uvToPx(u: Double, v: Double): Offset =
@@ -1188,13 +1195,15 @@ private fun ActiveToolOverlay(
             val angleNow =
               kotlin.math.atan2((b.y - a.y).toDouble(), (b.x - a.x).toDouble()) * 180.0 / Math.PI
             val linear = draft.params.str("mode", "radial") == "linear"
+            // Screen +Y grows downward while shader tangent is (cos a, -sin a),
+            // so negate screen atan2 delta to track two-finger rotation 1:1.
             viewModel.pinchLensBlur(
               startRadiusRaw = pinchStartRaw,
               startDistPx = pinchStartDist,
               distPx = dist,
               linear = linear,
               startAngleDeg = pinchStartAngleRaw,
-              angleDeltaDeg = (angleNow - pinchStartAngle).toFloat(),
+              angleDeltaDeg = -(angleNow - pinchStartAngle).toFloat(),
             )
             event.changes.forEach { if (it.pressed) it.consume() }
           } else if (!pinching && handled) {
@@ -1285,7 +1294,7 @@ private fun ActiveToolOverlay(
     SelectiveOverlay(
       params = params,
       activeParamKey = viewModel.catalog.tool("selective")?.params
-        ?.getOrNull(state.activeParamIndex.coerceAtLeast(0))?.id ?: "brightness",
+        ?.getOrNull(viewModel.resolvedActiveParamIndex(state, "selective"))?.id ?: "brightness",
       showMask = state.showSelectiveMask || params.bool("showMask"),
       showPoints = state.showSelectivePoints,
       loupePosition = state.loupePosition,
@@ -1302,7 +1311,7 @@ private fun ActiveToolOverlay(
   if (toolId == "crop") {
     val cropInput = viewModel.cropInputSize(state)
     val activeParamId = viewModel.catalog.tool("crop")?.params
-      ?.getOrNull(state.activeParamIndex.coerceAtLeast(0))?.id
+      ?.getOrNull(viewModel.resolvedActiveParamIndex(state, "crop"))?.id
     CropOverlay(
       params = params,
       inputWidth = cropInput?.width ?: state.photo?.sourceWidth ?: 1,

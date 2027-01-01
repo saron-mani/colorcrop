@@ -2139,7 +2139,8 @@ class EditorViewModelTest {
     )
     draft = vm.uiState.value.activeTool!!
     assertEquals(80.0, draft.params.num("radius"), 1e-6)
-    assertEquals(90.0, draft.params.num("angle"), 1e-6)
+    // Seamless wrap across +90°: 80 + 45 = 125° -> -55°.
+    assertEquals(-55.0, draft.params.num("angle"), 1e-6)
 
     // Degenerate pinch start distance keeps the starting radius clamped.
     vm.pinchLensBlur(28.0, 0f, 100f, linear = false, startAngleDeg = 0.0, angleDeltaDeg = 0f)
@@ -2747,5 +2748,62 @@ class EditorViewModelTest {
       vm.deleteLayer(0)
       assertTrue(vm.uiState.value.layers.isEmpty())
       assertTrue(vm.uiState.value.videoSession!!.keyframes.isEmpty())
+    }
+
+  @Test
+  fun activeParamBinding_resetsAcrossTools_excludesHiddenParams_andPinsScrubToDisplayedParam() =
+    runEditorTest { env ->
+      val vm = env.vm
+      vm.loadSample(SamplePhotos.LANDSCAPE)
+      advanceUntilIdle()
+
+      // Select index 6 (warmth) on Tune Image, apply, then open Selective (index 6 is hidden radius).
+      assertTrue(vm.openTool("tuneImage"))
+      vm.selectActiveParam(6)
+      assertEquals(6, vm.uiState.value.activeParamIndex)
+      assertTrue(vm.applyActiveTool())
+      assertEquals(0, vm.uiState.value.activeParamIndex)
+
+      assertTrue(vm.openTool("selective"))
+      assertEquals(0, vm.uiState.value.activeParamIndex)
+      vm.addSelectivePoint(0.5f, 0.5f)
+      advanceUntilIdle()
+      // Even if a caller attempts to select hidden radius (index 6), resolution stays on a visible param.
+      vm.selectActiveParam(6)
+      val resolvedSel = vm.resolvedActiveParamIndex(vm.uiState.value, "selective")
+      assertTrue(resolvedSel in vm.paramMenuIndices("selective"))
+      assertEquals("brightness", vm.catalog.tool("selective")!!.params[resolvedSel].id)
+
+      // Scrubbing with an explicit expectedParamId always edits that exact param.
+      vm.selectActiveParam(1) // contrast
+      vm.beginActiveParamScrub("brightness")
+      vm.scrubActiveParamBy(140f, 1f, "brightness")
+      val pt = vm.uiState.value.activeTool!!.params.selectivePoints().single()
+      assertTrue("brightness changed: ${pt.brightness}", pt.brightness != 0.0)
+      assertEquals("contrast untouched", 0.0, pt.contrast, 0.0)
+      vm.endActiveParamScrub()
+      vm.cancelActiveTool()
+      assertEquals(0, vm.uiState.value.activeParamIndex)
+
+      // Lens blur radial hides angle (index 4); switching linear -> radial resets safely.
+      assertTrue(vm.openTool("lensBlur"))
+      vm.setLensBlurMode("linear")
+      val angleIdx = vm.catalog.tool("lensBlur")!!.params.indexOfFirst { it.id == "angle" }
+      vm.selectActiveParam(angleIdx)
+      assertEquals(angleIdx, vm.resolvedActiveParamIndex(vm.uiState.value, "lensBlur"))
+      vm.setLensBlurMode("radial")
+      assertEquals(0, vm.resolvedActiveParamIndex(vm.uiState.value, "lensBlur"))
+      // Wrapping pinch angle crosses ±90 cleanly without sticking on the clamp wall.
+      vm.setLensBlurMode("linear")
+      vm.pinchLensBlur(16.0, 100f, 100f, linear = true, startAngleDeg = 80.0, angleDeltaDeg = 20f)
+      assertEquals(-80.0, vm.uiState.value.activeTool!!.params.num("angle"), 1e-6)
+      vm.cancelActiveTool()
+
+      // Tap path helper setActiveParamValue("preset", ...) rewrites Curves spline arrays.
+      assertTrue(vm.openTool("curves"))
+      vm.setActiveParamValue("preset", 2.0)
+      assertEquals(2.0, vm.uiState.value.activeTool!!.params.num("preset"), 1e-6)
+      val rgbPts = vm.uiState.value.activeTool!!.params["rgbPoints"] as List<*>
+      assertTrue("preset 2 spline points populated", rgbPts.size >= 4)
     }
 }

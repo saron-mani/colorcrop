@@ -64,7 +64,9 @@ object ToolShadersBatchB {
         }
 
         c += vec3(uBrightness * 0.25);
-        c = (c - 0.5) * (uContrast >= 0.0 ? 1.0 + uContrast * 0.85 : 1.0 + uContrast * 0.5) + 0.5;
+        if (abs(uContrast) > 1e-4) {
+            c = applyContrastCurve(c, uContrast);
+        }
         float l2 = getLuma(c);
         c = mix(vec3(l2), c, uSaturation >= 0.0 ? 1.0 + uSaturation * 0.8 : 1.0 + uSaturation);
         c = clamp(c, 0.0, 1.0);
@@ -234,8 +236,9 @@ object ToolShadersBatchB {
         float vignette = smoothstep(0.25, 1.05, length(gUv - 0.5) * 1.4142);
 
         c += vec3(uBrightness * 0.25);
-        float cFac = uContrast >= 0.0 ? 1.0 + uContrast * 1.05 : 1.0 + uContrast * 0.5;
-        c = (c - 0.5) * cFac + 0.5;
+        if (abs(uContrast) > 1e-4) {
+            c = applyContrastCurve(c, uContrast);
+        }
 
         vec3 tint = vec3(1.0);
         if (uStyle == 0) tint = vec3(1.04, 0.98, 0.88);
@@ -678,41 +681,42 @@ object ToolShadersBatchB {
 
         vec3 res = sharp;
         if (blurAmt > 1e-4) {
-            vec3 discSum = vec3(0.0);
-            float weightSum = 0.0;
-            float discRadius = min(7.5, blurAmt * 9.5);
-
-            if (blurAmt > 0.01) {
-                float golden = 2.39996323;
-                for (int i = 0; i < 24; i++) {
-                    float fi = float(i);
-                    float r = sqrt((fi + 0.5) / 24.0) * discRadius;
-                    float theta = fi * golden;
-                    vec2 offset = vec2(cos(theta), sin(theta)) * r * uTexelSize;
-                    vec3 s = sampleSrc(uv + offset);
-                    float w = 1.0 + pow(max(s.r, max(s.g, s.b)), 3.5) * 1.8;
-                    discSum += s * w;
-                    weightSum += w;
-                }
-                discSum /= max(weightSum, 1e-4);
-            } else {
-                discSum = sharp;
-            }
-
             vec3 nearB;
             vec3 farB;
             if (uHasBlurPyramid > 0.5) {
                 vec2 clampedUv = clampUv(uv);
                 nearB = float3(uBlurNear.eval(clampedUv * max(uBlurNearSize, float2(1.0))).rgb);
                 farB = float3(uBlurFar.eval(clampedUv * max(uBlurFarSize, float2(1.0))).rgb);
+                // Compact overlapping 12-tap micro disc bridges sharp -> pyramid
+                // with zero sparse-tap ringing or double-halo along the transition.
+                vec3 microBlur = sharp;
+                float microRadius = min(2.8, blurAmt * 9.0);
+                if (microRadius > 0.15 && blurAmt < 0.62) {
+                    vec3 mSum = sharp;
+                    float mWeight = 1.0;
+                    float golden = 2.39996323;
+                    for (int i = 0; i < 12; i++) {
+                        float fi = float(i);
+                        float r = sqrt((fi + 0.5) / 12.0) * microRadius;
+                        float theta = fi * golden;
+                        vec2 offset = vec2(cos(theta), sin(theta)) * r * uTexelSize;
+                        vec3 s = sampleSrc(uv + offset);
+                        float w = 1.0 + pow(max(s.r, max(s.g, s.b)), 3.5) * 0.9;
+                        mSum += s * w;
+                        mWeight += w;
+                    }
+                    microBlur = mSum / max(mWeight, 1e-4);
+                }
+                vec3 pyramid = mix(nearB, farB, smoothstep(0.30, 0.96, blurAmt));
+                vec3 low = mix(sharp, microBlur, smoothstep(0.0, 0.22, blurAmt));
+                res = mix(low, pyramid, smoothstep(0.16, 0.60, blurAmt));
             } else {
                 float minDim = min(uSize.x, uSize.y);
-                nearB = blurDisc12(uv, max(3.0, minDim * 0.014 * (0.25 + uBlurStrength)));
-                farB = blurDisc16(uv, max(8.0, minDim * 0.048 * (0.25 + uBlurStrength)));
+                nearB = blurDisc12(uv, max(2.0, minDim * 0.012 * (0.25 + uBlurStrength)));
+                farB = blurDisc16(uv, max(6.0, minDim * 0.042 * (0.25 + uBlurStrength)));
+                vec3 multiBlur = mix(nearB, farB, smoothstep(0.28, 0.95, blurAmt));
+                res = mix(sharp, multiBlur, smoothstep(0.0, 0.28, blurAmt));
             }
-            vec3 multiBlur = mix(nearB, farB, smoothstep(0.25, 0.95, blurAmt));
-            vec3 bokeh = mix(discSum, multiBlur, smoothstep(0.18, 0.65, blurAmt));
-            res = mix(sharp, bokeh, smoothstep(0.0, 0.14, blurAmt));
         }
 
         if (uVignette > 1e-4) {
@@ -817,7 +821,9 @@ object ToolShadersBatchB {
                 float adjTi = uPointAdj[i * 6 + 5];
                 vec3 ed = c;
                 ed += vec3(adjB * 0.42);
-                ed = (ed - 0.5) * (adjC >= 0.0 ? 1.0 + adjC * 0.92 : 1.0 + adjC * 0.55) + 0.5;
+                if (abs(adjC) > 1e-4) {
+                    ed = applyContrastCurve(ed, adjC);
+                }
                 float lEd = getLuma(ed);
                 ed = mix(vec3(lEd), ed, adjS >= 0.0 ? 1.0 + adjS * 0.95 : 1.0 + adjS);
                 ed += vec3(detail * adjD * 0.95);

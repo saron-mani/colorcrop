@@ -49,6 +49,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -110,7 +111,7 @@ fun ParamMenuOverlay(
   val menuIndices = viewModel.paramMenuIndices(activeTool.tool)
   val params = menuIndices.mapNotNull { spec.params.getOrNull(it) }
   if (params.isEmpty()) return
-  val activeIndex = menuIndices.indexOf(state.activeParamIndex).let { if (it < 0) 0 else it }
+  val activeIndex = menuIndices.indexOf(viewModel.resolvedActiveParamIndex(state, activeTool.tool)).let { if (it < 0) 0 else it }
   val scrollState = rememberScrollState()
   val density = LocalDensity.current
   LaunchedEffect(activeIndex, params.size) {
@@ -205,8 +206,7 @@ private fun ActiveParamValueBar(
   val spec = viewModel.catalog.tool(activeTool.tool) ?: return
   val params = spec.params
   if (params.isEmpty()) return
-  val menuIndices = viewModel.paramMenuIndices(activeTool.tool)
-  val index = if (state.activeParamIndex in menuIndices) state.activeParamIndex else menuIndices.firstOrNull() ?: 0
+  val index = viewModel.resolvedActiveParamIndex(state, activeTool.tool)
   val param = params[index]
   val current = viewModel.activeParamValue(param, activeTool)
   val edited = current != param.default
@@ -248,9 +248,9 @@ private fun DialSlider(
   val spec = viewModel.catalog.tool(activeTool.tool) ?: return
   val params = spec.params
   if (params.isEmpty()) return
-  val menuIndices = viewModel.paramMenuIndices(activeTool.tool)
-  val index = if (state.activeParamIndex in menuIndices) state.activeParamIndex else menuIndices.firstOrNull() ?: 0
+  val index = viewModel.resolvedActiveParamIndex(state, activeTool.tool)
   val param = params[index]
+  val currentParam by rememberUpdatedState(param)
   val current = viewModel.activeParamValue(param, activeTool)
   val span = param.max - param.min
   val pct = if (span > 0.0) ((current - param.min) / span).coerceIn(0.0, 1.0) else 0.0
@@ -274,22 +274,16 @@ private fun DialSlider(
           .widthIn(max = 280.dp)
           .fillMaxWidth()
           .height(if (compact) 24.dp else 32.dp)
-          .pointerInput(activeTool.tool, param.id, state.activeParamIndex, densityScale) {
+          .pointerInput(activeTool.tool, param.id, index, densityScale) {
             val insetPx = 8.dp.toPx()
             val trackWidthPx = size.width.toFloat()
             awaitEachGesture {
               val down = awaitFirstDown(requireUnconsumed = false)
               if (down.isConsumed) return@awaitEachGesture
               down.consume()
-              val startValue = viewModel.uiState.value
-              val activeDraft = startValue.edit.activeTool
-              val activeParamSpec = activeDraft?.let {
-                viewModel.catalog.tool(it.tool)?.params?.getOrNull(
-                  startValue.activeParamIndex.coerceIn(0, (viewModel.catalog.tool(it.tool)?.params?.size ?: 1) - 1),
-                )
-              }
+              val activeParamSpec = currentParam
               viewModel.setScrubbing(true)
-              viewModel.beginActiveParamScrub()
+              viewModel.beginActiveParamScrub(activeParamSpec.id)
               var moved = false
               try {
                 while (true) {
@@ -301,18 +295,18 @@ private fun DialSlider(
                   }
                   val dx = change.position.x - down.position.x
                   if (kotlin.math.abs(dx) > 2f * densityScale) moved = true
-                  if (dx != 0f) viewModel.scrubActiveParamBy(dx, densityScale)
+                  if (dx != 0f) viewModel.scrubActiveParamBy(dx, densityScale, activeParamSpec.id)
                   change.consume()
                 }
               } finally {
                 viewModel.setScrubbing(false)
                 viewModel.endActiveParamScrub()
               }
-              if (!moved && activeParamSpec != null && trackWidthPx > 2f * insetPx) {
+              if (!moved && trackWidthPx > 2f * insetPx) {
                 val localPct = ((down.position.x - insetPx) / (trackWidthPx - 2f * insetPx)).coerceIn(0f, 1f)
                 val raw = activeParamSpec.min + localPct * (activeParamSpec.max - activeParamSpec.min)
                 val snapped = activeParamSpec.snap(raw)
-                viewModel.updateDraftParam(activeParamSpec.id, snapped.value)
+                viewModel.setActiveParamValue(activeParamSpec.id, snapped.value)
               }
             }
           },
