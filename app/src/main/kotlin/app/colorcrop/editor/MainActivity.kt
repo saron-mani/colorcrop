@@ -31,7 +31,9 @@ import app.colorcrop.editor.engine.video.VideoMemoryTrim
 import app.colorcrop.editor.ui.EditorScreen
 import app.colorcrop.editor.ui.EditorViewModel
 import app.colorcrop.editor.ui.HomeGalleryScreen
+import app.colorcrop.editor.ui.MultiClipTimelineScreen
 import app.colorcrop.editor.ui.ProjectThumbnailCache
+import app.colorcrop.editor.ui.SheetOverlay
 import app.colorcrop.editor.ui.theme.ColorCropTheme
 import app.colorcrop.editor.ui.theme.SsTheme
 import app.colorcrop.editor.ui.theme.ThemeMode
@@ -89,6 +91,16 @@ class MainActivity : ComponentActivity() {
             if (MediaUriClassifier.isVideo(applicationContext, uri)) viewModel.openVideo(uri) else viewModel.openUri(uri)
           }
         }
+        val multiClipPicker = rememberLauncherForActivityResult(
+          contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 10),
+        ) { uris ->
+          if (uris.isNotEmpty()) viewModel.openMultiClipVideos(uris)
+        }
+        val addClipPicker = rememberLauncherForActivityResult(
+          contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 10),
+        ) { uris ->
+          if (uris.isNotEmpty()) viewModel.addVideoClipUris(uris)
+        }
         val secondImagePicker = rememberLauncherForActivityResult(
           contract = ActivityResultContracts.PickVisualMedia(),
         ) { uri ->
@@ -145,13 +157,49 @@ class MainActivity : ComponentActivity() {
             .background(SsTheme.bg)
             .safeDrawingPadding(),
         ) {
-          if (state.photo == null && state.pendingVideoPicker == null) {
+          if (state.timelineVisible) {
+            BackHandler(enabled = state.canHandleBack) {
+              viewModel.handleBack()
+            }
+            Box(modifier = Modifier.fillMaxSize()) {
+              MultiClipTimelineScreen(
+                state = state,
+                viewModel = viewModel,
+                onBack = viewModel::closeTimelineProject,
+                onAddClip = {
+                  addClipPicker.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly),
+                  )
+                },
+              )
+              if (state.sheet != null) {
+                SheetOverlay(
+                  state = state,
+                  catalog = viewModel.catalog,
+                  viewModel = viewModel,
+                  onImportAudio = {
+                    audioPicker.launch(arrayOf("audio/*"))
+                  },
+                  onExtractAudioFromVideo = {
+                    extractAudioVideoPicker.launch(
+                      PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly),
+                    )
+                  },
+                )
+              }
+            }
+          } else if (state.photo == null && state.pendingVideoPicker == null) {
             // Recent Edits / Projects Home Gallery.
             HomeGalleryScreen(
               projects = projects,
               viewModel = viewModel,
               onOpenProject = viewModel::openProject,
               onOpenPhoto = openMediaPicker,
+              onOpenMultiClipVideos = {
+                multiClipPicker.launch(
+                  PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly),
+                )
+              },
               onOpenSample = viewModel::loadSample,
               dark = dark,
               onToggleTheme = {
@@ -187,6 +235,11 @@ class MainActivity : ComponentActivity() {
               },
               onExtractAudioFromVideo = {
                 extractAudioVideoPicker.launch(
+                  PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly),
+                )
+              },
+              onAddClip = {
+                addClipPicker.launch(
                   PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly),
                 )
               },

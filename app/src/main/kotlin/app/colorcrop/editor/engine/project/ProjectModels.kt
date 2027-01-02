@@ -9,6 +9,7 @@ import app.colorcrop.editor.engine.model.createLayerId
 import app.colorcrop.editor.engine.video.KeyframeTrack
 import app.colorcrop.editor.engine.video.MaskStrokeKeyframe
 import app.colorcrop.editor.engine.video.VideoAudioTrack
+import app.colorcrop.editor.engine.video.VideoClip
 import app.colorcrop.editor.engine.video.VideoEditJson
 import app.colorcrop.editor.engine.video.VideoSessionMeta
 import org.json.JSONArray
@@ -183,7 +184,15 @@ object ProjectJson {
                     ?: if (mediaType == ProjectMediaType.PHOTO) "photo" else "video.mp4",
                 createdAtMs = root.optLong("createdAtMs", 0L),
                 updatedAtMs = root.optLong("updatedAtMs", 0L),
-                editCount = root.optJSONArray("layers")?.length() ?: 0,
+                editCount = run {
+                    var count = root.optJSONArray("layers")?.length() ?: 0
+                    video?.optJSONArray("clips")?.let { clips ->
+                        for (i in 0 until clips.length()) {
+                            count += clips.optJSONObject(i)?.optJSONArray("layers")?.length() ?: 0
+                        }
+                    }
+                    count
+                },
                 videoDurationMs = video?.optLong("durationMs", 0L) ?: 0L,
                 videoSourceAvailable = root.optBoolean("videoSourceAvailable", true),
                 hasThumbnail = hasThumbnail,
@@ -308,8 +317,20 @@ object ProjectJson {
         obj.put("rotation", meta.rotation)
         obj.put("selectedFrameMs", meta.selectedFrameMs)
         obj.put("keyframes", JSONArray(VideoEditJson.encodeTracks(meta.keyframes)))
+        obj.put("maskKeyframes", maskKeyframesToJson(meta.maskKeyframes))
+        meta.audioTrack?.let { track -> obj.put("audioTrack", audioToJson(track)) }
+        meta.activeClipId?.let { obj.put("activeClipId", it) }
+        if (meta.clips.isNotEmpty()) {
+            val clipsArr = JSONArray()
+            for (clip in meta.clips) clipsArr.put(clipToJson(clip))
+            obj.put("clips", clipsArr)
+        }
+        return obj
+    }
+
+    private fun maskKeyframesToJson(map: Map<String, List<MaskStrokeKeyframe>>): JSONObject {
         val maskObj = JSONObject()
-        for ((layerId, keyframes) in meta.maskKeyframes) {
+        for ((layerId, keyframes) in map) {
             val arr = JSONArray()
             for (kf in keyframes) {
                 val item = JSONObject()
@@ -322,35 +343,88 @@ object ProjectJson {
             }
             maskObj.put(layerId, arr)
         }
-        obj.put("maskKeyframes", maskObj)
-        meta.audioTrack?.let { track -> obj.put("audioTrack", audioToJson(track)) }
+        return maskObj
+    }
+
+    private fun maskKeyframesFromJson(mapObj: JSONObject?): Map<String, List<MaskStrokeKeyframe>> {
+        if (mapObj == null) return emptyMap()
+        val maskKeyframes = LinkedHashMap<String, List<MaskStrokeKeyframe>>()
+        val keys = mapObj.keys()
+        while (keys.hasNext()) {
+            val layerId = keys.next()
+            val arr = mapObj.optJSONArray(layerId) ?: continue
+            val list = ArrayList<MaskStrokeKeyframe>(arr.length())
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                list.add(
+                    MaskStrokeKeyframe(
+                        timeMs = item.optLong("timeMs", 0L),
+                        strokes = strokesFromJsonArray(item.optJSONArray("strokes")),
+                        offsetX = item.optDouble("offsetX", 0.0),
+                        offsetY = item.optDouble("offsetY", 0.0),
+                        inverted = item.optBoolean("inverted", false),
+                    ),
+                )
+            }
+            if (list.isNotEmpty()) maskKeyframes[layerId] = list.sortedBy { it.timeMs }
+        }
+        return maskKeyframes
+    }
+
+    private fun clipToJson(clip: VideoClip): JSONObject {
+        val obj = JSONObject()
+        obj.put("clipId", clip.clipId)
+        obj.put("uri", clip.uri)
+        obj.put("displayName", clip.displayName)
+        obj.put("sourceDurationMs", clip.sourceDurationMs)
+        obj.put("trimStartMs", clip.trimStartMs)
+        obj.put("trimEndMs", clip.trimEndMs)
+        obj.put("fps", clip.fps.toDouble())
+        obj.put("width", clip.width)
+        obj.put("height", clip.height)
+        obj.put("rotation", clip.rotation)
+        obj.put("selectedFrameMs", clip.selectedFrameMs)
+        obj.put("layers", layersToJson(clip.layers))
+        obj.put("keyframes", JSONArray(VideoEditJson.encodeTracks(clip.keyframes)))
+        obj.put("maskKeyframes", maskKeyframesToJson(clip.maskKeyframes))
+        clip.thumbPath?.let { obj.put("thumbPath", it) }
         return obj
+    }
+
+    private fun clipFromJson(obj: JSONObject): VideoClip? {
+        val clipId = optNonBlank(obj, "clipId") ?: return null
+        val uri = obj.optString("uri", "")
+        val keyframes: List<KeyframeTrack> = runCatching {
+            VideoEditJson.decodeTracks(obj.optJSONArray("keyframes")?.toString() ?: "[]")
+        }.getOrDefault(emptyList())
+        return VideoClip(
+            clipId = clipId,
+            uri = uri,
+            displayName = obj.optString("displayName", "video.mp4"),
+            sourceDurationMs = obj.optLong("sourceDurationMs", 0L),
+            trimStartMs = obj.optLong("trimStartMs", 0L),
+            trimEndMs = obj.optLong("trimEndMs", 0L),
+            fps = obj.optDouble("fps", 30.0).toFloat(),
+            width = obj.optInt("width", 0),
+            height = obj.optInt("height", 0),
+            rotation = obj.optInt("rotation", 0),
+            selectedFrameMs = obj.optLong("selectedFrameMs", 0L),
+            layers = layersFromJson(obj.optJSONArray("layers")),
+            keyframes = keyframes,
+            maskKeyframes = maskKeyframesFromJson(obj.optJSONObject("maskKeyframes")),
+            thumbPath = optNonBlank(obj, "thumbPath"),
+        )
     }
 
     private fun videoFromJson(obj: JSONObject): VideoSessionMeta {
         val keyframes: List<KeyframeTrack> = runCatching {
             VideoEditJson.decodeTracks(obj.optJSONArray("keyframes")?.toString() ?: "[]")
         }.getOrDefault(emptyList())
-        val maskKeyframes = LinkedHashMap<String, List<MaskStrokeKeyframe>>()
-        obj.optJSONObject("maskKeyframes")?.let { mapObj ->
-            val keys = mapObj.keys()
-            while (keys.hasNext()) {
-                val layerId = keys.next()
-                val arr = mapObj.optJSONArray(layerId) ?: continue
-                val list = ArrayList<MaskStrokeKeyframe>(arr.length())
-                for (i in 0 until arr.length()) {
-                    val item = arr.optJSONObject(i) ?: continue
-                    list.add(
-                        MaskStrokeKeyframe(
-                            timeMs = item.optLong("timeMs", 0L),
-                            strokes = strokesFromJsonArray(item.optJSONArray("strokes")),
-                            offsetX = item.optDouble("offsetX", 0.0),
-                            offsetY = item.optDouble("offsetY", 0.0),
-                            inverted = item.optBoolean("inverted", false),
-                        ),
-                    )
-                }
-                if (list.isNotEmpty()) maskKeyframes[layerId] = list.sortedBy { it.timeMs }
+        val maskKeyframes = maskKeyframesFromJson(obj.optJSONObject("maskKeyframes"))
+        val clips = ArrayList<VideoClip>()
+        obj.optJSONArray("clips")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                arr.optJSONObject(i)?.let { clipFromJson(it) }?.let(clips::add)
             }
         }
         return VideoSessionMeta(
@@ -365,6 +439,8 @@ object ProjectJson {
             maskKeyframes = maskKeyframes,
             audioTrack = obj.optJSONObject("audioTrack")?.let { audioFromJson(it) },
             displayName = obj.optString("displayName", "video.mp4"),
+            clips = clips,
+            activeClipId = optNonBlank(obj, "activeClipId"),
         )
     }
 

@@ -88,6 +88,10 @@ data class VideoSessionMeta(
     /** Optional attached/extracted music track mixed or losslessly muxed on export. */
     val audioTrack: VideoAudioTrack? = null,
     val displayName: String = "video.mp4",
+    /** Multi-clip timeline clips; empty for single-video and photo sessions. */
+    val clips: List<VideoClip> = emptyList(),
+    /** Active clip id while grading a multi-clip project, or null. */
+    val activeClipId: String? = null,
 ) {
     /** Width of the upright (display) frame after applying rotation metadata. */
     val displayWidth: Int

@@ -195,6 +195,26 @@ class ProjectStore(
         return if (ok) dst.name else null
     }
 
+    /**
+     * Copies one multi-clip source video into the project folder
+     * (`clip_<id>.mp4`). Returns the stored file name, or null on a guard hit.
+     */
+    fun saveClipSource(
+        projectId: String,
+        clipId: String,
+        input: InputStream,
+        maxBytes: Long = MAX_VIDEO_SOURCE_BYTES,
+        minFreeBytes: Long = MIN_FREE_HEADROOM_BYTES,
+    ): String? {
+        if (!isValidId(projectId)) return null
+        val safeClip = clipId.filter { it.isLetterOrDigit() || it == '-' || it == '_' }.take(32)
+        if (safeClip.isBlank()) return null
+        val dir = ensureDir(projectId)
+        val dst = File(dir, "clip_$safeClip.mp4")
+        val ok = copyWithLimit(input, dst, maxBytes, minFreeBytes)
+        return if (ok) dst.name else null
+    }
+
     /** Stores the fallback reference frame JPEG; returns its file name. */
     fun saveRefFrame(projectId: String, jpegBytes: ByteArray?): String? {
         if (!isValidId(projectId) || jpegBytes == null || jpegBytes.isEmpty()) return null

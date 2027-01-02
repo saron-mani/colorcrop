@@ -22,6 +22,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.Redo
 import androidx.compose.material.icons.automirrored.outlined.Undo
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Compare
 import androidx.compose.material.icons.outlined.Info
@@ -79,11 +80,13 @@ fun EditorTopBar(
   state: EditorUiState,
   viewModel: EditorViewModel,
   compact: Boolean = false,
+  onAddClip: (() -> Unit)? = null,
 ) {
   val maskEditor = state.maskEditor
   val activeTool = state.activeTool
   val hasPhoto = state.photo != null
   val hasVideoSession = state.videoSession != null
+  val multiClip = state.videoSession?.clips?.isNotEmpty() == true
   val canUndo = hasPhoto && state.canUndo
   val canRedo = hasPhoto && state.canRedo
   val layerCount = if (hasPhoto) state.layers.size else 0
@@ -140,12 +143,14 @@ fun EditorTopBar(
         modifier = Modifier
           .size(48.dp)
           .clip(RoundedCornerShape(12.dp))
-          .clickable(role = Role.Button, onClick = viewModel::closeProject),
+          .clickable(role = Role.Button) {
+            if (multiClip) viewModel.openMultiClipTimeline() else viewModel.closeProject()
+          },
         contentAlignment = Alignment.Center,
       ) {
         Icon(
           imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
-          contentDescription = "Back to projects",
+          contentDescription = if (multiClip) "Back to timeline" else "Back to projects",
           tint = UiRefColors.IconInactive,
           modifier = Modifier.size(24.dp),
         )
@@ -193,6 +198,28 @@ fun EditorTopBar(
             containerColor = SsTheme.panel,
           ) {
             if (hasVideoSession) {
+              DropdownMenuItem(
+                text = { Text("Clips & Timeline", color = SsTheme.textPrimary) },
+                leadingIcon = {
+                  Icon(Icons.Outlined.Movie, contentDescription = null, tint = SsTheme.iconInactive)
+                },
+                onClick = {
+                  overflowExpanded = false
+                  viewModel.openMultiClipTimeline()
+                },
+              )
+              if (onAddClip != null) {
+                DropdownMenuItem(
+                  text = { Text("Add Clip", color = SsTheme.textPrimary) },
+                  leadingIcon = {
+                    Icon(Icons.Outlined.Add, contentDescription = null, tint = SsTheme.iconInactive)
+                  },
+                  onClick = {
+                    overflowExpanded = false
+                    onAddClip()
+                  },
+                )
+              }
               DropdownMenuItem(
                 text = { Text("Change Frame", color = SsTheme.textPrimary) },
                 leadingIcon = {

@@ -264,7 +264,14 @@ fun VideoExportSheet(
         }
         else -> {
           Text(
-            text = if (outputMeta.isNotEmpty()) "$clipDisplayName · $outputMeta" else "Edited clip $clipDisplayName",
+            text = if (state.clips.size > 1) {
+              val total = app.colorcrop.editor.ui.MultiClipTimelineLogic.totalDurationMs(state.clips)
+              "${state.clips.size} clips · ${app.colorcrop.editor.ui.HomeGalleryLogic.formatDuration(total)} · single MP4"
+            } else if (outputMeta.isNotEmpty()) {
+              "$clipDisplayName · $outputMeta"
+            } else {
+              "Edited clip $clipDisplayName"
+            },
             color = SsTheme.textSecondary,
             fontSize = 12.sp,
             maxLines = 1,

@@ -74,9 +74,11 @@ import app.colorcrop.editor.engine.video.KeyframeEvaluator
 import app.colorcrop.editor.engine.video.MaskKeyframeEvaluator
 import app.colorcrop.editor.engine.video.MaskStrokeKeyframe
 import app.colorcrop.editor.engine.video.MediaUriClassifier
+import app.colorcrop.editor.engine.video.MultiClipMath
 import app.colorcrop.editor.engine.video.VideoAudioImporter
 import app.colorcrop.editor.engine.video.VideoAudioMath
 import app.colorcrop.editor.engine.video.VideoAudioTrack
+import app.colorcrop.editor.engine.video.VideoClip
 import app.colorcrop.editor.engine.video.VideoExportConfig
 import app.colorcrop.editor.engine.video.VideoFrameScrubber
 import app.colorcrop.editor.engine.video.VideoMemoryTrim
@@ -191,6 +193,9 @@ class EditorViewModel(
     val audioTrack: VideoAudioTrack?,
     val activeLookId: String?,
     val activeLookLayerIds: Set<String>,
+    val clips: List<VideoClip>,
+    val activeClipId: String?,
+    val timelineDurationMs: Long,
   )
 
   private val _recentProjects = MutableStateFlow<List<ProjectSummary>>(emptyList())
@@ -205,6 +210,7 @@ class EditorViewModel(
   private var persistedPhoto: PersistedPhoto? = null
   private var persistedVideo: PersistedVideo? = null
   private var persistedAudio: PersistedAudio? = null
+  private val persistedClipFiles = HashMap<String, String>()
 
   // -- R2: Contextual keyframe timeline state (Selective / Vignette) --
   private data class ScrubRequest(val timeMs: Long, val exact: Boolean)
@@ -452,7 +458,7 @@ class EditorViewModel(
   /** Opens a picked content URI or bundled asset; resets history on success. */
   fun loadPhoto(source: ImageSource, sample: SamplePhoto? = null) {
     // Save the project currently open in the editor before switching media.
-    if (_uiState.value.photo != null) flushSaveCurrentProject()
+    if (_uiState.value.photo != null || _uiState.value.timelineVisible) flushSaveCurrentProject()
     val generation = ++loadGeneration
     updateState {
       it.copy(loadingPhoto = true, photoError = null, sheet = null)
@@ -651,7 +657,7 @@ class EditorViewModel(
 
   /** String-URI entry point for [openVideo] (also JVM-test friendly). */
   internal fun openVideoString(uri: String) {
-    if (_uiState.value.photo != null) flushSaveCurrentProject()
+    if (_uiState.value.photo != null || _uiState.value.timelineVisible) flushSaveCurrentProject()
     val loader = videoMediaLoader
     if (loader == null) {
       logVideoError("Video import is unavailable for $uri", null)
@@ -827,6 +833,8 @@ class EditorViewModel(
           videoError = null,
           videoExport = VideoExportUiState.Idle,
           maskEditor = null,
+          timelineVisible = false,
+          timelineDurationMs = 0L,
           currentProjectId = null,
           projectNotice = null,
           videoSourceAvailable = true,
@@ -886,6 +894,8 @@ class EditorViewModel(
         videoResolution = VideoResolutionPreset.ORIGINAL,
         videoError = null,
         videoExport = VideoExportUiState.Idle,
+        timelineVisible = if (clearingSession) false else s.timelineVisible,
+        timelineDurationMs = if (clearingSession) 0L else s.timelineDurationMs,
         currentProjectId = if (clearingSession) null else s.currentProjectId,
         projectNotice = if (clearingSession) null else s.projectNotice,
         videoSourceAvailable = if (clearingSession) true else s.videoSourceAvailable,
@@ -1229,6 +1239,472 @@ class EditorViewModel(
     }
   }
 
+  // ------------------------------------------------------------------
+  // Multi-clip video projects (C1)
+  // ------------------------------------------------------------------
+
+  /** Opens 2+ picked videos as a new multi-clip timeline project (1 video keeps the single flow). */
+  fun openMultiClipVideos(uris: List<Uri>) = openMultiClipUris(uris.map { it.toString() })
+
+  /** String-URI entry point for [openMultiClipVideos] (also JVM-test friendly). */
+  internal fun openMultiClipUris(uris: List<String>) {
+    val cleaned = uris.filter { it.isNotBlank() }
+    if (cleaned.isEmpty()) return
+    if (cleaned.size == 1) {
+      openVideoString(cleaned[0])
+      return
+    }
+    val loader = videoMediaLoader
+    if (loader == null) {
+      showVideoError("Video import is unavailable")
+      return
+    }
+    if (_uiState.value.photo != null || _uiState.value.timelineVisible) flushSaveCurrentProject()
+    updateState { it.copy(videoError = null, photoError = null, loadingPhoto = true) }
+    val generation = ++loadGeneration
+    viewModelScope.launch {
+      val infos = try {
+        withContext(ioDispatcher) { cleaned.map { uri -> loader.load(uri) } }
+      } catch (c: CancellationException) {
+        throw c
+      } catch (t: Throwable) {
+        if (generation != loadGeneration) return@launch
+        logVideoError("openMultiClip failed", t)
+        val reason = t.message?.takeIf { it.isNotBlank() }
+        showVideoError(if (reason != null) "Could not open video: $reason" else "Could not open video")
+        updateState { it.copy(loadingPhoto = false) }
+        return@launch
+      }
+      if (generation != loadGeneration) return@launch
+      val clips = ArrayList<VideoClip>(infos.size)
+      for (info in infos) clips.add(MultiClipMath.clipFromMediaInfo(info, MultiClipMath.nextClipId(clips)))
+      if (clips.isEmpty()) {
+        updateState { it.copy(loadingPhoto = false) }
+        return@launch
+      }
+      switchToTimeline(clips, clips.first().clipId, _uiState.value.videoSession)
+      flushSaveCurrentProject()
+    }
+  }
+
+  /** Adds one or more picked videos to the open video session and opens the timeline. */
+  fun addVideoClipUris(uris: List<Uri>) = addVideoClipStrings(uris.map { it.toString() })
+
+  /** String-URI entry point for [addVideoClipUris] (also JVM-test friendly). */
+  internal fun addVideoClipStrings(uris: List<String>) {
+    val cleaned = uris.filter { it.isNotBlank() }
+    if (cleaned.isEmpty()) return
+    val loader = videoMediaLoader
+    if (loader == null) {
+      showVideoError("Video import is unavailable")
+      return
+    }
+    if (_uiState.value.videoSession == null) {
+      openMultiClipUris(cleaned)
+      return
+    }
+    updateState { it.copy(videoError = null) }
+    viewModelScope.launch {
+      val infos = try {
+        withContext(ioDispatcher) { cleaned.map { uri -> loader.load(uri) } }
+      } catch (c: CancellationException) {
+        throw c
+      } catch (t: Throwable) {
+        logVideoError("addVideoClip failed", t)
+        showVideoError("Could not add clip: ${t.message ?: "unknown error"}")
+        return@launch
+      }
+      appendClips(infos)
+    }
+  }
+
+  /** Appends loaded clip metadata to the current session (promoting a single video first). */
+  internal fun appendClips(infos: List<VideoMediaInfo>) {
+    if (infos.isEmpty()) return
+    val state = _uiState.value
+    val session = state.videoSession ?: return
+    val existing = if (session.clips.isEmpty()) {
+      listOf(
+        MultiClipMath.promoteSessionToClip(
+          session = session,
+          layers = if (state.photo != null) state.edit.layers else emptyList(),
+          maskKeyframes = session.maskKeyframes,
+        ),
+      )
+    } else {
+      clipsWithActiveEdits(state)
+    }
+    val out = existing.toMutableList()
+    for (info in infos) out.add(MultiClipMath.clipFromMediaInfo(info, MultiClipMath.nextClipId(out)))
+    val newActiveId = out[existing.size].clipId
+    switchToTimeline(out, newActiveId, session)
+    flushSaveCurrentProject()
+  }
+
+  /** Flushes the active clip's edits back into the clips and opens the timeline screen. */
+  fun openMultiClipTimeline() {
+    val state = _uiState.value
+    val session = state.videoSession ?: return
+    if (state.edit.activeTool != null || state.maskEditor != null) return
+    if (state.timelineVisible) return
+    val clips = if (session.clips.isEmpty()) {
+      if (state.photo == null) return
+      listOf(MultiClipMath.promoteSessionToClip(session, state.edit.layers, session.maskKeyframes))
+    } else {
+      clipsWithActiveEdits(state)
+    }
+    val activeId = session.activeClipId?.takeIf { id -> clips.any { it.clipId == id } } ?: clips.first().clipId
+    switchToTimeline(clips, activeId, session)
+    flushSaveCurrentProject()
+  }
+
+  /** Flush-saves the timeline project and returns to the Home Gallery. */
+  fun closeTimelineProject() {
+    val state = _uiState.value
+    if (!state.timelineVisible) return
+    autoSaveJob?.cancel()
+    autoSaveJob = null
+    closeProjectJob?.cancel()
+    closeProjectJob = viewModelScope.launch {
+      val snapshot = _uiState.value
+      if (projectStore != null && snapshot.edit.activeTool == null && snapshot.maskEditor == null &&
+        hasPersistableContent(snapshot)
+      ) {
+        runCatching { persistSnapshot(snapshot, projectEpoch, updateCurrentId = false) }
+      }
+      clearWorkspace()
+      refreshRecentProjects()
+    }
+  }
+
+  /** Opens [clipId] for grading straight in the photo editor shell with its own stack. */
+  fun gradeClip(clipId: String) {
+    val state = _uiState.value
+    val session = state.videoSession ?: return
+    val clips = clipsWithActiveEdits(state)
+    val target = clips.firstOrNull { it.clipId == clipId } ?: return
+    if (state.photo != null && !state.timelineVisible && session.activeClipId == clipId) return
+    val updatedSession = session.copy(clips = clips, activeClipId = target.clipId)
+    val loader = videoMediaLoader
+    val frameMs = target.clampedFrameMs.coerceIn(0L, target.sourceDurationMs.coerceAtLeast(0L))
+    val generation = ++loadGeneration
+    updateState { it.copy(loadingPhoto = true, videoError = null) }
+    viewModelScope.launch {
+      val frame = if (loader != null) {
+        runCatching {
+          withContext(ioDispatcher) { loader.frameBitmap(target.uri, frameMs, REF_FRAME_LONG_EDGE) }
+        }.getOrNull()
+      } else {
+        null
+      }
+      if (generation != loadGeneration) {
+        frame?.takeIf { !it.isRecycled }?.recycle()
+        return@launch
+      }
+      applyClipGrading(updatedSession, target, frameMs, frame)
+    }
+  }
+
+  private fun applyClipGrading(
+    session: VideoSessionMeta,
+    clip: VideoClip,
+    frameMs: Long,
+    frameBitmap: Bitmap?,
+  ) {
+    val displayW = clip.displayWidth.takeIf { it > 0 } ?: frameBitmap?.width?.takeIf { it > 0 } ?: 1
+    val displayH = clip.displayHeight.takeIf { it > 0 } ?: frameBitmap?.height?.takeIf { it > 0 } ?: 1
+    val previewW = frameBitmap?.width?.takeIf { it > 0 } ?: displayW
+    val previewH = frameBitmap?.height?.takeIf { it > 0 } ?: displayH
+    val frameSource = runCatching { ImageSource.ContentUri(Uri.parse(clip.uri)) }
+      .getOrElse { ImageSource.Asset(clip.uri) }
+    val loadedPhoto = LoadedPhoto(
+      source = frameSource,
+      displayName = clip.displayName,
+      sourceWidth = displayW,
+      sourceHeight = displayH,
+      previewWidth = previewW,
+      previewHeight = previewH,
+      sampleId = null,
+    )
+    releaseVideoScrubberSession(restoreReference = false)
+    val previous = sourceBitmap
+    val previousCached = sourceBitmapIsCachedScrubFrame
+    sourceBitmap = frameBitmap
+    sourceBitmapIsCachedScrubFrame = false
+    if (!previousCached && previous != null && previous !== frameBitmap) retiredSources.add(previous)
+    val previousRef = videoReferenceBitmap
+    if (previousRef != null && previousRef !== previous && previousRef !== frameBitmap) retiredSources.add(previousRef)
+    videoReferenceBitmap = frameBitmap
+    liveMode = false
+    val activeSession = MultiClipMath.sessionMirroring(session, clip).copy(
+      clips = session.clips,
+      activeClipId = clip.clipId,
+      selectedFrameMs = frameMs,
+      durationMs = clip.sourceDurationMs,
+    )
+    suppressAutoSave = true
+    try {
+      updateState(render = true) { s ->
+        s.copy(
+          photo = loadedPhoto,
+          sourceVersion = s.sourceVersion + 1,
+          scrubFrameVersion = 0L,
+          loadingPhoto = false,
+          photoError = null,
+          preview = null,
+          previewError = null,
+          pendingVideoPicker = null,
+          pendingVideoPickerInitialMs = 0L,
+          videoSession = activeSession,
+          videoPlayheadMs = frameMs,
+          videoIsPlaying = false,
+          videoAutoKeyframeEnabled = true,
+          videoResolution = VideoCodecCapabilities.defaultPresetFor(displayW, displayH, clip.fps),
+          videoError = null,
+          videoExport = VideoExportUiState.Idle,
+          videoAudioBusy = false,
+          videoAudioError = null,
+          videoAudioStopToken = s.videoAudioStopToken + 1,
+          videoSourceAvailable = true,
+          projectNotice = null,
+          sheet = null,
+          edit = EditState(history = HistoryState(present = cloneLayers(clip.layers))),
+          activeLookId = null,
+          activeLookLayerIds = emptySet(),
+          showParamMenu = false,
+          eyedropperActive = false,
+          loupePosition = null,
+          showSelectiveMask = false,
+          showSelectivePoints = true,
+          selectiveAddMode = true,
+          bottomTab = BottomTab.TOOLS,
+          splitCompareEnabled = false,
+          splitCompareX = EditorUiState.DEFAULT_SPLIT_X,
+          isScrubbing = false,
+          export = ExportUiState.Idle,
+          maskEditor = null,
+          timelineVisible = false,
+          timelineDurationMs = MultiClipMath.totalTimelineDurationMs(session.clips),
+        )
+      }
+    } finally {
+      suppressAutoSave = false
+    }
+    lastAutoSaveSignature = signatureOf(_uiState.value)
+  }
+
+  /** Selects a clip on the timeline and mirrors it into the preview fields. */
+  fun selectClip(clipId: String) {
+    val state = _uiState.value
+    val session = state.videoSession ?: return
+    if (!state.timelineVisible) return
+    val active = session.clips.firstOrNull { it.clipId == clipId } ?: return
+    val total = MultiClipMath.totalTimelineDurationMs(session.clips)
+    updateState { s ->
+      val vs = s.videoSession ?: return@updateState s
+      s.copy(
+        videoSession = MultiClipMath.sessionMirroring(vs.copy(activeClipId = clipId), active).copy(
+          clips = vs.clips,
+          activeClipId = clipId,
+          durationMs = total,
+        ),
+        videoPlayheadMs = active.clampedFrameMs,
+        timelineDurationMs = total,
+      )
+    }
+  }
+
+  /** Trims [clipId] to [startMs]..[endMs] (clamped, min 100 ms) on the timeline. */
+  fun trimClip(clipId: String, startMs: Long, endMs: Long) {
+    val state = _uiState.value
+    val session = state.videoSession ?: return
+    if (!state.timelineVisible) return
+    val target = session.clips.firstOrNull { it.clipId == clipId } ?: return
+    val trimmed = MultiClipMath.clampTrim(target, startMs, endMs)
+    if (trimmed.trimStartMs == target.trimStartMs && trimmed.trimEndMs == target.trimEndMs) return
+    val nextClips = MultiClipMath.upsertClip(session.clips, trimmed)
+    applyTimelineClips(nextClips, session.activeClipId ?: trimmed.clipId)
+  }
+
+  /** Moves a clip earlier/later on the timeline by [offset] positions. */
+  fun moveClip(clipId: String, offset: Int) {
+    val state = _uiState.value
+    val session = state.videoSession ?: return
+    if (!state.timelineVisible) return
+    val nextClips = MultiClipMath.moveClip(session.clips, clipId, offset)
+    if (nextClips == session.clips) return
+    applyTimelineClips(nextClips, session.activeClipId ?: nextClips.first().clipId)
+  }
+
+  /** Deletes [clipId] from the timeline (the last remaining clip cannot be deleted). */
+  fun deleteClip(clipId: String) {
+    val state = _uiState.value
+    val session = state.videoSession ?: return
+    if (!state.timelineVisible) return
+    val nextClips = MultiClipMath.deleteClip(session.clips, clipId)
+    if (nextClips.size == session.clips.size) return
+    val nextActive = session.activeClipId?.takeIf { id -> nextClips.any { it.clipId == id } }
+      ?: nextClips.first().clipId
+    applyTimelineClips(nextClips, nextActive)
+  }
+
+  /** Sets the selected frame of the active timeline clip (clamped to its source range). */
+  fun setSelectedClipFrame(frameMs: Long) {
+    val state = _uiState.value
+    val session = state.videoSession ?: return
+    if (!state.timelineVisible) return
+    val active = MultiClipMath.activeClip(session) ?: return
+    val clamped = frameMs.coerceIn(0L, active.sourceDurationMs.coerceAtLeast(0L))
+    if (clamped == active.selectedFrameMs) return
+    val updated = active.copy(selectedFrameMs = clamped)
+    val nextClips = MultiClipMath.upsertClip(session.clips, updated)
+    updateState { s ->
+      val vs = s.videoSession ?: return@updateState s
+      s.copy(
+        videoSession = MultiClipMath.sessionMirroring(vs, updated).copy(
+          clips = nextClips,
+          activeClipId = updated.clipId,
+          durationMs = MultiClipMath.totalTimelineDurationMs(nextClips),
+        ),
+        videoPlayheadMs = clamped,
+      )
+    }
+  }
+
+  /** Decodes an upright preview frame of a timeline clip near [timeMs] (bounded for 4K safety). */
+  suspend fun clipFrameBitmap(uri: String, timeMs: Long, maxLongEdge: Int = REF_FRAME_LONG_EDGE): Bitmap? {
+    val loader = videoMediaLoader ?: return null
+    return withContext(ioDispatcher) {
+      runCatching { loader.frameBitmap(uri, timeMs, maxLongEdge) }.getOrNull()
+    }
+  }
+
+  /** Active clip edits folded into the clip list; timeline mode keeps clips as-is. */
+  private fun clipsWithActiveEdits(state: EditorUiState): List<VideoClip> {
+    val session = state.videoSession ?: return state.clips
+    val clips = session.clips
+    if (clips.isEmpty() || state.photo == null || state.timelineVisible) return clips
+    val activeId = session.activeClipId ?: clips.first().clipId
+    return clips.map { clip ->
+      if (clip.clipId == activeId) {
+        clip.copy(
+          layers = state.edit.layers,
+          keyframes = session.keyframes,
+          maskKeyframes = session.maskKeyframes,
+          selectedFrameMs = session.selectedFrameMs,
+        )
+      } else {
+        clip
+      }
+    }
+  }
+
+  private fun applyTimelineClips(clips: List<VideoClip>, activeClipId: String) {
+    val active = clips.firstOrNull { it.clipId == activeClipId } ?: clips.first()
+    val total = MultiClipMath.totalTimelineDurationMs(clips)
+    updateState { s ->
+      val vs = s.videoSession ?: return@updateState s
+      s.copy(
+        videoSession = MultiClipMath.sessionMirroring(vs, active).copy(
+          clips = clips,
+          activeClipId = active.clipId,
+          durationMs = total,
+        ),
+        videoPlayheadMs = active.clampedFrameMs,
+        timelineDurationMs = total,
+      )
+    }
+  }
+
+  /** Moves from the editor (or single-video session) to the timeline screen. */
+  private fun switchToTimeline(
+    clips: List<VideoClip>,
+    activeClipId: String,
+    baseSession: VideoSessionMeta?,
+  ) {
+    if (clips.isEmpty()) return
+    val state = _uiState.value
+    val active = clips.firstOrNull { it.clipId == activeClipId } ?: clips.first()
+    val first = clips.first()
+    val base = baseSession ?: VideoSessionMeta(
+      uri = first.uri,
+      durationMs = first.sourceDurationMs,
+      fps = first.fps,
+      width = first.width,
+      height = first.height,
+      rotation = first.rotation,
+      displayName = first.displayName,
+    )
+    val total = MultiClipMath.totalTimelineDurationMs(clips)
+    val session = MultiClipMath.sessionMirroring(base, active).copy(
+      clips = clips,
+      activeClipId = active.clipId,
+      durationMs = total,
+      displayName = first.displayName,
+      selectedFrameMs = active.clampedFrameMs,
+    )
+    releaseVideoScrubberSession(restoreReference = false)
+    if (state.photo != null || sourceBitmap != null || videoReferenceBitmap != null) {
+      val previous = sourceBitmap
+      val previousCached = sourceBitmapIsCachedScrubFrame
+      sourceBitmap = null
+      sourceBitmapIsCachedScrubFrame = false
+      if (!previousCached && previous != null) retiredSources.add(previous)
+      val ref = videoReferenceBitmap
+      videoReferenceBitmap = null
+      if (ref != null && ref !== previous) retiredSources.add(ref)
+    }
+    liveMode = false
+    suppressAutoSave = true
+    try {
+      updateState {
+        it.copy(
+          photo = null,
+          preview = null,
+          previewError = null,
+          loadingPhoto = false,
+          photoError = null,
+          scrubFrameVersion = 0L,
+          pendingVideoPicker = null,
+          pendingVideoPickerInitialMs = 0L,
+          videoSession = session,
+          videoPlayheadMs = active.clampedFrameMs,
+          videoIsPlaying = false,
+          videoAutoKeyframeEnabled = true,
+          videoResolution = VideoCodecCapabilities.defaultPresetFor(active.displayWidth, active.displayHeight, active.fps),
+          videoError = null,
+          videoExport = VideoExportUiState.Idle,
+          videoAudioBusy = false,
+          videoAudioError = null,
+          videoAudioStopToken = it.videoAudioStopToken + 1,
+          videoSourceAvailable = true,
+          projectNotice = null,
+          sheet = null,
+          edit = EditState(history = HistoryState(present = emptyList())),
+          activeLookId = null,
+          activeLookLayerIds = emptySet(),
+          showParamMenu = false,
+          eyedropperActive = false,
+          loupePosition = null,
+          showSelectiveMask = false,
+          showSelectivePoints = true,
+          selectiveAddMode = true,
+          bottomTab = BottomTab.TOOLS,
+          splitCompareEnabled = false,
+          splitCompareX = EditorUiState.DEFAULT_SPLIT_X,
+          isScrubbing = false,
+          export = ExportUiState.Idle,
+          maskEditor = null,
+          timelineVisible = true,
+          timelineDurationMs = total,
+        )
+      }
+    } finally {
+      suppressAutoSave = false
+    }
+    maybeScheduleAutoSave(_uiState.value)
+  }
+
   // -- F2: Video Music / Audio import, extract, trim, preview lifecycle --
 
   fun openVideoAudioSheet() {
@@ -1254,7 +1730,7 @@ class EditorViewModel(
         updateState { s ->
           val vs = s.videoSession ?: return@updateState s.copy(videoAudioBusy = false)
           s.copy(
-            videoSession = vs.copy(audioTrack = VideoAudioMath.clampToVideoDuration(track, vs.durationMs)),
+            videoSession = vs.copy(audioTrack = VideoAudioMath.clampToVideoDuration(track, audioClampDurationMs(vs))),
             videoAudioBusy = false,
             videoAudioError = null,
           )
@@ -1284,7 +1760,7 @@ class EditorViewModel(
         updateState { s ->
           val vs = s.videoSession ?: return@updateState s.copy(videoAudioBusy = false)
           s.copy(
-            videoSession = vs.copy(audioTrack = VideoAudioMath.clampToVideoDuration(track, vs.durationMs)),
+            videoSession = vs.copy(audioTrack = VideoAudioMath.clampToVideoDuration(track, audioClampDurationMs(vs))),
             videoAudioBusy = false,
             videoAudioError = null,
           )
@@ -1304,17 +1780,21 @@ class EditorViewModel(
     updateState { s ->
       val vs = s.videoSession ?: return@updateState s
       val cur = vs.audioTrack ?: return@updateState s
-      val next = VideoAudioMath.clampToVideoDuration(transform(cur), vs.durationMs)
+      val next = VideoAudioMath.clampToVideoDuration(transform(cur), audioClampDurationMs(vs))
       s.copy(videoSession = vs.copy(audioTrack = next))
     }
   }
+
+  /** Music is trimmed/mixed across the whole concatenated timeline in multi-clip projects. */
+  private fun audioClampDurationMs(session: VideoSessionMeta): Long =
+    if (session.clips.isNotEmpty()) MultiClipMath.totalTimelineDurationMs(session.clips) else session.durationMs
 
   /** Sets or clears the video session audio track (clamped to the clip duration). */
   internal fun setVideoAudioTrack(track: VideoAudioTrack?) {
     updateState { s ->
       val vs = s.videoSession ?: return@updateState s
       s.copy(
-        videoSession = vs.copy(audioTrack = track?.let { VideoAudioMath.clampToVideoDuration(it, vs.durationMs) }),
+        videoSession = vs.copy(audioTrack = track?.let { VideoAudioMath.clampToVideoDuration(it, audioClampDurationMs(vs)) }),
         videoAudioError = null,
         videoAudioStopToken = if (track == null) s.videoAudioStopToken + 1 else s.videoAudioStopToken,
       )
@@ -3894,7 +4374,17 @@ class EditorViewModel(
       cancelActiveTool()
       return true
     }
-    // Idle editor (photo or video): flush-save the project and return to Home Gallery.
+    // Timeline screen: flush-save and return to the Home Gallery.
+    if (state.timelineVisible) {
+      closeTimelineProject()
+      return true
+    }
+    // Idle grading editor in a multi-clip project: return to the timeline.
+    if (state.photo != null && state.videoSession?.clips?.isNotEmpty() == true) {
+      openMultiClipTimeline()
+      return true
+    }
+    // Idle editor (photo or single video): flush-save the project and return to Home Gallery.
     if (state.photo != null) {
       closeProject()
       return true
@@ -3997,7 +4487,7 @@ class EditorViewModel(
   fun flushSaveCurrentProject() {
     if (projectStore == null) return
     val snapshot = _uiState.value
-    if (snapshot.photo == null || !hasPersistableContent(snapshot)) return
+    if (!hasPersistableContent(snapshot)) return
     autoSaveJob?.cancel()
     autoSaveJob = null
     lastAutoSaveSignature = signatureOf(snapshot)
@@ -4014,7 +4504,7 @@ class EditorViewModel(
    */
   fun closeProject() {
     val state = _uiState.value
-    if (state.photo == null) return
+    if (state.photo == null && !state.timelineVisible) return
     autoSaveJob?.cancel()
     autoSaveJob = null
     closeProjectJob?.cancel()
@@ -4034,7 +4524,7 @@ class EditorViewModel(
       showPhotoError("Project storage is unavailable")
       return
     }
-    if (_uiState.value.photo != null) flushSaveCurrentProject()
+    if (_uiState.value.photo != null || _uiState.value.timelineVisible) flushSaveCurrentProject()
     closeProjectJob?.cancel()
     val generation = ++loadGeneration
     updateState { it.copy(loadingPhoto = true, photoError = null, sheet = null, projectNotice = null) }
@@ -4105,6 +4595,10 @@ class EditorViewModel(
   private suspend fun restoreVideoProject(doc: ProjectDocument, generation: Long) {
     val store = projectStore ?: throw IOException("Project storage unavailable")
     val savedMeta = doc.video ?: throw IOException("Video project is missing clip data")
+    if (savedMeta.clips.isNotEmpty()) {
+      restoreMultiClipProject(doc, savedMeta, store, generation)
+      return
+    }
     val sourceFile = doc.videoSourceFile?.let { store.fileIn(doc.projectId, it) }?.takeIf { it.isFile }
     val refFile = doc.refFrameFile?.let { store.fileIn(doc.projectId, it) }?.takeIf { it.isFile }
     val savedUri = doc.videoSourceUri?.takeIf { it.isNotBlank() }
@@ -4158,6 +4652,167 @@ class EditorViewModel(
       audioTrack = audio,
     )
     val frameSource = runCatching { ImageSource.ContentUri(android.net.Uri.parse(resolvedUri)) }
+      .getOrElse { ImageSource.Asset(resolvedUri) }
+    applyRestoredVideoProject(doc, effectiveInfo, selectedMs, frameBitmap, frameSource, session, available)
+  }
+
+  /** Restores a saved multi-clip project straight to the timeline screen. */
+  private suspend fun restoreMultiClipProject(
+    doc: ProjectDocument,
+    savedMeta: VideoSessionMeta,
+    store: ProjectStore,
+    generation: Long,
+  ) {
+    val restoredClips = savedMeta.clips.map { clip ->
+      val localName = projectLocalFileName(clip.uri, store.projectDir(doc.projectId))
+      val localFile = localName?.let { store.fileIn(doc.projectId, it) }?.takeIf { it.isFile }
+      when {
+        localFile != null -> clip.copy(uri = fileUriString(localFile))
+        clip.uri.isNotBlank() -> clip
+        else -> clip.copy(uri = doc.videoSourceUri.orEmpty())
+      }
+    }.filter { it.uri.isNotBlank() }
+    if (restoredClips.isEmpty()) {
+      // Fall back to the single-clip restore path so the project still opens.
+      restoreSingleVideoProject(doc, savedMeta, store, generation)
+      return
+    }
+    if (generation != loadGeneration) return
+    val activeId = savedMeta.activeClipId?.takeIf { id -> restoredClips.any { it.clipId == id } }
+      ?: restoredClips.first().clipId
+    val active = restoredClips.firstOrNull { it.clipId == activeId } ?: restoredClips.first()
+    val audio = savedMeta.audioTrack?.let { track ->
+      if (runCatching { File(track.cachedFilePath).isFile }.getOrDefault(false)) track else null
+    }
+    val total = MultiClipMath.totalTimelineDurationMs(restoredClips)
+    val session = MultiClipMath.sessionMirroring(savedMeta, active).copy(
+      clips = restoredClips,
+      activeClipId = active.clipId,
+      audioTrack = audio,
+      durationMs = total,
+      displayName = restoredClips.first().displayName,
+    )
+    releaseVideoScrubberSession(restoreReference = false)
+    val previous = sourceBitmap
+    val previousCached = sourceBitmapIsCachedScrubFrame
+    sourceBitmap = null
+    sourceBitmapIsCachedScrubFrame = false
+    if (!previousCached && previous != null) retiredSources.add(previous)
+    val ref = videoReferenceBitmap
+    videoReferenceBitmap = null
+    if (ref != null && ref !== previous) retiredSources.add(ref)
+    liveMode = false
+    suppressAutoSave = true
+    try {
+      updateState {
+        it.copy(
+          photo = null,
+          preview = null,
+          previewError = null,
+          loadingPhoto = false,
+          photoError = null,
+          scrubFrameVersion = 0L,
+          pendingVideoPicker = null,
+          pendingVideoPickerInitialMs = 0L,
+          videoSession = session,
+          videoPlayheadMs = active.clampedFrameMs,
+          videoIsPlaying = false,
+          videoAutoKeyframeEnabled = true,
+          videoResolution = VideoCodecCapabilities.defaultPresetFor(active.displayWidth, active.displayHeight, active.fps),
+          videoError = null,
+          videoExport = VideoExportUiState.Idle,
+          videoAudioBusy = false,
+          videoAudioError = null,
+          videoAudioStopToken = it.videoAudioStopToken + 1,
+          videoSourceAvailable = true,
+          projectNotice = null,
+          sheet = null,
+          edit = EditState(history = HistoryState(present = emptyList())),
+          activeLookId = null,
+          activeLookLayerIds = emptySet(),
+          showParamMenu = false,
+          eyedropperActive = false,
+          loupePosition = null,
+          showSelectiveMask = false,
+          showSelectivePoints = true,
+          selectiveAddMode = true,
+          bottomTab = BottomTab.TOOLS,
+          splitCompareEnabled = false,
+          splitCompareX = EditorUiState.DEFAULT_SPLIT_X,
+          isScrubbing = false,
+          export = ExportUiState.Idle,
+          maskEditor = null,
+          timelineVisible = true,
+          timelineDurationMs = total,
+          currentProjectId = doc.projectId,
+        )
+      }
+    } finally {
+      suppressAutoSave = false
+    }
+    resetPersistenceTracking()
+    lastAutoSaveSignature = signatureOf(_uiState.value)
+  }
+
+  private suspend fun restoreSingleVideoProject(
+    doc: ProjectDocument,
+    savedMeta: VideoSessionMeta,
+    store: ProjectStore,
+    generation: Long,
+  ) {
+    val sourceFile = doc.videoSourceFile?.let { store.fileIn(doc.projectId, it) }?.takeIf { it.isFile }
+    val refFile = doc.refFrameFile?.let { store.fileIn(doc.projectId, it) }?.takeIf { it.isFile }
+    val savedUri = doc.videoSourceUri?.takeIf { it.isNotBlank() }
+    val resolvedUri = when {
+      sourceFile != null -> fileUriString(sourceFile)
+      savedUri != null -> savedUri
+      else -> savedMeta.uri
+    }
+    var available = doc.videoSourceAvailable &&
+      (sourceFile != null || savedUri != null || savedMeta.uri.isNotBlank())
+    val selectedMs = savedMeta.selectedFrameMs.coerceIn(0L, savedMeta.durationMs.coerceAtLeast(0L))
+    var info: VideoMediaInfo? = null
+    var frameBitmap: Bitmap? = null
+    val loader = videoMediaLoader
+    if (available && loader != null) {
+      info = runCatching { withContext(ioDispatcher) { loader.load(resolvedUri) } }.getOrNull()
+      if (info != null) {
+        frameBitmap = runCatching {
+          withContext(ioDispatcher) { loader.frameBitmap(resolvedUri, selectedMs, REF_FRAME_LONG_EDGE) }
+        }.getOrNull()
+      } else {
+        available = false
+      }
+    }
+    if (generation != loadGeneration) {
+      frameBitmap?.takeIf { !it.isRecycled }?.recycle()
+      return
+    }
+    if (frameBitmap == null && refFile != null) {
+      val decoded = runCatching {
+        withContext(ioDispatcher) { photoLoader.load(fileImageSource(refFile), null) }
+      }.getOrNull()
+      frameBitmap = decoded?.bitmap
+    }
+    if (!available && frameBitmap == null) throw IOException("Video source unavailable")
+    val effectiveInfo = info ?: VideoMediaInfo(
+      uri = resolvedUri,
+      displayName = doc.displayName.ifBlank { savedMeta.displayName },
+      durationMs = savedMeta.durationMs,
+      width = savedMeta.width,
+      height = savedMeta.height,
+      frameRate = savedMeta.fps,
+      rotationDegrees = savedMeta.rotation,
+    )
+    val audio = savedMeta.audioTrack?.let { track ->
+      if (runCatching { File(track.cachedFilePath).isFile }.getOrDefault(false)) track else null
+    }
+    val session = savedMeta.copy(
+      uri = resolvedUri,
+      displayName = doc.displayName.ifBlank { savedMeta.displayName },
+      audioTrack = audio,
+    )
+    val frameSource = runCatching { ImageSource.ContentUri(Uri.parse(resolvedUri)) }
       .getOrElse { ImageSource.Asset(resolvedUri) }
     applyRestoredVideoProject(doc, effectiveInfo, selectedMs, frameBitmap, frameSource, session, available)
   }
@@ -4237,6 +4892,8 @@ class EditorViewModel(
           isScrubbing = false,
           export = ExportUiState.Idle,
           maskEditor = null,
+          timelineVisible = false,
+          timelineDurationMs = 0L,
           currentProjectId = doc.projectId,
         )
       }
@@ -4297,6 +4954,8 @@ class EditorViewModel(
         bottomTab = BottomTab.TOOLS,
         export = ExportUiState.Idle,
         maskEditor = null,
+        timelineVisible = false,
+        timelineDurationMs = 0L,
         currentProjectId = null,
         projectNotice = null,
       )
@@ -4305,9 +4964,13 @@ class EditorViewModel(
   }
 
   private fun hasPersistableContent(state: EditorUiState): Boolean {
-    if (state.photo == null) return false
+    if (state.photo == null) {
+      return state.timelineVisible && state.clips.isNotEmpty()
+    }
+    val session = state.videoSession
     if (state.currentProjectId != null || state.layers.isNotEmpty()) return true
-    val session = state.videoSession ?: return false
+    if (session != null && session.clips.isNotEmpty()) return true
+    if (session == null) return false
     return session.keyframes.isNotEmpty() ||
       session.maskKeyframes.isNotEmpty() ||
       session.audioTrack != null
@@ -4332,12 +4995,16 @@ class EditorViewModel(
       audioTrack = session?.audioTrack,
       activeLookId = state.activeLookId,
       activeLookLayerIds = state.activeLookLayerIds,
+      clips = if (session != null && state.timelineVisible) session.clips else emptyList(),
+      activeClipId = session?.activeClipId?.takeIf { session.clips.isNotEmpty() },
+      timelineDurationMs = state.timelineDurationMs,
     )
   }
 
   private fun maybeScheduleAutoSave(state: EditorUiState) {
     if (suppressAutoSave || projectStore == null) return
-    if (state.photo == null) return
+    val timelineMode = state.photo == null && state.timelineVisible && state.clips.isNotEmpty()
+    if (state.photo == null && !timelineMode) return
     if (state.edit.activeTool != null || state.maskEditor != null) return
     if (!hasPersistableContent(state)) return
     val signature = signatureOf(state)
@@ -4349,7 +5016,8 @@ class EditorViewModel(
       delay(AUTO_SAVE_DEBOUNCE_MS)
       if (epoch != projectEpoch) return@launch
       val current = _uiState.value
-      if (current.photo == null) return@launch
+      val currentTimeline = current.photo == null && current.timelineVisible && current.clips.isNotEmpty()
+      if (current.photo == null && !currentTimeline) return@launch
       if (current.edit.activeTool != null || current.maskEditor != null) return@launch
       if (!hasPersistableContent(current)) return@launch
       runCatching { persistSnapshot(current, epoch, updateCurrentId = true) }
@@ -4364,6 +5032,7 @@ class EditorViewModel(
     persistedPhoto = null
     persistedVideo = null
     persistedAudio = null
+    persistedClipFiles.clear()
   }
 
   private suspend fun persistSnapshot(
@@ -4372,7 +5041,7 @@ class EditorViewModel(
     updateCurrentId: Boolean,
   ): ProjectDocument? {
     val store = projectStore ?: return null
-    val photo = snapshot.photo ?: return null
+    val photo = snapshot.photo
     if (!hasPersistableContent(snapshot)) return null
     return saveMutex.withLock {
       val saved = withContext(ioDispatcher) {
@@ -4380,19 +5049,35 @@ class EditorViewModel(
         val existing = runCatching { store.loadProject(projectId) }.getOrNull()
         val session = snapshot.videoSession
         val mediaType = if (session != null) ProjectMediaType.VIDEO else ProjectMediaType.PHOTO
-        val displayName = session?.displayName?.takeIf { it.isNotBlank() } ?: photo.displayName
-        val photoSource = if (session == null) {
+        val multiClips = session?.clips?.isNotEmpty() == true
+        val baseName = session?.displayName?.takeIf { it.isNotBlank() } ?: photo?.displayName ?: "video"
+        val displayName = if (session != null && session.clips.size > 1) {
+          "$baseName +${session.clips.size - 1}"
+        } else {
+          baseName
+        }
+        val photoSource = if (session == null && photo != null) {
           persistPhotoSourceFor(store, projectId, photo, epoch)
         } else {
           null
         }
-        val videoPersist = if (session != null) {
+        val videoPersist = if (session != null && !multiClips) {
           persistVideoSourceFor(store, projectId, snapshot, session, epoch)
         } else {
           null
         }
         val storedAudio = session?.audioTrack?.let { track -> persistAudioFor(store, projectId, track, epoch) }
-        val savedSession = session?.copy(audioTrack = storedAudio)
+        val savedClips = if (session != null && multiClips) {
+          persistClipSourcesFor(store, projectId, session.clips, epoch)
+        } else {
+          emptyList()
+        }
+        val totalTimeline = if (savedClips.isNotEmpty()) MultiClipMath.totalTimelineDurationMs(savedClips) else 0L
+        val savedSession = session?.copy(
+          audioTrack = storedAudio,
+          clips = savedClips,
+          durationMs = if (savedClips.isNotEmpty()) totalTimeline else session.durationMs,
+        )
         val now = System.currentTimeMillis()
         val doc = ProjectDocument(
           projectId = projectId,
@@ -4405,7 +5090,7 @@ class EditorViewModel(
           video = savedSession,
           videoSourceAvailable = videoPersist?.available ?: true,
           videoSourceFile = videoPersist?.file,
-          videoSourceUri = videoPersist?.uri ?: session?.uri,
+          videoSourceUri = videoPersist?.uri ?: savedClips.firstOrNull()?.uri ?: session?.uri,
           refFrameFile = videoPersist?.refFrame,
           activeLookId = snapshot.activeLookId,
           activeLookLayerIds = snapshot.activeLookLayerIds,
@@ -4425,7 +5110,9 @@ class EditorViewModel(
       if (updateCurrentId && epoch == projectEpoch) {
         val live = _uiState.value
         val sameMedia = photoSourceKey(live.photo) == photoSourceKey(snapshot.photo) &&
-          live.videoSession?.uri == snapshot.videoSession?.uri
+          live.videoSession?.uri == snapshot.videoSession?.uri &&
+          live.videoSession?.clips?.map { it.clipId } == snapshot.videoSession?.clips?.map { it.clipId } &&
+          live.timelineVisible == snapshot.timelineVisible
         if (sameMedia && live.currentProjectId != saved.projectId) {
           _uiState.update { it.copy(currentProjectId = saved.projectId) }
         }
@@ -4508,6 +5195,44 @@ class EditorViewModel(
       persistedVideo = PersistedVideo(projectId, uri, result.file, result.uri, result.available, result.refFrame)
     }
     return result
+  }
+
+  /**
+   * Persists multi-clip sources: project-local files stay, persistable URI
+   * grants stay, everything else is copied into `clip_<id>.mp4` when the
+   * size/disk guard allows. Returns the clips with their stored URIs.
+   */
+  private fun persistClipSourcesFor(
+    store: ProjectStore,
+    projectId: String,
+    clips: List<VideoClip>,
+    epoch: Long,
+  ): List<VideoClip> {
+    val dir = store.projectDir(projectId)
+    val provider = projectSourceProvider
+    return clips.map { clip ->
+      val localName = projectLocalFileName(clip.uri, dir)
+      if (localName != null && store.fileIn(projectId, localName)?.isFile == true) {
+        return@map clip
+      }
+      val cached = persistedClipFiles[clip.clipId]
+      if (cached != null) {
+        val cachedFile = store.fileIn(projectId, cached)
+        if (cachedFile != null && cachedFile.isFile) return@map clip.copy(uri = fileUriString(cachedFile))
+      }
+      if (provider == null) return@map clip
+      val persisted = runCatching { provider.tryPersistUriPermission(clip.uri) }.getOrDefault(false)
+      if (persisted) return@map clip
+      val copied = runCatching {
+        provider.openUri(clip.uri)?.use { input -> store.saveClipSource(projectId, clip.clipId, input) }
+      }.getOrNull()
+      if (copied != null) {
+        if (epoch == projectEpoch) persistedClipFiles[clip.clipId] = copied
+        val file = store.fileIn(projectId, copied)
+        if (file != null) return@map clip.copy(uri = fileUriString(file))
+      }
+      clip
+    }
   }
 
   private fun persistAudioFor(

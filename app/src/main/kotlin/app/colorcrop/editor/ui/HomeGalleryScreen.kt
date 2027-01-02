@@ -147,6 +147,7 @@ fun HomeGalleryScreen(
   viewModel: EditorViewModel,
   onOpenProject: (String) -> Unit,
   onOpenPhoto: () -> Unit,
+  onOpenMultiClipVideos: () -> Unit = {},
   onOpenSample: (SamplePhoto) -> Unit,
   dark: Boolean,
   onToggleTheme: () -> Unit,
@@ -283,6 +284,16 @@ fun HomeGalleryScreen(
               onClick = {
                 overflowOpen = false
                 onToggleTheme()
+              },
+            )
+            DropdownMenuItem(
+              text = { Text("New Multi-Clip Video", color = SsTheme.textPrimary) },
+              leadingIcon = {
+                Icon(Icons.Outlined.Movie, contentDescription = null, tint = SsTheme.iconInactive)
+              },
+              onClick = {
+                overflowOpen = false
+                onOpenMultiClipVideos()
               },
             )
             DropdownMenuItem(

@@ -14,6 +14,7 @@ import app.colorcrop.editor.engine.model.EditState
 import app.colorcrop.editor.engine.model.LayerMask
 import app.colorcrop.editor.engine.model.SavedLook
 import app.colorcrop.editor.engine.video.KeyframeTrack
+import app.colorcrop.editor.engine.video.VideoClip
 import app.colorcrop.editor.engine.video.VideoMediaInfo
 import app.colorcrop.editor.engine.video.VideoModeSupport
 import app.colorcrop.editor.engine.video.VideoResolutionPreset
@@ -226,7 +227,18 @@ data class EditorUiState(
   val projectNotice: String? = null,
   /** False when a reopened video project fell back to its saved reference frame. */
   val videoSourceAvailable: Boolean = true,
+  // -- Multi-clip video projects --
+  /** True while the Multi-Clip Timeline screen is shown instead of the editor. */
+  val timelineVisible: Boolean = false,
+  /** Total timeline duration of the multi-clip project in milliseconds. */
+  val timelineDurationMs: Long = 0L,
 ) {
+  /** Clips of the open multi-clip project (empty for single-video and photo sessions). */
+  val clips: List<VideoClip> get() = videoSession?.clips ?: emptyList()
+  /** Active clip id of the open multi-clip project, or null. */
+  val activeClipId: String? get() = videoSession?.activeClipId
+  /** True when the open session has a multi-clip timeline. */
+  val isMultiClip: Boolean get() = videoSession?.clips?.isNotEmpty() == true
   val hasPhoto: Boolean get() = photo != null
   val hasVideo: Boolean get() = videoSession != null
   val isVideoMode: Boolean get() = videoSession != null
@@ -262,7 +274,7 @@ data class EditorUiState(
 
   /** Back gesture has something to dismiss (frame picker, sheet, mask editor, active tool, video session). */
   val canHandleBack: Boolean
-    get() = sheet != null || maskEditor != null || edit.activeTool != null || pendingVideoPicker != null || videoSession != null || photo != null
+    get() = sheet != null || maskEditor != null || edit.activeTool != null || pendingVideoPicker != null || videoSession != null || photo != null || timelineVisible
 
   fun toolName(toolId: String): String = toolNames[toolId] ?: toolId
 

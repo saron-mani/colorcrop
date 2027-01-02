@@ -178,6 +178,7 @@ fun EditorScreen(
   onPickOverlayImage: (() -> Unit)? = null,
   onImportAudio: () -> Unit = {},
   onExtractAudioFromVideo: () -> Unit = {},
+  onAddClip: (() -> Unit)? = null,
   onOpenSample: (SamplePhoto) -> Unit,
   viewModel: EditorViewModel,
   themeMode: ThemeMode = ThemeMode.SYSTEM,
@@ -215,7 +216,7 @@ fun EditorScreen(
       return@BoxWithConstraints
     }
     Column(modifier = Modifier.fillMaxSize()) {
-      EditorTopBar(state = state, viewModel = viewModel, compact = compact)
+      EditorTopBar(state = state, viewModel = viewModel, compact = compact, onAddClip = onAddClip)
 
       Box(
         modifier = Modifier
