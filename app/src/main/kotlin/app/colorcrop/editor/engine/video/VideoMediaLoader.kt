@@ -25,6 +25,13 @@ interface VideoMediaLoader {
      * Returns null when the frame cannot be decoded.
      */
     suspend fun sampleColor(uri: String, timeMs: Long, x: Double, y: Double): Triple<Double, Double, Double>? = null
+
+    /**
+     * Decodes the upright reference frame near [timeMs], capped to
+     * [maxLongEdge]. Used when reopening a saved video project. Returns null
+     * when the frame cannot be decoded.
+     */
+    suspend fun frameBitmap(uri: String, timeMs: Long, maxLongEdge: Int = 1280): Bitmap? = null
 }
 
 /** Production [VideoMediaLoader] backed by [MediaMetadataRetriever]. */
@@ -102,6 +109,32 @@ class AndroidVideoMediaLoader(private val context: Context) : VideoMediaLoader {
             }
         } catch (t: Throwable) {
             runCatching { Log.e(TAG, "Failed to sample colour for $uri", t) }
+            return null
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }
+
+    override suspend fun frameBitmap(uri: String, timeMs: Long, maxLongEdge: Int): Bitmap? {
+        val retriever = MediaMetadataRetriever()
+        try {
+            setVideoSource(retriever, Uri.parse(uri))
+            val timeUs = (timeMs * 1000L).coerceAtLeast(0L)
+            val raw = decodeScaledVideoFrame(
+                retriever = retriever,
+                timeUs = timeUs,
+                option = MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                maxLongEdge = maxLongEdge,
+            ) ?: return null
+            val rotation = retriever.metadataInt(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)
+                .let { if (it in 0..359) it else 0 }
+            val width = retriever.metadataInt(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
+            val height = retriever.metadataInt(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
+            val displayW = if (width > 0 && height > 0) VideoExportMath.displayWidth(width, height, rotation) else 0
+            val displayH = if (width > 0 && height > 0) VideoExportMath.displayHeight(width, height, rotation) else 0
+            return normalizeVideoFrame(raw, displayW, displayH, rotation, maxLongEdge)
+        } catch (t: Throwable) {
+            runCatching { Log.e(TAG, "Failed to decode frame for $uri", t) }
             return null
         } finally {
             runCatching { retriever.release() }

@@ -675,7 +675,7 @@ class EditorViewModelTest {
   }
 
   @Test
-  fun backHandling_closesSheet_thenCancelsActiveTool_thenFallsThrough() = runEditorTest { env ->
+  fun backHandling_closesSheet_thenCancelsActiveTool_thenReturnsToGallery() = runEditorTest { env ->
     val vm = env.vm
     assertFalse(vm.uiState.value.canHandleBack)
     assertFalse(vm.handleBack())
@@ -684,15 +684,14 @@ class EditorViewModelTest {
 
     vm.loadSample(SamplePhotos.PORTRAIT)
     advanceUntilIdle()
-    assertFalse(vm.uiState.value.canHandleBack)
-    assertFalse(vm.handleBack())
+    // Idle editor handles Back by saving and returning to the Home Gallery.
+    assertTrue(vm.uiState.value.canHandleBack)
 
     vm.openToolsSheet()
     assertEquals(EditorSheet.Tools, vm.uiState.value.sheet)
-    assertTrue(vm.uiState.value.canHandleBack)
     assertTrue(vm.handleBack())
     assertNull(vm.uiState.value.sheet)
-    assertFalse(vm.uiState.value.canHandleBack)
+    assertTrue(vm.uiState.value.canHandleBack)
 
     assertTrue(vm.openTool("curves"))
     assertEquals(EditorMode.ACTIVE_TOOL, vm.uiState.value.mode)
@@ -706,8 +705,7 @@ class EditorViewModelTest {
     assertTrue(vm.handleBack())
     assertNull(vm.uiState.value.activeTool)
     assertEquals(EditorMode.IDLE, vm.uiState.value.mode)
-    assertFalse(vm.uiState.value.canHandleBack)
-    assertFalse(vm.handleBack())
+    assertTrue(vm.uiState.value.canHandleBack)
 
     // Save-look dialog is only offered when the committed stack has layers.
     vm.openSaveLookDialog()
@@ -717,8 +715,13 @@ class EditorViewModelTest {
     assertEquals(EditorSheet.SaveLook, vm.uiState.value.sheet)
     assertTrue(vm.handleBack())
     assertNull(vm.uiState.value.sheet)
-    assertTrue(vm.handleBack() == false)
+
+    // Idle Back returns to the Home Gallery instead of exiting the app.
+    assertTrue(vm.handleBack())
     advanceUntilIdle()
+    assertNull(vm.uiState.value.photo)
+    assertFalse(vm.uiState.value.canHandleBack)
+    assertFalse(vm.handleBack())
   }
 
   @Test

@@ -219,6 +219,13 @@ data class EditorUiState(
   val overlayError: String? = null,
   /** Monotonic bump on LUT library delete/import so live caches refresh cleanly. */
   val lutLibraryVersion: Long = 0L,
+  // -- H1: Non-destructive project persistence --
+  /** Saved project id backing the open editor, or null for an unsaved/clean session. */
+  val currentProjectId: String? = null,
+  /** Soft notice shown in the editor (for example a missing video source fallback). */
+  val projectNotice: String? = null,
+  /** False when a reopened video project fell back to its saved reference frame. */
+  val videoSourceAvailable: Boolean = true,
 ) {
   val hasPhoto: Boolean get() = photo != null
   val hasVideo: Boolean get() = videoSession != null
@@ -255,7 +262,7 @@ data class EditorUiState(
 
   /** Back gesture has something to dismiss (frame picker, sheet, mask editor, active tool, video session). */
   val canHandleBack: Boolean
-    get() = sheet != null || maskEditor != null || edit.activeTool != null || pendingVideoPicker != null || videoSession != null
+    get() = sheet != null || maskEditor != null || edit.activeTool != null || pendingVideoPicker != null || videoSession != null || photo != null
 
   fun toolName(toolId: String): String = toolNames[toolId] ?: toolId
 

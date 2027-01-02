@@ -18,6 +18,7 @@ import app.colorcrop.editor.engine.io.ImageSource
 import app.colorcrop.editor.engine.io.OverlayImageStore
 import app.colorcrop.editor.engine.io.OverlayTransform
 import app.colorcrop.editor.engine.io.SamplePhoto
+import app.colorcrop.editor.engine.io.SamplePhotos
 import app.colorcrop.editor.engine.lut.BuiltInLuts
 import app.colorcrop.editor.engine.lut.CubeLutException
 import app.colorcrop.editor.engine.lut.LutCatalogStore
@@ -39,6 +40,7 @@ import app.colorcrop.editor.engine.model.EditLayer
 import app.colorcrop.editor.engine.model.EditState
 import app.colorcrop.editor.engine.model.JsonSupport
 import app.colorcrop.editor.engine.model.FacePose
+import app.colorcrop.editor.engine.model.HistoryState
 import app.colorcrop.editor.engine.model.JsonMap
 import app.colorcrop.editor.engine.model.LayerMask
 import app.colorcrop.editor.engine.model.LayerMaskSupport
@@ -52,9 +54,16 @@ import app.colorcrop.editor.engine.model.SavedLook
 import app.colorcrop.editor.engine.model.SelectivePoint
 import app.colorcrop.editor.engine.model.ToolCatalog
 import app.colorcrop.editor.engine.model.bool
+import app.colorcrop.editor.engine.model.cloneLayers
 import app.colorcrop.editor.engine.model.newEntityId
 import app.colorcrop.editor.engine.model.selectivePoints
 import app.colorcrop.editor.engine.model.str
+import app.colorcrop.editor.engine.project.ProjectDocument
+import app.colorcrop.editor.engine.project.ProjectMediaType
+import app.colorcrop.editor.engine.project.ProjectPhotoSource
+import app.colorcrop.editor.engine.project.ProjectSourceProvider
+import app.colorcrop.editor.engine.project.ProjectStore
+import app.colorcrop.editor.engine.project.ProjectSummary
 import app.colorcrop.editor.engine.video.AgslVideoExporter
 import app.colorcrop.editor.engine.video.VideoCodecCapabilities
 import app.colorcrop.editor.engine.video.AndroidVideoFrameScrubber
@@ -64,6 +73,7 @@ import app.colorcrop.editor.engine.video.KeyframeTrack
 import app.colorcrop.editor.engine.video.KeyframeEvaluator
 import app.colorcrop.editor.engine.video.MaskKeyframeEvaluator
 import app.colorcrop.editor.engine.video.MaskStrokeKeyframe
+import app.colorcrop.editor.engine.video.MediaUriClassifier
 import app.colorcrop.editor.engine.video.VideoAudioImporter
 import app.colorcrop.editor.engine.video.VideoAudioMath
 import app.colorcrop.editor.engine.video.VideoAudioTrack
@@ -75,11 +85,14 @@ import app.colorcrop.editor.engine.video.VideoMediaLoader
 import app.colorcrop.editor.engine.video.VideoModeSupport
 import app.colorcrop.editor.engine.video.VideoResolutionPreset
 import app.colorcrop.editor.engine.video.VideoSessionMeta
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.ConcurrentLinkedQueue
 import kotlin.math.atan2
 import kotlin.math.hypot
 import kotlin.math.round
+import kotlin.math.roundToInt
 import kotlin.math.PI
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
@@ -100,6 +113,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
@@ -132,7 +147,64 @@ class EditorViewModel(
   private val lutStore: LutCatalogStore? = null,
   private val overlayImageStore: OverlayImageStore? = null,
   private val audioImporter: VideoAudioImporter? = null,
+  private val projectStore: ProjectStore? = null,
+  private val projectSourceProvider: ProjectSourceProvider? = null,
 ) : ViewModel() {
+
+  // -- H1: Non-destructive project persistence state --
+  private data class PersistedPhoto(
+    val projectId: String,
+    val sourceKey: String,
+    val source: ProjectPhotoSource,
+  )
+
+  private data class PersistedVideo(
+    val projectId: String,
+    val sourceKey: String,
+    val file: String?,
+    val uri: String,
+    val available: Boolean,
+    val refFrame: String?,
+  )
+
+  private data class PersistedAudio(
+    val projectId: String,
+    val sourcePath: String,
+    val storedPath: String,
+  )
+
+  private data class VideoSourcePersist(
+    val file: String?,
+    val uri: String,
+    val available: Boolean,
+    val refFrame: String?,
+  )
+
+  private data class ProjectSignature(
+    val sourceKey: String,
+    val mediaType: ProjectMediaType,
+    val layers: List<EditLayer>,
+    val videoSourceKey: String?,
+    val selectedFrameMs: Long,
+    val keyframes: List<KeyframeTrack>,
+    val maskKeyframes: Map<String, List<MaskStrokeKeyframe>>,
+    val audioTrack: VideoAudioTrack?,
+    val activeLookId: String?,
+    val activeLookLayerIds: Set<String>,
+  )
+
+  private val _recentProjects = MutableStateFlow<List<ProjectSummary>>(emptyList())
+  /** Saved projects for the Home Gallery, newest edit first. */
+  val recentProjects: StateFlow<List<ProjectSummary>> = _recentProjects.asStateFlow()
+  private val saveMutex = Mutex()
+  private var autoSaveJob: Job? = null
+  private var closeProjectJob: Job? = null
+  private var lastAutoSaveSignature: ProjectSignature? = null
+  private var projectEpoch: Long = 0L
+  private var suppressAutoSave: Boolean = false
+  private var persistedPhoto: PersistedPhoto? = null
+  private var persistedVideo: PersistedVideo? = null
+  private var persistedAudio: PersistedAudio? = null
 
   // -- R2: Contextual keyframe timeline state (Selective / Vignette) --
   private data class ScrubRequest(val timeMs: Long, val exact: Boolean)
@@ -197,6 +269,7 @@ class EditorViewModel(
         releaseRenderResources()
       }
     }
+    refreshRecentProjects()
   }
 
   /**
@@ -334,6 +407,7 @@ class EditorViewModel(
         }
       }
     }
+    maybeScheduleAutoSave(_uiState.value)
     if (!render) return
     val state = _uiState.value
     // While the live zero-copy RenderEffect path is active, param updates
@@ -377,6 +451,8 @@ class EditorViewModel(
 
   /** Opens a picked content URI or bundled asset; resets history on success. */
   fun loadPhoto(source: ImageSource, sample: SamplePhoto? = null) {
+    // Save the project currently open in the editor before switching media.
+    if (_uiState.value.photo != null) flushSaveCurrentProject()
     val generation = ++loadGeneration
     updateState {
       it.copy(loadingPhoto = true, photoError = null, sheet = null)
@@ -410,7 +486,14 @@ class EditorViewModel(
     loadPhoto(ImageSource.Asset(sample.assetPath), sample)
   }
 
-  private fun applyLoadedPhoto(data: LoadedPhotoData) {
+  private fun applyLoadedPhoto(
+    data: LoadedPhotoData,
+    restoreLayers: List<EditLayer> = emptyList(),
+    restoreProjectId: String? = null,
+    displayNameOverride: String? = null,
+    restoreLookId: String? = null,
+    restoreLookLayerIds: Set<String> = emptySet(),
+  ) {
     releaseVideoScrubberSession(restoreReference = false)
     val previous = sourceBitmap
     val previousCached = sourceBitmapIsCachedScrubFrame
@@ -419,17 +502,22 @@ class EditorViewModel(
     if (!previousCached && previous != null && previous !== data.bitmap) {
       retiredSources.add(previous)
     }
+    val loadedPhoto = if (displayNameOverride != null) {
+      data.photo.copy(displayName = displayNameOverride)
+    } else {
+      data.photo
+    }
     updateState(render = true) { s ->
       s.copy(
-        photo = data.photo,
+        photo = loadedPhoto,
         sourceVersion = s.sourceVersion + 1,
         scrubFrameVersion = 0L,
         loadingPhoto = false,
         photoError = null,
-        edit = s.edit.withPhotoLayers(emptyList()),
+        edit = s.edit.withPhotoLayers(restoreLayers),
         sheet = null,
-        activeLookId = null,
-        activeLookLayerIds = emptySet(),
+        activeLookId = restoreLookId,
+        activeLookLayerIds = restoreLookLayerIds,
         showParamMenu = false,
         eyedropperActive = false,
         loupePosition = null,
@@ -451,13 +539,24 @@ class EditorViewModel(
         videoAutoKeyframeEnabled = true,
         videoError = null,
         maskEditor = null,
+        currentProjectId = restoreProjectId,
+        projectNotice = null,
+        videoSourceAvailable = true,
       )
     }
+    resetPersistenceTracking()
   }
 
   fun dismissError() {
     updateState {
-      it.copy(photoError = null, previewError = null, videoError = null, lutError = null, overlayError = null)
+      it.copy(
+        photoError = null,
+        previewError = null,
+        videoError = null,
+        lutError = null,
+        overlayError = null,
+        projectNotice = null,
+      )
     }
   }
 
@@ -552,6 +651,7 @@ class EditorViewModel(
 
   /** String-URI entry point for [openVideo] (also JVM-test friendly). */
   internal fun openVideoString(uri: String) {
+    if (_uiState.value.photo != null) flushSaveCurrentProject()
     val loader = videoMediaLoader
     if (loader == null) {
       logVideoError("Video import is unavailable for $uri", null)
@@ -623,6 +723,7 @@ class EditorViewModel(
     loadGeneration++
     val currentSession = _uiState.value.videoSession
     val sameClip = currentSession != null && currentSession.uri == info.uri
+    if (!sameClip && _uiState.value.photo != null) flushSaveCurrentProject()
     val clampedMs = frameMs.coerceIn(0L, info.durationMs.coerceAtLeast(0L))
     val displayW = info.displayWidth.takeIf { it > 0 } ?: frameBitmap?.width?.takeIf { it > 0 } ?: 1
     val displayH = info.displayHeight.takeIf { it > 0 } ?: frameBitmap?.height?.takeIf { it > 0 } ?: 1
@@ -726,9 +827,13 @@ class EditorViewModel(
           videoError = null,
           videoExport = VideoExportUiState.Idle,
           maskEditor = null,
+          currentProjectId = null,
+          projectNotice = null,
+          videoSourceAvailable = true,
         )
       }
     }
+    if (!sameClip) resetPersistenceTracking()
   }
 
   /** Logs video-path failures to logcat (tag `ColorCropVideo`). */
@@ -740,6 +845,8 @@ class EditorViewModel(
   }
 
   fun closeVideo() {
+    val closingState = _uiState.value
+    if (closingState.photo != null && closingState.videoSession != null) flushSaveCurrentProject()
     exportJob?.cancel()
     exportJob = null
     runCatching { videoExporter?.cancel() }
@@ -779,6 +886,9 @@ class EditorViewModel(
         videoResolution = VideoResolutionPreset.ORIGINAL,
         videoError = null,
         videoExport = VideoExportUiState.Idle,
+        currentProjectId = if (clearingSession) null else s.currentProjectId,
+        projectNotice = if (clearingSession) null else s.projectNotice,
+        videoSourceAvailable = if (clearingSession) true else s.videoSourceAvailable,
         sheet = if (s.sheet == EditorSheet.Export) null else s.sheet,
         edit = if (clearingSession) {
           s.edit.withPhotoLayers(emptyList()).setCompareOriginal(false).cancelActiveTool()
@@ -796,6 +906,7 @@ class EditorViewModel(
         maskEditor = null,
       )
     }
+    if (clearingSession) resetPersistenceTracking()
   }
 
   fun showVideoError(message: String) {
@@ -1112,6 +1223,10 @@ class EditorViewModel(
     videoFrameScrubber?.close()
     videoFrameScrubber = null
     updateState { it.copy(videoAudioStopToken = it.videoAudioStopToken + 1) }
+    val state = _uiState.value
+    if (state.photo != null && state.edit.activeTool == null && state.maskEditor == null) {
+      flushSaveCurrentProject()
+    }
   }
 
   // -- F2: Video Music / Audio import, extract, trim, preview lifecycle --
@@ -1191,6 +1306,18 @@ class EditorViewModel(
       val cur = vs.audioTrack ?: return@updateState s
       val next = VideoAudioMath.clampToVideoDuration(transform(cur), vs.durationMs)
       s.copy(videoSession = vs.copy(audioTrack = next))
+    }
+  }
+
+  /** Sets or clears the video session audio track (clamped to the clip duration). */
+  internal fun setVideoAudioTrack(track: VideoAudioTrack?) {
+    updateState { s ->
+      val vs = s.videoSession ?: return@updateState s
+      s.copy(
+        videoSession = vs.copy(audioTrack = track?.let { VideoAudioMath.clampToVideoDuration(it, vs.durationMs) }),
+        videoAudioError = null,
+        videoAudioStopToken = if (track == null) s.videoAudioStopToken + 1 else s.videoAudioStopToken,
+      )
     }
   }
 
@@ -1275,6 +1402,10 @@ class EditorViewModel(
     val state = _uiState.value
     val session = state.videoSession ?: return
     if (state.videoExport is VideoExportUiState.Progress) return
+    if (!state.videoSourceAvailable) {
+      updateState { it.copy(videoExport = VideoExportUiState.Error("Video source unavailable")) }
+      return
+    }
     val exporter = videoExporter
     if (exporter == null) {
       updateState { it.copy(videoExport = VideoExportUiState.Error("Video export is unavailable")) }
@@ -1319,6 +1450,7 @@ class EditorViewModel(
         val name = config.outputFileName
         if (share) videoShareStarter?.invoke(uri, name)
         updateState { it.copy(videoExport = VideoExportUiState.Success("Exported $name")) }
+        flushSaveCurrentProject()
       } catch (c: CancellationException) {
         throw c
       } catch (t: Throwable) {
@@ -3726,6 +3858,7 @@ class EditorViewModel(
         }
         if (isActive) {
           updateState { it.copy(export = ExportUiState.Success(message)) }
+          flushSaveCurrentProject()
         }
       } catch (c: CancellationException) {
         throw c
@@ -3761,8 +3894,9 @@ class EditorViewModel(
       cancelActiveTool()
       return true
     }
-    if (state.videoSession != null) {
-      closeVideo()
+    // Idle editor (photo or video): flush-save the project and return to Home Gallery.
+    if (state.photo != null) {
+      closeProject()
       return true
     }
     return false
@@ -3820,6 +3954,630 @@ class EditorViewModel(
   }
 
   // ------------------------------------------------------------------
+  // H1: Non-destructive project persistence & Home Gallery actions
+  // ------------------------------------------------------------------
+
+  /** Refreshes the Home Gallery project list from disk. */
+  fun refreshRecentProjects() {
+    val store = projectStore ?: return
+    viewModelScope.launch {
+      val list = runCatching {
+        withContext(ioDispatcher) { store.listProjects() }
+      }.getOrDefault(emptyList())
+      _recentProjects.value = list
+    }
+  }
+
+  /** Returns the saved thumbnail file for a project, or null when missing. */
+  fun projectThumbnailFile(projectId: String): File? = projectStore?.thumbnailFile(projectId)
+
+  /** Deletes saved projects and reclaims their disk space. */
+  fun deleteProjects(ids: Collection<String>) {
+    val store = projectStore ?: return
+    val targets = ids.toList()
+    if (targets.isEmpty()) return
+    viewModelScope.launch {
+      runCatching { withContext(ioDispatcher) { store.deleteProjects(targets) } }
+      val updated = runCatching { withContext(ioDispatcher) { store.listProjects() } }.getOrDefault(emptyList())
+      _recentProjects.value = updated
+    }
+  }
+
+  /** Duplicates a saved project folder. */
+  fun duplicateProject(projectId: String) {
+    val store = projectStore ?: return
+    viewModelScope.launch {
+      runCatching { withContext(ioDispatcher) { store.duplicateProject(projectId) } }
+      val updated = runCatching { withContext(ioDispatcher) { store.listProjects() } }.getOrDefault(emptyList())
+      _recentProjects.value = updated
+    }
+  }
+
+  /** Flush-saves the active editor session now (cancels the debounce timer). */
+  fun flushSaveCurrentProject() {
+    if (projectStore == null) return
+    val snapshot = _uiState.value
+    if (snapshot.photo == null || !hasPersistableContent(snapshot)) return
+    autoSaveJob?.cancel()
+    autoSaveJob = null
+    lastAutoSaveSignature = signatureOf(snapshot)
+    val epoch = projectEpoch
+    viewModelScope.launch {
+      runCatching { persistSnapshot(snapshot, epoch, updateCurrentId = true) }
+    }
+  }
+
+  /**
+   * Flush-saves the active project and returns to the Home Gallery (clears the
+   * open photo/video session). The save runs before the editor clears so the
+   * saved thumbnail can use the current rendered preview bitmap.
+   */
+  fun closeProject() {
+    val state = _uiState.value
+    if (state.photo == null) return
+    autoSaveJob?.cancel()
+    autoSaveJob = null
+    closeProjectJob?.cancel()
+    closeProjectJob = viewModelScope.launch {
+      val canSave = state.edit.activeTool == null && state.maskEditor == null
+      if (projectStore != null && canSave && hasPersistableContent(state)) {
+        runCatching { persistSnapshot(state, projectEpoch, updateCurrentId = false) }
+      }
+      clearWorkspace()
+    }
+  }
+
+  /** Opens a saved project straight into the editor with its full stack restored. */
+  fun openProject(projectId: String) {
+    val store = projectStore
+    if (store == null) {
+      showPhotoError("Project storage is unavailable")
+      return
+    }
+    if (_uiState.value.photo != null) flushSaveCurrentProject()
+    closeProjectJob?.cancel()
+    val generation = ++loadGeneration
+    updateState { it.copy(loadingPhoto = true, photoError = null, sheet = null, projectNotice = null) }
+    viewModelScope.launch {
+      try {
+        val doc = withContext(ioDispatcher) { store.loadProject(projectId) }
+        if (generation != loadGeneration) return@launch
+        if (doc == null) {
+          updateState { it.copy(loadingPhoto = false, photoError = "Could not open project") }
+          refreshRecentProjects()
+          return@launch
+        }
+        when (doc.mediaType) {
+          ProjectMediaType.PHOTO -> restorePhotoProject(doc, generation)
+          ProjectMediaType.VIDEO -> restoreVideoProject(doc, generation)
+        }
+      } catch (c: CancellationException) {
+        throw c
+      } catch (t: Throwable) {
+        if (generation != loadGeneration) return@launch
+        updateState { it.copy(loadingPhoto = false, photoError = t.message ?: "Could not open project") }
+        refreshRecentProjects()
+      }
+    }
+  }
+
+  private suspend fun restorePhotoProject(doc: ProjectDocument, generation: Long) {
+    val sourceSpec = doc.photoSource ?: throw IOException("Photo source unavailable")
+    val resolved = photoSourceFor(doc, sourceSpec) ?: throw IOException("Photo source unavailable")
+    val data = withContext(ioDispatcher) { photoLoader.load(resolved.first, resolved.second) }
+    if (generation != loadGeneration) {
+      data.bitmap?.takeIf { !it.isRecycled }?.recycle()
+      return
+    }
+    suppressAutoSave = true
+    try {
+      applyLoadedPhoto(
+        data = data,
+        restoreLayers = cloneLayers(doc.layers),
+        restoreProjectId = doc.projectId,
+        displayNameOverride = doc.displayName.takeIf { it.isNotBlank() },
+        restoreLookId = doc.activeLookId,
+        restoreLookLayerIds = doc.activeLookLayerIds,
+      )
+    } finally {
+      suppressAutoSave = false
+    }
+    lastAutoSaveSignature = signatureOf(_uiState.value)
+  }
+
+  private fun photoSourceFor(doc: ProjectDocument, spec: ProjectPhotoSource): Pair<ImageSource, SamplePhoto?>? {
+    return when (spec.kind) {
+      ProjectPhotoSource.ASSET -> ImageSource.Asset(spec.ref) to SamplePhotos.ALL.firstOrNull { it.assetPath == spec.ref }
+      ProjectPhotoSource.FILE -> {
+        val store = projectStore ?: return null
+        val file = store.fileIn(doc.projectId, spec.ref)?.takeIf { it.isFile } ?: return null
+        fileImageSource(file) to null
+      }
+      ProjectPhotoSource.URI -> {
+        val source = runCatching { ImageSource.ContentUri(android.net.Uri.parse(spec.ref)) }
+          .getOrElse { ImageSource.Asset(spec.ref) }
+        source to null
+      }
+      else -> null
+    }
+  }
+
+  private suspend fun restoreVideoProject(doc: ProjectDocument, generation: Long) {
+    val store = projectStore ?: throw IOException("Project storage unavailable")
+    val savedMeta = doc.video ?: throw IOException("Video project is missing clip data")
+    val sourceFile = doc.videoSourceFile?.let { store.fileIn(doc.projectId, it) }?.takeIf { it.isFile }
+    val refFile = doc.refFrameFile?.let { store.fileIn(doc.projectId, it) }?.takeIf { it.isFile }
+    val savedUri = doc.videoSourceUri?.takeIf { it.isNotBlank() }
+    val resolvedUri = when {
+      sourceFile != null -> fileUriString(sourceFile)
+      savedUri != null -> savedUri
+      else -> savedMeta.uri
+    }
+    var available = doc.videoSourceAvailable &&
+      (sourceFile != null || savedUri != null || savedMeta.uri.isNotBlank())
+    val selectedMs = savedMeta.selectedFrameMs.coerceIn(0L, savedMeta.durationMs.coerceAtLeast(0L))
+    var info: VideoMediaInfo? = null
+    var frameBitmap: Bitmap? = null
+    val loader = videoMediaLoader
+    if (available && loader != null) {
+      info = runCatching { withContext(ioDispatcher) { loader.load(resolvedUri) } }.getOrNull()
+      if (info != null) {
+        frameBitmap = runCatching {
+          withContext(ioDispatcher) { loader.frameBitmap(resolvedUri, selectedMs, REF_FRAME_LONG_EDGE) }
+        }.getOrNull()
+      } else {
+        available = false
+      }
+    }
+    if (generation != loadGeneration) {
+      frameBitmap?.takeIf { !it.isRecycled }?.recycle()
+      return
+    }
+    if (frameBitmap == null && refFile != null) {
+      val decoded = runCatching {
+        withContext(ioDispatcher) { photoLoader.load(fileImageSource(refFile), null) }
+      }.getOrNull()
+      frameBitmap = decoded?.bitmap
+    }
+    if (!available && frameBitmap == null) throw IOException("Video source unavailable")
+    val effectiveInfo = info ?: VideoMediaInfo(
+      uri = resolvedUri,
+      displayName = doc.displayName.ifBlank { savedMeta.displayName },
+      durationMs = savedMeta.durationMs,
+      width = savedMeta.width,
+      height = savedMeta.height,
+      frameRate = savedMeta.fps,
+      rotationDegrees = savedMeta.rotation,
+    )
+    val audio = savedMeta.audioTrack?.let { track ->
+      if (runCatching { File(track.cachedFilePath).isFile }.getOrDefault(false)) track else null
+    }
+    val session = savedMeta.copy(
+      uri = resolvedUri,
+      displayName = doc.displayName.ifBlank { savedMeta.displayName },
+      audioTrack = audio,
+    )
+    val frameSource = runCatching { ImageSource.ContentUri(android.net.Uri.parse(resolvedUri)) }
+      .getOrElse { ImageSource.Asset(resolvedUri) }
+    applyRestoredVideoProject(doc, effectiveInfo, selectedMs, frameBitmap, frameSource, session, available)
+  }
+
+  private fun applyRestoredVideoProject(
+    doc: ProjectDocument,
+    info: VideoMediaInfo,
+    frameMs: Long,
+    frameBitmap: Bitmap?,
+    frameSource: ImageSource,
+    session: VideoSessionMeta,
+    available: Boolean,
+  ) {
+    loadGeneration++
+    val clampedMs = frameMs.coerceIn(0L, info.durationMs.coerceAtLeast(0L))
+    val displayW = info.displayWidth.takeIf { it > 0 } ?: frameBitmap?.width?.takeIf { it > 0 } ?: 1
+    val displayH = info.displayHeight.takeIf { it > 0 } ?: frameBitmap?.height?.takeIf { it > 0 } ?: 1
+    val previewW = frameBitmap?.width?.takeIf { it > 0 } ?: displayW
+    val previewH = frameBitmap?.height?.takeIf { it > 0 } ?: displayH
+    val name = doc.displayName.ifBlank { info.displayName }
+    val loadedPhoto = LoadedPhoto(
+      source = frameSource,
+      displayName = name,
+      sourceWidth = displayW,
+      sourceHeight = displayH,
+      previewWidth = previewW,
+      previewHeight = previewH,
+      sampleId = null,
+    )
+    releaseVideoScrubberSession(restoreReference = false)
+    val previous = sourceBitmap
+    val previousCached = sourceBitmapIsCachedScrubFrame
+    sourceBitmap = frameBitmap
+    sourceBitmapIsCachedScrubFrame = false
+    if (!previousCached && previous != null && previous !== frameBitmap) {
+      retiredSources.add(previous)
+    }
+    liveMode = false
+    suppressAutoSave = true
+    try {
+      updateState(render = true) { s ->
+        s.copy(
+          photo = loadedPhoto,
+          sourceVersion = s.sourceVersion + 1,
+          scrubFrameVersion = 0L,
+          loadingPhoto = false,
+          photoError = null,
+          preview = null,
+          previewError = null,
+          pendingVideoPicker = null,
+          pendingVideoPickerInitialMs = 0L,
+          videoSession = session,
+          videoPlayheadMs = clampedMs,
+          videoIsPlaying = false,
+          videoAutoKeyframeEnabled = true,
+          videoResolution = VideoCodecCapabilities.defaultPresetFor(displayW, displayH, info.frameRate),
+          videoError = null,
+          videoExport = VideoExportUiState.Idle,
+          videoAudioBusy = false,
+          videoAudioError = null,
+          videoAudioStopToken = s.videoAudioStopToken + 1,
+          videoSourceAvailable = available,
+          projectNotice = if (!available) "Video source unavailable — showing the saved reference frame" else null,
+          sheet = null,
+          edit = EditState(history = HistoryState(present = cloneLayers(doc.layers))),
+          activeLookId = doc.activeLookId,
+          activeLookLayerIds = doc.activeLookLayerIds,
+          showParamMenu = false,
+          eyedropperActive = false,
+          loupePosition = null,
+          showSelectiveMask = false,
+          showSelectivePoints = true,
+          selectiveAddMode = true,
+          bottomTab = BottomTab.TOOLS,
+          splitCompareEnabled = false,
+          splitCompareX = EditorUiState.DEFAULT_SPLIT_X,
+          isScrubbing = false,
+          export = ExportUiState.Idle,
+          maskEditor = null,
+          currentProjectId = doc.projectId,
+        )
+      }
+    } finally {
+      suppressAutoSave = false
+    }
+    resetPersistenceTracking()
+    lastAutoSaveSignature = signatureOf(_uiState.value)
+  }
+
+  private fun clearWorkspace() {
+    exportJob?.cancel()
+    exportJob = null
+    runCatching { videoExporter?.cancel() }
+    val currentRef = videoReferenceBitmap
+    releaseVideoScrubberSession(restoreReference = false)
+    val previous = sourceBitmap
+    val previousCached = sourceBitmapIsCachedScrubFrame
+    sourceBitmap = null
+    sourceBitmapIsCachedScrubFrame = false
+    if (!previousCached && previous != null) retiredSources.add(previous)
+    if (currentRef != null && currentRef !== previous) retiredSources.add(currentRef)
+    liveMode = false
+    updateState {
+      it.copy(
+        photo = null,
+        preview = null,
+        previewError = null,
+        loadingPhoto = false,
+        photoError = null,
+        videoError = null,
+        scrubFrameVersion = 0L,
+        videoSession = null,
+        videoPlayheadMs = 0L,
+        videoIsPlaying = false,
+        videoAutoKeyframeEnabled = true,
+        videoAudioBusy = false,
+        videoAudioError = null,
+        videoAudioStopToken = it.videoAudioStopToken + 1,
+        pendingVideoPicker = null,
+        pendingVideoPickerInitialMs = 0L,
+        videoResolution = VideoResolutionPreset.ORIGINAL,
+        videoExport = VideoExportUiState.Idle,
+        videoSourceAvailable = true,
+        sheet = null,
+        edit = it.edit.withPhotoLayers(emptyList()).setCompareOriginal(false).cancelActiveTool(),
+        activeLookId = null,
+        activeLookLayerIds = emptySet(),
+        splitCompareEnabled = false,
+        splitCompareX = EditorUiState.DEFAULT_SPLIT_X,
+        isScrubbing = false,
+        showParamMenu = false,
+        eyedropperActive = false,
+        loupePosition = null,
+        showSelectiveMask = false,
+        showSelectivePoints = true,
+        selectiveAddMode = true,
+        bottomTab = BottomTab.TOOLS,
+        export = ExportUiState.Idle,
+        maskEditor = null,
+        currentProjectId = null,
+        projectNotice = null,
+      )
+    }
+    resetPersistenceTracking()
+  }
+
+  private fun hasPersistableContent(state: EditorUiState): Boolean {
+    if (state.photo == null) return false
+    if (state.currentProjectId != null || state.layers.isNotEmpty()) return true
+    val session = state.videoSession ?: return false
+    return session.keyframes.isNotEmpty() ||
+      session.maskKeyframes.isNotEmpty() ||
+      session.audioTrack != null
+  }
+
+  private fun photoSourceKey(photo: LoadedPhoto?): String = when (val source = photo?.source) {
+    null -> ""
+    is ImageSource.Asset -> "asset:${source.assetPath}"
+    is ImageSource.ContentUri -> "uri:" + runCatching { source.uri.toString() }.getOrDefault("")
+  }
+
+  private fun signatureOf(state: EditorUiState): ProjectSignature {
+    val session = state.videoSession
+    return ProjectSignature(
+      sourceKey = photoSourceKey(state.photo),
+      mediaType = if (session != null) ProjectMediaType.VIDEO else ProjectMediaType.PHOTO,
+      layers = state.edit.layers,
+      videoSourceKey = session?.uri,
+      selectedFrameMs = session?.selectedFrameMs ?: 0L,
+      keyframes = session?.keyframes ?: emptyList(),
+      maskKeyframes = session?.maskKeyframes ?: emptyMap(),
+      audioTrack = session?.audioTrack,
+      activeLookId = state.activeLookId,
+      activeLookLayerIds = state.activeLookLayerIds,
+    )
+  }
+
+  private fun maybeScheduleAutoSave(state: EditorUiState) {
+    if (suppressAutoSave || projectStore == null) return
+    if (state.photo == null) return
+    if (state.edit.activeTool != null || state.maskEditor != null) return
+    if (!hasPersistableContent(state)) return
+    val signature = signatureOf(state)
+    if (signature == lastAutoSaveSignature) return
+    lastAutoSaveSignature = signature
+    val epoch = projectEpoch
+    autoSaveJob?.cancel()
+    autoSaveJob = viewModelScope.launch {
+      delay(AUTO_SAVE_DEBOUNCE_MS)
+      if (epoch != projectEpoch) return@launch
+      val current = _uiState.value
+      if (current.photo == null) return@launch
+      if (current.edit.activeTool != null || current.maskEditor != null) return@launch
+      if (!hasPersistableContent(current)) return@launch
+      runCatching { persistSnapshot(current, epoch, updateCurrentId = true) }
+    }
+  }
+
+  private fun resetPersistenceTracking() {
+    projectEpoch++
+    autoSaveJob?.cancel()
+    autoSaveJob = null
+    lastAutoSaveSignature = null
+    persistedPhoto = null
+    persistedVideo = null
+    persistedAudio = null
+  }
+
+  private suspend fun persistSnapshot(
+    snapshot: EditorUiState,
+    epoch: Long,
+    updateCurrentId: Boolean,
+  ): ProjectDocument? {
+    val store = projectStore ?: return null
+    val photo = snapshot.photo ?: return null
+    if (!hasPersistableContent(snapshot)) return null
+    return saveMutex.withLock {
+      val saved = withContext(ioDispatcher) {
+        val projectId = snapshot.currentProjectId ?: store.newProjectId()
+        val existing = runCatching { store.loadProject(projectId) }.getOrNull()
+        val session = snapshot.videoSession
+        val mediaType = if (session != null) ProjectMediaType.VIDEO else ProjectMediaType.PHOTO
+        val displayName = session?.displayName?.takeIf { it.isNotBlank() } ?: photo.displayName
+        val photoSource = if (session == null) {
+          persistPhotoSourceFor(store, projectId, photo, epoch)
+        } else {
+          null
+        }
+        val videoPersist = if (session != null) {
+          persistVideoSourceFor(store, projectId, snapshot, session, epoch)
+        } else {
+          null
+        }
+        val storedAudio = session?.audioTrack?.let { track -> persistAudioFor(store, projectId, track, epoch) }
+        val savedSession = session?.copy(audioTrack = storedAudio)
+        val now = System.currentTimeMillis()
+        val doc = ProjectDocument(
+          projectId = projectId,
+          mediaType = mediaType,
+          displayName = displayName,
+          createdAtMs = existing?.createdAtMs?.takeIf { it > 0L } ?: now,
+          updatedAtMs = now,
+          layers = cloneLayers(snapshot.edit.layers),
+          photoSource = photoSource,
+          video = savedSession,
+          videoSourceAvailable = videoPersist?.available ?: true,
+          videoSourceFile = videoPersist?.file,
+          videoSourceUri = videoPersist?.uri ?: session?.uri,
+          refFrameFile = videoPersist?.refFrame,
+          activeLookId = snapshot.activeLookId,
+          activeLookLayerIds = snapshot.activeLookLayerIds,
+        )
+        val thumbBytes = encodeJpegBytes(
+          snapshot.preview?.bitmap,
+          ProjectStore.THUMB_MAX_EDGE,
+          ProjectStore.THUMB_QUALITY,
+        )
+        val stamped = store.saveProject(doc)
+        if (thumbBytes != null) store.saveThumbnailBytes(projectId, thumbBytes)
+        stamped
+      }
+      val list = runCatching { withContext(ioDispatcher) { store.listProjects() } }
+        .getOrDefault(_recentProjects.value)
+      _recentProjects.value = list
+      if (updateCurrentId && epoch == projectEpoch) {
+        val live = _uiState.value
+        val sameMedia = photoSourceKey(live.photo) == photoSourceKey(snapshot.photo) &&
+          live.videoSession?.uri == snapshot.videoSession?.uri
+        if (sameMedia && live.currentProjectId != saved.projectId) {
+          _uiState.update { it.copy(currentProjectId = saved.projectId) }
+        }
+      }
+      saved
+    }
+  }
+
+  private fun persistPhotoSourceFor(
+    store: ProjectStore,
+    projectId: String,
+    photo: LoadedPhoto,
+    epoch: Long,
+  ): ProjectPhotoSource {
+    val source = photo.source
+    if (source is ImageSource.Asset) {
+      return ProjectPhotoSource(ProjectPhotoSource.ASSET, source.assetPath)
+    }
+    val uriStr = runCatching { (source as ImageSource.ContentUri).uri.toString() }.getOrDefault("")
+    if (uriStr.isBlank()) return ProjectPhotoSource(ProjectPhotoSource.URI, "")
+    val dir = store.projectDir(projectId)
+    val localName = projectLocalFileName(uriStr, dir)
+    if (localName != null) return ProjectPhotoSource(ProjectPhotoSource.FILE, localName)
+    persistedPhoto?.takeIf { it.projectId == projectId && it.sourceKey == uriStr }?.let { return it.source }
+    val ext = normalizedImageExtension(photo.displayName) ?: MediaUriClassifier.extensionOf(uriStr) ?: "jpg"
+    var result = ProjectPhotoSource(ProjectPhotoSource.URI, uriStr)
+    val provider = projectSourceProvider
+    if (provider != null) {
+      val copied = runCatching {
+        provider.openUri(uriStr)?.use { input -> store.savePhotoSource(projectId, input, ext) }
+      }.getOrNull()
+      if (copied != null) result = ProjectPhotoSource(ProjectPhotoSource.FILE, copied)
+    }
+    if (epoch == projectEpoch) persistedPhoto = PersistedPhoto(projectId, uriStr, result)
+    return result
+  }
+
+  private fun persistVideoSourceFor(
+    store: ProjectStore,
+    projectId: String,
+    snapshot: EditorUiState,
+    session: VideoSessionMeta,
+    epoch: Long,
+  ): VideoSourcePersist {
+    val uri = session.uri
+    val dir = store.projectDir(projectId)
+    val localName = projectLocalFileName(uri, dir)
+    if (localName != null) {
+      val exists = store.fileIn(projectId, localName)?.isFile == true
+      return VideoSourcePersist(file = localName, uri = uri, available = exists, refFrame = null)
+    }
+    persistedVideo?.takeIf { it.projectId == projectId && it.sourceKey == uri }?.let { cached ->
+      return VideoSourcePersist(cached.file, cached.uri, cached.available, cached.refFrame)
+    }
+    val provider = projectSourceProvider
+    val result = if (provider == null) {
+      VideoSourcePersist(file = null, uri = uri, available = true, refFrame = null)
+    } else {
+      val persisted = runCatching { provider.tryPersistUriPermission(uri) }.getOrDefault(false)
+      if (persisted) {
+        VideoSourcePersist(file = null, uri = uri, available = true, refFrame = null)
+      } else {
+        val copied = runCatching {
+          provider.openUri(uri)?.use { input -> store.saveVideoSource(projectId, input) }
+        }.getOrNull()
+        if (copied != null) {
+          VideoSourcePersist(file = copied, uri = uri, available = true, refFrame = null)
+        } else {
+          val refBytes = encodeJpegBytes(
+            snapshot.preview?.bitmap ?: videoReferenceBitmap,
+            REF_FRAME_LONG_EDGE,
+            ProjectStore.THUMB_QUALITY,
+          )
+          val refFrame = store.saveRefFrame(projectId, refBytes)
+          VideoSourcePersist(file = null, uri = uri, available = false, refFrame = refFrame)
+        }
+      }
+    }
+    if (epoch == projectEpoch) {
+      persistedVideo = PersistedVideo(projectId, uri, result.file, result.uri, result.available, result.refFrame)
+    }
+    return result
+  }
+
+  private fun persistAudioFor(
+    store: ProjectStore,
+    projectId: String,
+    track: VideoAudioTrack,
+    epoch: Long,
+  ): VideoAudioTrack {
+    val sourcePath = track.cachedFilePath
+    if (sourcePath.isBlank()) return track
+    val dir = store.projectDir(projectId)
+    val inside = runCatching {
+      File(sourcePath).canonicalPath.startsWith(dir.canonicalPath + File.separator)
+    }.getOrDefault(false)
+    if (inside) return track
+    val storedPath = persistedAudio?.takeIf { it.projectId == projectId && it.sourcePath == sourcePath }?.storedPath
+      ?: runCatching { store.saveAudioCopy(projectId, sourcePath) }.getOrNull()
+    if (storedPath == null) return track
+    if (epoch == projectEpoch) persistedAudio = PersistedAudio(projectId, sourcePath, storedPath)
+    return track.copy(cachedFilePath = storedPath)
+  }
+
+  private fun normalizedImageExtension(name: String?): String? {
+    val ext = MediaUriClassifier.extensionOf(name) ?: return null
+    return ext.takeIf { it in IMAGE_SOURCE_EXTENSIONS }
+  }
+
+  private fun projectLocalFileName(uri: String, dir: File): String? {
+    val prefix = "file://" + dir.absolutePath.replace('\\', '/').trimEnd('/') + "/"
+    if (!uri.startsWith(prefix)) return null
+    val name = uri.removePrefix(prefix).substringBefore('/').substringBefore('?').substringBefore('#')
+    return name.takeIf { it.isNotBlank() && !it.contains("..") }
+  }
+
+  private fun fileUriString(file: File): String =
+    runCatching { android.net.Uri.fromFile(file).toString() }
+      .getOrElse { "file://" + file.absolutePath.replace('\\', '/') }
+
+  private fun fileImageSource(file: File): ImageSource =
+    runCatching { ImageSource.ContentUri(android.net.Uri.fromFile(file)) }
+      .getOrElse { ImageSource.Asset(file.absolutePath) }
+
+  private fun encodeJpegBytes(bitmap: Bitmap?, maxEdge: Int, quality: Int): ByteArray? {
+    val src = bitmap?.takeIf { !it.isRecycled } ?: return null
+    return runCatching {
+      val w = src.width
+      val h = src.height
+      if (w <= 0 || h <= 0) return@runCatching null
+      val longest = maxOf(w, h)
+      val scaled = if (longest > maxEdge) {
+        val scale = maxEdge.toFloat() / longest.toFloat()
+        Bitmap.createScaledBitmap(
+          src,
+          (w * scale).roundToInt().coerceAtLeast(1),
+          (h * scale).roundToInt().coerceAtLeast(1),
+          true,
+        )
+      } else {
+        src
+      }
+      try {
+        val out = ByteArrayOutputStream()
+        if (scaled.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(1, 100), out)) out.toByteArray() else null
+      } finally {
+        if (scaled !== src && !scaled.isRecycled) scaled.recycle()
+      }
+    }.getOrNull()
+  }
+
+  // ------------------------------------------------------------------
   // Factory (production wiring)
   // ------------------------------------------------------------------
 
@@ -3850,6 +4608,8 @@ class EditorViewModel(
         lutLibrary = lutLib,
         overlayImageStore = overlayStore,
         audioImporter = videoAudioImporter,
+        projectStore = ProjectStore(application),
+        projectSourceProvider = app.colorcrop.editor.engine.project.AndroidProjectSourceProvider(application),
       )
       return vm as T
     }
@@ -3861,6 +4621,14 @@ class EditorViewModel(
   }
 
   companion object {
+    /** Debounce for background auto-save after edit changes (ms). */
+    const val AUTO_SAVE_DEBOUNCE_MS = 450L
+
+    /** Long edge for a saved fallback reference frame JPEG. */
+    const val REF_FRAME_LONG_EDGE = 1280
+
+    private val IMAGE_SOURCE_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp", "heic", "heif", "bmp", "gif")
+
     private val SELECTIVE_POINT_KEYS = setOf(
       "brightness", "contrast", "saturation", "structure", "temperature", "tint", "radius",
     )
