@@ -215,7 +215,7 @@ fun EditorScreen(
       return@BoxWithConstraints
     }
     Column(modifier = Modifier.fillMaxSize()) {
-      EditorTopBar(state = state, viewModel = viewModel, onOpenPhoto = onOpenPhoto, compact = compact)
+      EditorTopBar(state = state, viewModel = viewModel, compact = compact)
 
       Box(
         modifier = Modifier
@@ -245,6 +245,17 @@ fun EditorScreen(
               .align(Alignment.TopCenter)
               .padding(top = SsDimens.HudTop),
           )
+        } else {
+          val notice = state.projectNotice
+          if (notice != null) {
+            NoticeHud(
+              message = notice,
+              onDismiss = viewModel::dismissError,
+              modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = SsDimens.HudTop),
+            )
+          }
         }
         if (state.loadingPhoto) {
           LoadingHud(
@@ -1798,6 +1809,31 @@ private fun LoadingHud(modifier: Modifier = Modifier) {
       strokeWidth = SsDimens.HudProgressStroke,
     )
     Text(text = "Preparing photo...", style = SsType.HudLabel, color = SsTheme.textLabel)
+  }
+}
+
+@Composable
+private fun NoticeHud(
+  message: String,
+  onDismiss: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  Box(
+    modifier = modifier
+      .clip(RoundedCornerShape(SsDimens.RadiusPill))
+      .background(SsTheme.hudBg)
+      .border(1.dp, SsTheme.borderActive, RoundedCornerShape(SsDimens.RadiusPill))
+      .clickable(onClick = onDismiss)
+      .padding(horizontal = SsDimens.HudPaddingH, vertical = SsDimens.HudPaddingV),
+    contentAlignment = Alignment.Center,
+  ) {
+    Text(
+      text = message,
+      style = SsType.HudLabel,
+      color = SsTheme.textLabel,
+      maxLines = 2,
+      textAlign = TextAlign.Center,
+    )
   }
 }
 

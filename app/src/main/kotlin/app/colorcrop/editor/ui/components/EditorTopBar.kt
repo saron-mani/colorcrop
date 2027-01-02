@@ -19,9 +19,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.Redo
 import androidx.compose.material.icons.automirrored.outlined.Undo
-import androidx.compose.material.icons.outlined.AddPhotoAlternate
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Compare
 import androidx.compose.material.icons.outlined.Info
@@ -78,7 +78,6 @@ internal object UiRefColors {
 fun EditorTopBar(
   state: EditorUiState,
   viewModel: EditorViewModel,
-  onOpenPhoto: () -> Unit,
   compact: Boolean = false,
 ) {
   val maskEditor = state.maskEditor
@@ -141,12 +140,12 @@ fun EditorTopBar(
         modifier = Modifier
           .size(48.dp)
           .clip(RoundedCornerShape(12.dp))
-          .clickable(role = Role.Button, onClick = onOpenPhoto),
+          .clickable(role = Role.Button, onClick = viewModel::closeProject),
         contentAlignment = Alignment.Center,
       ) {
         Icon(
-          imageVector = Icons.Outlined.AddPhotoAlternate,
-          contentDescription = "Open photo or video",
+          imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+          contentDescription = "Back to projects",
           tint = UiRefColors.IconInactive,
           modifier = Modifier.size(24.dp),
         )

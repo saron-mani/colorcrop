@@ -30,6 +30,8 @@ import app.colorcrop.editor.engine.video.MediaUriClassifier
 import app.colorcrop.editor.engine.video.VideoMemoryTrim
 import app.colorcrop.editor.ui.EditorScreen
 import app.colorcrop.editor.ui.EditorViewModel
+import app.colorcrop.editor.ui.HomeGalleryScreen
+import app.colorcrop.editor.ui.ProjectThumbnailCache
 import app.colorcrop.editor.ui.theme.ColorCropTheme
 import app.colorcrop.editor.ui.theme.SsTheme
 import app.colorcrop.editor.ui.theme.ThemeMode
@@ -79,6 +81,7 @@ class MainActivity : ComponentActivity() {
           }
         }
         val state by viewModel.uiState.collectAsStateWithLifecycle()
+        val projects by viewModel.recentProjects.collectAsStateWithLifecycle()
         val picker = rememberLauncherForActivityResult(
           contract = ActivityResultContracts.PickVisualMedia(),
         ) { uri ->
@@ -131,8 +134,10 @@ class MainActivity : ComponentActivity() {
           }
           incomingShareUri.value = null
         }
-        BackHandler(enabled = state.canHandleBack) {
-          viewModel.handleBack()
+        val openMediaPicker = {
+          picker.launch(
+            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo),
+          )
         }
         Box(
           modifier = Modifier
@@ -140,41 +145,60 @@ class MainActivity : ComponentActivity() {
             .background(SsTheme.bg)
             .safeDrawingPadding(),
         ) {
-          EditorScreen(
-            state = state,
-            catalog = viewModel.catalog,
-            onOpenPhoto = {
-              picker.launch(
-                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo),
-              )
-            },
-            onPickSecondImage = {
-              secondImagePicker.launch(
-                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-              )
-            },
-            onImportLut = {
-              lutPicker.launch(arrayOf("*/*"))
-            },
-            onPickOverlayImage = {
-              overlayImagePicker.launch(arrayOf("image/*"))
-            },
-            onImportAudio = {
-              audioPicker.launch(arrayOf("audio/*"))
-            },
-            onExtractAudioFromVideo = {
-              extractAudioVideoPicker.launch(
-                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly),
-              )
-            },
-            onOpenSample = viewModel::loadSample,
-            viewModel = viewModel,
-            themeMode = themeMode,
-            onThemeModeChange = { mode: ThemeMode ->
-              themeMode = mode
-              ThemePreferences.save(appContext, mode)
-            },
-          )
+          if (state.photo == null && state.pendingVideoPicker == null) {
+            // Recent Edits / Projects Home Gallery.
+            HomeGalleryScreen(
+              projects = projects,
+              viewModel = viewModel,
+              onOpenProject = viewModel::openProject,
+              onOpenPhoto = openMediaPicker,
+              onOpenSample = viewModel::loadSample,
+              dark = dark,
+              onToggleTheme = {
+                val next = if (dark) ThemeMode.LIGHT else ThemeMode.DARK
+                themeMode = next
+                ThemePreferences.save(appContext, next)
+              },
+              errorMessage = state.photoError ?: state.videoError,
+              onDismissError = viewModel::dismissError,
+              loading = state.loadingPhoto,
+            )
+          } else {
+            BackHandler(enabled = state.canHandleBack) {
+              viewModel.handleBack()
+            }
+            EditorScreen(
+              state = state,
+              catalog = viewModel.catalog,
+              onOpenPhoto = openMediaPicker,
+              onPickSecondImage = {
+                secondImagePicker.launch(
+                  PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                )
+              },
+              onImportLut = {
+                lutPicker.launch(arrayOf("*/*"))
+              },
+              onPickOverlayImage = {
+                overlayImagePicker.launch(arrayOf("image/*"))
+              },
+              onImportAudio = {
+                audioPicker.launch(arrayOf("audio/*"))
+              },
+              onExtractAudioFromVideo = {
+                extractAudioVideoPicker.launch(
+                  PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly),
+                )
+              },
+              onOpenSample = viewModel::loadSample,
+              viewModel = viewModel,
+              themeMode = themeMode,
+              onThemeModeChange = { mode: ThemeMode ->
+                themeMode = mode
+                ThemePreferences.save(appContext, mode)
+              },
+            )
+          }
         }
       }
     }
@@ -189,6 +213,7 @@ class MainActivity : ComponentActivity() {
   /** Drops non-essential video caches under system memory pressure. */
   override fun onTrimMemory(level: Int) {
     super.onTrimMemory(level)
+    if (VideoMemoryTrim.shouldTrimCaches(level)) ProjectThumbnailCache.trim()
     editorViewModel?.onTrimMemory(level)
   }
 
