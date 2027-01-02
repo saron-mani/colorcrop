@@ -94,6 +94,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.painterResource
 import android.view.HapticFeedbackConstants
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -104,6 +105,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.colorcrop.editor.R
 import app.colorcrop.editor.engine.io.ImageLoader
 import app.colorcrop.editor.engine.io.SamplePhoto
 import app.colorcrop.editor.engine.io.SamplePhotos
@@ -333,31 +335,12 @@ fun EditorScreen(
 
 @Composable
 private fun ColorCropMark(modifier: Modifier = Modifier) {
-  val accent = SsTheme.accent
-  Canvas(modifier = modifier) {
-    val w = size.width
-    val h = size.height
-    val stroke = w * 0.11f
-    val arm = w * 0.34f
-    val pad = stroke * 0.5f
-    // Interlocking crop-frame L-brackets in amber-gold
-    drawLine(accent, Offset(pad, pad + arm), Offset(pad, pad), strokeWidth = stroke)
-    drawLine(accent, Offset(pad, pad), Offset(pad + arm, pad), strokeWidth = stroke)
-    drawLine(accent, Offset(w - pad, h - pad - arm), Offset(w - pad, h - pad), strokeWidth = stroke)
-    drawLine(accent, Offset(w - pad, h - pad), Offset(w - pad - arm, h - pad), strokeWidth = stroke)
-    // Subtle darkroom aperture core
-    drawCircle(
-      color = accent.copy(alpha = 0.25f),
-      radius = w * 0.17f,
-      center = Offset(w * 0.5f, h * 0.5f),
-    )
-    drawCircle(
-      color = accent,
-      radius = w * 0.17f,
-      center = Offset(w * 0.5f, h * 0.5f),
-      style = Stroke(width = stroke * 0.65f),
-    )
-  }
+  Image(
+    painter = painterResource(id = R.drawable.colorcrop_intro_mark),
+    contentDescription = "colorCrop",
+    contentScale = ContentScale.Fit,
+    modifier = modifier,
+  )
 }
 
 @Composable
@@ -376,7 +359,7 @@ private fun EmptyStage(
     verticalArrangement = Arrangement.Center,
   ) {
     if (!compact) {
-      ColorCropMark(modifier = Modifier.size(56.dp))
+      ColorCropMark(modifier = Modifier.size(64.dp))
       Spacer(modifier = Modifier.height(14.dp))
       Text(
         text = "colorCrop",
